@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from .files import as_json, csv_bytes
-from .workflow import _publish
+from ..files import as_json, csv_bytes
+from ..storage import publish
 
 
 def generate(directory: Path, size: int = 3) -> None:
@@ -56,4 +56,4 @@ def generate(directory: Path, size: int = 3) -> None:
         ("vehicles", "orders", "faults"), (vehicles, orders, faults), strict=True
     ):
         files[name + ".csv"] = csv_bytes(list(rows[0]), rows)
-    _publish(directory, files)
+    publish(directory, files)

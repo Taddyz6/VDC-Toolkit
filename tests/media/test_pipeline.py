@@ -1,0 +1,261 @@
+"""Exercise real codecs and readback with scripted detector responses, no weights."""
+
+import hashlib
+import json
+import unittest
+from fractions import Fraction
+from importlib.util import find_spec
+from pathlib import Path
+from struct import pack
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+from zlib import crc32
+
+HAS_MEDIA = all(find_spec(name) is not None for name in ("av", "cv2", "numpy", "PIL"))
+if HAS_MEDIA:
+    import av
+    import numpy as np
+    from PIL import Image, PngImagePlugin
+
+    from vdc.media import pipeline
+
+
+def _hit(kind, box):
+    return {"kind": kind, "box": box, "origin": "model", "score": 0.9}
+
+
+def _rows(folder, name):
+    return [json.loads(line) for line in (folder / f"{name}.jsonl").read_bytes().splitlines()]
+
+
+@unittest.skipUnless(HAS_MEDIA, "影像流程测试需安装 media 可选依赖")
+class PipelineTests(unittest.TestCase):
+    def test_tiny_manual_mask_does_not_clear_gap(self):
+        known = _hit("face", [32, 32, 128, 128])
+        tiny = {"kind": "face", "box": [112, 112, 144, 144], "origin": "manual"}
+        self.assertEqual(len(list(pipeline._gaps([known], [tiny], [known]))), 1)
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.folder = self.root / "review"
+        (self.folder / "candidate").mkdir(parents=True)
+        self.path = self.root / "source.png"
+        Image.new("RGB", (96, 64), "white").save(self.path)
+        self.model = Mock(settings={"fixture": True})
+
+    def scan(self, *responses):
+        kind = "video" if self.path.suffix == ".mp4" else "image"
+        self.job = {"inputs": [{"asset_id": "A", "path": self.path.name, "type": kind}]}
+        self.sources = {"A": self.path}
+        self.hashes = {"A": hashlib.sha256(self.path.read_bytes()).hexdigest()}
+        self.model.detect.side_effect = responses
+        self.assets = pipeline.scan(self.folder, self.job, self.sources, self.hashes, self.model)
+        self.assertEqual(_rows(self.folder, "inventory"), self.assets)
+        return self.assets[0]
+
+    def render(self):
+        return pipeline.render(self.folder, self.job, self.sources, self.assets, self.model)
+
+    def correction(self, **changes):
+        return {
+            "asset_id": "A",
+            "source_sha256": self.hashes["A"],
+            "first_frame": 0,
+            "last_frame": 0,
+            "kind": "face",
+            "box": [20, 20, 32, 32],
+            **changes,
+        }
+
+    def clip(self):
+        self.path = self.root / "sample.mp4"
+        with av.open(str(self.path), "w") as container:
+            stream = container.add_stream("mpeg4", rate=25)
+            stream.width, stream.height, stream.pix_fmt = 96, 64, "yuv420p"
+            for index in range(3):
+                frame = av.VideoFrame.from_ndarray(
+                    np.full((64, 96, 3), 160, dtype=np.uint8), format="bgr24"
+                )
+                frame.pts, frame.time_base = index, Fraction(1, 25)
+                container.mux(stream.encode(frame))
+            container.mux(stream.encode())
+
+    def test_orientation_and_masks_follow_display_pixels(self):
+        self.path = self.root / "rotated.jpg"
+        image = Image.new("RGB", (96, 64), "white")
+        image.paste("red", (0, 0, 16, 16))
+        exif = Image.Exif()
+        exif[274], exif[270] = 6, "PRIVATE_DESCRIPTION"
+        image.save(self.path, exif=exif)
+        face = _hit("face", [48, 0, 64, 16])
+        plate = _hit("plate", [0, 86, 20, 96])
+        asset = self.scan([face, plate], [])
+        self.assertEqual((asset["width"], asset["height"]), (64, 96))
+        self.assertEqual(asset["observed"], {"face_short_px": 16, "plate_short_px": 10})
+        source_pixels = self.model.detect.call_args.args[0]
+        self.assertGreater(source_pixels[8, 56, 2], 220)
+        self.assertLess(source_pixels[8, 56, 0], 25)
+        summary, checks = self.render()
+        self.assertEqual(summary["counts"]["masks"], 2)
+        target = self.folder / "candidate" / "A.png"
+        self.assertEqual(
+            checks["A"]["output_sha256"], hashlib.sha256(target.read_bytes()).hexdigest()
+        )
+        self.assertEqual(self.hashes["A"], hashlib.sha256(self.path.read_bytes()).hexdigest())
+        with Image.open(target) as result:
+            self.assertEqual(result.size, (64, 96))
+            self.assertFalse(result.getexif())
+            self.assertEqual(result.getpixel((56, 8)), (0, 0, 0))
+            self.assertEqual(result.getpixel((0, 95)), (0, 0, 0))
+            self.assertEqual(result.getpixel((32, 48)), (255, 255, 255))
+        masks = _rows(self.folder, "actions")[0]["masks"]
+        self.assertEqual([m["box"] for m in masks], [[44, 0, 64, 20], [0, 82, 24, 96]])
+
+    def test_no_hit_still_flattens_hidden_pixels_and_removes_metadata(self):
+        image = Image.new("RGBA", (96, 64), (200, 80, 10, 0))
+        image.putpixel((1, 1), (70, 80, 90, 255))
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text("Comment", "PRIVATE_DESCRIPTION")
+        image.save(self.path, pnginfo=metadata)
+        self.scan([], [])
+        summary, _ = self.render()
+        self.assertEqual(summary["counts"]["no_hits"], 1)
+        self.assertEqual(summary["counts"]["masks"], 0)
+        coverage = _rows(self.folder, "coverage")[0]
+        self.assertEqual([coverage[k] for k in ("face", "plate")], ["no_hit", "no_hit"])
+        self.assertEqual(_rows(self.folder, "findings")[0]["detections"], [])
+        self.assertEqual(self.model.detect.call_count, 2)
+        with Image.open(self.folder / "candidate" / "A.png") as result:
+            self.assertEqual(result.mode, "RGB")
+            self.assertEqual(result.getpixel((0, 0)), (255, 255, 255))
+            self.assertEqual(result.getpixel((1, 1)), (70, 80, 90))
+            self.assertFalse(result.info)
+
+    def test_residuals_remain_separate_from_initial_detections(self):
+        plate = _hit("plate", [15, 20, 35, 30])
+        self.scan([], [plate])
+        summary, checks = self.render()
+        self.assertEqual(summary["counts"]["plate"], 0)
+        self.assertEqual(summary["counts"]["possible_residuals"], 1)
+        self.assertEqual(checks["A"]["observed"], {"plate_short_px": 10})
+        self.assertEqual(_rows(self.folder, "rechecks")[0]["detections"], [plate])
+
+    def test_single_frame_gap_then_manual_correction_reuses_only_scan_results(self):
+        self.clip()
+        first = _hit("face", [20, 20, 30, 30])
+        last = _hit("face", [22, 22, 32, 32])
+        self.scan([first], [], [last], [], [], [])
+        summary, _ = self.render()
+        self.assertEqual(summary["counts"]["gap_hints"], 1)
+        self.assertEqual(summary["counts"]["masks"], 2)
+        coverage = _rows(self.folder, "coverage")
+        self.assertEqual([row["relative_seconds"] for row in coverage], ["0", "1/25", "2/25"])
+        middle = _rows(self.folder, "actions")[1]
+        self.assertEqual(middle["gap_hints"], [{"kind": "face", "box": [20, 20, 32, 32]}])
+        self.assertEqual(middle["masks"], [])
+        with av.open(str(self.folder / "candidate" / "A.mp4")) as video:
+            frame = list(video.decode(video=0))[1].to_ndarray(format="bgr24")
+            self.assertGreater(frame[25, 25].min(), 100)
+
+        previous, self.folder = self.folder, self.root / "corrected"
+        (self.folder / "candidate").mkdir(parents=True)
+        self.job["corrections"] = [self.correction(first_frame=1, last_frame=1)]
+        self.model.detect.reset_mock()
+        self.model.detect.side_effect = [[], [], []]
+        self.assets = pipeline.scan(
+            self.folder, self.job, self.sources, self.hashes, self.model, previous=previous
+        )
+        self.model.detect.assert_not_called()
+        self.assertEqual(_rows(self.folder, "findings"), _rows(previous, "findings"))
+        summary, checks = self.render()
+        self.assertEqual(self.model.detect.call_count, 3)
+        self.assertEqual(checks["A"]["readback_frames"], 3)
+        self.assertEqual(summary["counts"]["manual"], 1)
+        self.assertEqual(summary["counts"]["gap_hints"], 0)
+        self.assertEqual(summary["counts"]["no_hits"], 1)
+        actions = _rows(self.folder, "actions")
+        self.assertEqual([a["masks"][0]["origin"] for a in actions], ["model", "manual", "model"])
+        with av.open(str(self.folder / "candidate" / "A.mp4")) as video:
+            for frame in video.decode(video=0):
+                self.assertLessEqual(frame.to_ndarray(format="bgr24")[20:32, 20:32].max(), 32)
+
+    def test_invalid_manual_corrections_fail_before_writing(self):
+        self.scan([])
+        for change in (
+            {"source_sha256": "0" * 64},
+            {"first_frame": -1},
+            {"last_frame": 1},
+            {"first_frame": True},
+            {"box": [0, 0, 97, 64]},
+            {"box": [0, -1, 96, 64]},
+            {"box": [3, 1, 3, 4]},
+            {"box": [0, 0, 1.5, 3]},
+        ):
+            self.job["corrections"] = [self.correction(**change)]
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "人工补框"):
+                self.render()
+        self.assertFalse((self.folder / "candidate" / "A.png").exists())
+
+    def test_one_unmasked_pixel_invalidates_readback(self):
+        self.scan([_hit("plate", [20, 20, 30, 30])])
+        save = Image.Image.save
+
+        def damaged(image, *args, **kwargs):
+            image.putpixel((20, 20), (1, 0, 0))
+            return save(image, *args, **kwargs)
+
+        with (
+            patch.object(Image.Image, "save", damaged),
+            self.assertRaisesRegex(ValueError, "遮盖区"),
+        ):
+            self.render()
+        self.assertFalse((self.folder / "checks.json").exists())
+
+    def test_readback_rejects_png_text_after_pixel_data(self):
+        self.scan([], [])
+        target = self.folder / "candidate" / "A.png"
+        save = Image.Image.save
+
+        def with_late_comment(image, *args, **kwargs):
+            save(image, *args, **kwargs)
+            # PNG allows text just before IEND. Pillow only exposes it after load().
+            data = target.read_bytes()
+            payload = b"tEXtComment\0PRIVATE_DESCRIPTION"
+            chunk = pack(">I", len(payload) - 4) + payload + pack(">I", crc32(payload))
+            target.write_bytes(data[:-12] + chunk + data[-12:])
+
+        with (
+            patch.object(Image.Image, "save", with_late_comment),
+            self.assertRaisesRegex(ValueError, "附加信息"),
+        ):
+            self.render()
+        self.assertFalse((self.folder / "checks.json").exists())
+
+    def test_failure_is_never_recorded_as_empty_detection(self):
+        with self.assertRaisesRegex(ValueError, "模拟推理失败"):
+            self.scan(ValueError("模拟推理失败"))
+        self.assertFalse(_rows(self.folder, "coverage"))
+        self.assertFalse(_rows(self.folder, "findings"))
+
+    def test_rejects_missing_misaligned_and_extra_findings(self):
+        self.scan([])
+        findings = self.folder / "findings.jsonl"
+        original = findings.read_bytes()
+        misaligned = json.dumps({"asset_id": "A", "frame": 1, "detections": []}).encode()
+        for data in (b"", misaligned, original * 2):
+            findings.write_bytes(data)
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.render()
+        self.assertFalse((self.folder / "checks.json").exists())
+
+    def test_rejects_mislabeled_or_animated_images(self):
+        image = Image.new("RGB", (96, 64), "white")
+        image.save(self.path, format="JPEG")
+        with self.assertRaises(ValueError):
+            self.scan([])
+        image.save(self.path, save_all=True, append_images=[Image.new("RGB", image.size, "red")])
+        with self.assertRaises(ValueError):
+            self.scan([])
+        self.model.detect.assert_not_called()

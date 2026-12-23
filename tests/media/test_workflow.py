@@ -1,0 +1,316 @@
+"""CLI-to-file regression tests with optional, external real CPU fixtures."""
+
+import io
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from fractions import Fraction
+from importlib.util import find_spec
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from vdc import workflow
+from vdc.cli import main
+from vdc.files import as_json, file_digest, read_job
+from vdc.media.models import CATALOG, prepare
+
+MEDIA = all(find_spec(dep) for dep in ("av", "numpy", "cv2", "PIL"))
+if MEDIA:
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    from vdc.media.detect import Detector, _plate_boxes, _tiles
+    from vdc.media.video import VideoInfo, open_video, write_video
+
+
+def job(kind="image"):
+    image = kind == "image"
+    return {
+        "purpose": "lane_change_review",
+        "processing_authorized": True,
+        "job_id": "J01",
+        "authorization_ref": "test-only",
+        "recipient": "local",
+        "source_batch": "B01",
+        "jurisdictions": ["CN"],
+        "scene": "product_test",
+        "assessment_mode": "internal_review",
+        "item": "test_picture" if image else "test_video",
+        "retain": ["front_image"] if image else ["front_video", "relative_time"],
+        "inputs": [{"asset_id": "A", "path": "a.png" if image else "a.mp4", "type": kind}],
+    }
+
+
+class ContractTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / "a.png"
+        self.source.write_bytes(b"placeholder")
+        self.manifest = self.root / "job.json"
+        self.work = self.root / "work"
+        self.task = self.work / "J01"
+        self.manifest.write_bytes(as_json(job()))
+
+    def test_scope_and_paths(self):
+        (self.root / "second.png").symlink_to(self.source)
+        for rel in ("../a.png", "/a.png", "file://a.png", "https://a.png", "second.png", "a.mp4"):
+            case = job()
+            case["inputs"][0]["path"] = rel
+            self.manifest.write_bytes(as_json(case))
+            with self.assertRaises(ValueError):
+                read_job(self.manifest)
+        for updates in (
+            {"processing_authorized": False},
+            {"retain": ["front_image", "gps"]},
+            {"inputs": job()["inputs"] * 2},
+            {"item": "test_video"},
+            {"inputs": []},
+        ):
+            self.manifest.write_bytes(as_json(job() | updates))
+            with self.assertRaises(ValueError):
+                read_job(self.manifest)
+        self.assertFalse(self.work.exists())
+
+    def test_models_cannot_download_implicitly_or_replace_wrong_bytes(self):
+        with patch("urllib.request.urlopen") as network:
+            with self.assertRaises(ValueError):
+                prepare(self.root)
+            path = self.root / CATALOG["face"].name
+            path.write_bytes(b"x" * CATALOG["face"].size)
+            with self.assertRaises(ValueError):
+                prepare(self.root, fetch=True)
+            network.assert_not_called()
+
+
+@unittest.skipUnless(MEDIA, "requires the media extra")
+class ReviewTests(unittest.TestCase):
+    setUp = ContractTests.setUp
+
+    def model(self, responses):
+        Image.new("RGB", (100, 80), "white").save(self.source)
+        model = Mock(
+            settings={"opencv": "mock", "face_score": 0.65, "plate_score": 0.5, "detail": False}
+        )
+        model.detect.side_effect = responses
+        ctx = patch("vdc.media.pipeline.detector", return_value=model)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        return model
+
+    def test_malformed_model_and_oversized_geometry(self):
+        with self.assertRaises(ValueError):
+            list(_plate_boxes([np.zeros(5)] * 3, 640, 480, 0.5))
+        model = Detector.__new__(Detector)
+        model.settings = {"detail": False}
+        raw = [
+            ("plate", (-300, 0, 500, 190, 0.91)),
+            ("plate", (-5, 10, 30, 21, 0.9)),
+            ("plate", (90, 10, 152, 21, 0.85)),
+        ]
+        with patch.object(model, "_window", return_value=raw):
+            output = model.detect(np.zeros((100, 200, 3), np.uint8))
+        self.assertEqual(output.oversized, 1)
+        self.assertEqual([d["box"] for d in output], [[0, 10, 30, 21], [90, 10, 152, 21]])
+        tiles = list(_tiles(1920, 1080))
+        self.assertEqual(len(tiles), len(set(tiles)))
+        self.assertIn((1120, 480, 1920, 1080), tiles)
+
+    def test_reviewed_media_is_internal_and_no_raw_filename_is_published(self):
+        self.model([[], []])
+        result = workflow.run(self.manifest, self.work)
+        digest = result["digest"]
+        self.assertTrue(result["review_only"])
+        self.assertEqual(result["state"], "REVIEW")
+        self.assertEqual(result["counts"]["no_hits"], 1)
+        folder = self.task / digest
+        self.assertEqual([p.name for p in (folder / "candidate").iterdir()], ["A.png"])
+        for role in workflow.ROLES:
+            workflow.review(self.task, digest, role, role, "approve")
+        self.assertEqual(workflow.verify(self.task)["state"], "REVIEWED")
+        with self.assertRaisesRegex(ValueError, "内部复核"):
+            workflow.export(self.task, digest, self.root / "release")
+        self.assertFalse((self.root / "release").exists())
+        self.source.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            workflow.verify(self.task)
+
+    def test_corrections_reuse_only_verified_scan(self):
+        model = self.model([[], [], [], [], []])
+        result = workflow.run(self.manifest, self.work)
+        workflow.review(self.task, result["digest"], "business", "staff", "approve")
+        edit = {
+            "source_sha256": file_digest(self.source),
+            "asset_id": "A",
+            "kind": "text",
+            "box": [15, 15, 30, 40],
+            "first_frame": 0,
+            "last_frame": 0,
+        }
+        self.manifest.write_bytes(as_json(job() | {"corrections": [edit]}))
+        revised = workflow.run(self.manifest, self.work)
+        self.assertNotEqual(revised["digest"], result["digest"])
+        self.assertEqual(model.detect.call_count, 3)
+        self.assertEqual(revised["reviews"], {})
+        folder = self.task / revised["digest"]
+        self.assertEqual(revised["counts"]["manual"], 1)
+        with Image.open(folder / "candidate/A.png") as image:
+            self.assertEqual(image.getpixel((21, 22)), (0, 0, 0))
+        (folder / "findings.jsonl").write_text("corrupt")
+        with self.assertRaises(ValueError):
+            workflow.verify(self.task)
+        repaired = workflow.run(self.manifest, self.work)
+        self.assertEqual(repaired["digest"], revised["digest"])
+        self.assertEqual(model.detect.call_count, 5)
+        self.assertTrue(list(self.task.glob(".quarantine-*")))
+
+    def test_residuals_and_unknown_region_hold(self):
+        self.model(
+            [[], [{"kind": "face", "box": [5, 5, 10, 10], "origin": "model", "score": 0.78}]]
+        )
+        self.manifest.write_bytes(as_json(job() | {"jurisdictions": ["JP"]}))
+        result = workflow.run(self.manifest, self.work)
+        self.assertEqual(result["state"], "HOLD")
+        self.assertEqual(len(result["holds"]), 2)
+        self.assertIsNone(result["candidate_check"])
+        with self.assertRaises(ValueError):
+            workflow.review(self.task, result["digest"], "business", "staff", "approve")
+
+    def test_failed_batch_not_published(self):
+        self.model([[], ValueError("decode failed")])
+        second = self.root / "other.png"
+        shutil.copyfile(self.source, second)
+        batch = job()
+        batch["inputs"].append({"asset_id": "B", "type": "image", "path": second.name})
+        self.manifest.write_bytes(as_json(batch))
+        with self.assertRaises(ValueError):
+            workflow.run(self.manifest, self.work)
+        self.assertFalse(list(self.task.glob("*/candidate")))
+        with sqlite3.connect(self.task / "state.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT state FROM attempts").fetchone()[0], "failed")
+            self.assertEqual(db.execute("SELECT count(*) FROM current").fetchone()[0], 0)
+
+    @unittest.skipUnless(shutil.which("opa"), "requires OPA")
+    def test_manual_box_changes_source_rule_even_if_scan_reused(self):
+        model = self.model([[], [], []])
+        case = job() | {
+            "assessment_mode": "outbound_simulation",
+            "rule_facts": {"face_short_px": 0},
+        }
+        self.manifest.write_bytes(as_json(case))
+        result = workflow.run(self.manifest, self.work)
+        self.assertNotIn("R5", result["rule_check"]["hits"])
+        case["corrections"] = [
+            {
+                "asset_id": "A",
+                "box": [10, 10, 64, 64],
+                "kind": "face",
+                "source_sha256": file_digest(self.source),
+                "first_frame": 0,
+                "last_frame": 0,
+            }
+        ]
+        self.manifest.write_bytes(as_json(case))
+        result = workflow.run(self.manifest, self.work)
+        self.assertEqual(model.detect.call_count, 3)
+        self.assertIn("R5", result["rule_check"]["hits"])
+        self.assertIn("face_short_px", result["candidate_check"]["missing"])
+
+    @unittest.skipUnless(shutil.which("opa"), "requires OPA")
+    def test_actual_policy_uses_unexpanded_size_and_preserves_batch(self):
+        model = self.model([])
+        for size in (15, 16):
+            model.detect.side_effect = [
+                [
+                    {
+                        "kind": "plate",
+                        "box": [20, 20, 70, 20 + size],
+                        "origin": "model",
+                        "score": 0.9,
+                    }
+                ],
+                [],
+            ]
+            self.manifest.write_bytes(
+                as_json(
+                    job()
+                    | {
+                        "job_id": "test" + str(size),
+                        "assessment_mode": "outbound_simulation",
+                        "rule_facts": {"source_images": 10000000},
+                    }
+                )
+            )
+            result = workflow.run(self.manifest, self.work)
+            self.assertEqual("R6" in result["rule_check"]["hits"], size == 16)
+            self.assertIn("R9", result["candidate_check"]["hits"])
+            self.assertIn("plate_short_px", result["candidate_check"]["missing"])
+            self.assertEqual(result["state"], "HOLD")
+
+
+@unittest.skipUnless(
+    MEDIA and os.getenv("VDC_MODEL_DIR") and os.getenv("VDC_FIXTURES"),
+    "needs local model and fixture directories",
+)
+class RealInferenceTests(unittest.TestCase):
+    setUp = ContractTests.setUp
+
+    def test_offline_models_image_and_moving_video(self):
+        fixtures = Path(os.environ["VDC_FIXTURES"])
+        test = np.full((480, 640, 3), 147, np.uint8)
+        with (
+            Image.open(fixtures / "astro.png") as photo,
+            Image.open(fixtures / "cplate.png") as sign,
+        ):
+            test[:360, :360] = cv2.resize(np.array(photo.convert("RGB"))[:, :, ::-1], (360, 360))
+            test[377:417, 350:539] = cv2.resize(
+                np.array(sign.convert("RGB"))[:, :, ::-1], (189, 40)
+            )
+        Image.fromarray(test[:, :, ::-1]).save(self.source)
+        write_video(
+            self.root / "a.mp4",
+            VideoInfo(640, 480, Fraction(10), 1),
+            (np.roll(test, i * 2, axis=1) for i in range(12)),
+        )
+        for kind, n in (("image", 1), ("video", 12)):
+            self.manifest.write_bytes(as_json(job(kind) | {"job_id": kind}))
+            with (
+                patch("urllib.request.urlopen", side_effect=AssertionError),
+                patch("socket.socket.connect", side_effect=AssertionError),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                result = main(
+                    [
+                        "run",
+                        str(self.manifest),
+                        "--work-dir",
+                        str(self.work),
+                        "--models",
+                        os.environ["VDC_MODEL_DIR"],
+                    ]
+                )
+            self.assertEqual(result, 0)
+            status = json.loads(out.getvalue())
+            folder = self.work / kind / status["digest"]
+            self.assertEqual(status["counts"]["face"], n)
+            self.assertEqual(status["counts"]["plate"], n)
+            self.assertEqual(status["state"], "REVIEW")
+            if n == 1:
+                with Image.open(folder / "candidate/A.png") as image:
+                    frames = [np.asarray(image)]
+            else:
+                with open_video(folder / "candidate/A.mp4", output=True) as (info, decoded):
+                    self.assertEqual(info.fps, 10)
+                    frames = list(decoded)
+            self.assertEqual(len(frames), n)
+            for i, frame in enumerate(frames):
+                x = i * 2
+                self.assertLessEqual(frame[48:118, 128 + x : 187 + x].max(), 32)
+                self.assertLessEqual(frame[377:417, 350 + x : 539 + x].max(), 32)
+                self.assertGreater(frame[450, 220].min(), 100)

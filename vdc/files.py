@@ -45,22 +45,51 @@ def read_file(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def read_job(path: Path) -> tuple[dict, dict[str, bytes]]:
+def file_digest(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("需要本地普通文件。")
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
     raw = read_file(path)
     job = parse_json(raw)
     required = {"job_id", "purpose", "recipient", "authorization_ref", "processing_authorized"}
-    if not required <= job.keys() or job.keys() - required - {"comments", "rule_facts"}:
+    media = job.get("purpose") == "lane_change_review"
+    if media:
+        required |= {
+            "source_batch",
+            "jurisdictions",
+            "assessment_mode",
+            "scene",
+            "item",
+            "inputs",
+            "retain",
+        }
+    optional = {"rule_facts", "corrections"} | (set() if media else {"comments"})
+    if not required <= job.keys() or job.keys() - required - optional:
         raise ValueError("任务字段缺失或未支持，请对照示例清单。")
     if not isinstance(job["job_id"], str) or not SAFE_ID.fullmatch(job["job_id"]):
         raise ValueError(
             "任务编号应为 1 到 64 个英文字母、数字、短横线或下划线，以字母或数字开头。"
         )
-    if job["purpose"] != "restart_reproduction" or job["processing_authorized"] is not True:
-        raise ValueError("仅接受已确认处理授权的车机重启复现任务。")
+    if (not media and job["purpose"] != "restart_reproduction") or job[
+        "processing_authorized"
+    ] is not True:
+        raise ValueError("仅接受已确认处理权限的工单或前视影像复核任务。")
+    if not isinstance(job.get("corrections", []), list) or not isinstance(
+        job.get("rule_facts", {}), dict
+    ):
+        raise ValueError("补标应为数组，规则事实应为对象。")  # noqa: TRY004 - invalid file contents
     for key in ("recipient", "authorization_ref"):
         value = job[key]
         if not isinstance(value, str) or not value.strip() or not value.isprintable():
             raise ValueError("接收方与授权记录编号必须是非空的可打印文本。")
+    if media:
+        from .media.contract import inputs
+
+        return job, {"job.json": raw, **inputs(job, path)}
     comments = job.get("comments", {})
     if not isinstance(comments, dict) or any(
         t not in TABLES
@@ -105,5 +134,7 @@ def csv_bytes(fields: list[str], rows: list[dict]) -> bytes:
     return buffer.getvalue().encode("utf-8-sig")
 
 
-def hashes(files: dict[str, bytes]) -> dict[str, str]:
-    return {key: sha(raw) for key, raw in files.items()}
+def hashes(files: dict[str, bytes | Path]) -> dict[str, str]:
+    return {
+        key: file_digest(raw) if isinstance(raw, Path) else sha(raw) for key, raw in files.items()
+    }

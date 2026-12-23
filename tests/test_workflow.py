@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 from vdc import workflow
 from vdc.cli import main
-from vdc.demo import generate
 from vdc.files import as_json, csv_bytes, read_job, sha
+from vdc.service.demo import generate
 
 
 def rows(path):
@@ -117,6 +117,56 @@ class WorkflowTests(unittest.TestCase):
         self.update_job(recipient="another-team")
         with self.assertRaisesRegex(ValueError, "范围"):
             self.build()
+
+    def test_restoring_a_previous_job_cannot_restore_old_approvals(self):
+        before = self.job.read_bytes()
+        first = self.build()
+        self.approve()
+        self.update_job(corrections=[])
+        self.assertNotEqual(first["digest"], self.build()["digest"])
+        self.job.write_bytes(before)
+        self.assertEqual(self.build(), first)
+        with sqlite3.connect(self.task / "state.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM review_history").fetchone()[0], 2)
+        with self.assertRaises(ValueError):
+            workflow.export(self.task, self.digest, self.dest)
+
+    def test_configured_rules_cannot_be_silently_removed(self):
+        before = self.job.read_bytes()
+        self.update_job(rule_facts={"scene": "domestic_pi", "item": "personal_info"})
+        with patch(
+            "vdc.workflow.evaluate",
+            return_value={"state": "unknown", "hits": [], "missing": ["domestic_people"]},
+        ):
+            self.assertEqual(self.build()["state"], "HOLD")
+        self.job.write_bytes(before)
+        with self.assertRaisesRegex(ValueError, "移除规则事实"):
+            self.build()
+
+    def test_manual_edit_sidecars_and_tamper_check(self):
+        note = "南湾村，升级后重启"
+        self.update_table("orders", lambda data: data[0].update(备注=note))
+        self.update_job(
+            corrections=[
+                {
+                    "row": 1,
+                    "start": 0,
+                    "end": 3,
+                    "label": "address",
+                    "source_sha256": sha(note.encode()),
+                }
+            ]
+        )
+        self.build()
+        self.assertEqual(rows(self.candidate / "orders.csv")[0]["note"], "[地址]，升级后重启")
+        actions = self.folder / "actions.jsonl"
+        self.assertIn('"origin":"manual"', actions.read_text())
+        for path in self.folder.glob("*.json*"):
+            self.assertNotIn("南湾村", path.read_text())
+        self.approve()
+        actions.write_text("")
+        with self.assertRaises(ValueError):
+            workflow.export(self.task, self.digest, self.dest)
 
     def test_review_and_export_lock(self):
         self.build()

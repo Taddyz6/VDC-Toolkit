@@ -6,8 +6,8 @@ import sqlite3
 import unicodedata
 from collections import Counter
 
-from .files import TABLES, csv_bytes, csv_rows
-from .preflight import KEYS, PRIVATE, Inputs
+from ..files import TABLES, csv_bytes, csv_rows
+from .preflight import ACTIONS, KEYS, PRIVATE, Inputs, note_corrections
 from .redact import redact, residuals
 
 OUTPUT = {
@@ -134,7 +134,44 @@ def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data:
     _check_originals(data, output)
 
 
-def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], dict]:
+def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, list]]):
+    """Emit one decision per input cell, including rows omitted from the copy."""
+    for table in TABLES:
+        for number, row in enumerate(data.tables[table], 1):
+            excluded = table == "vehicles" and row["vin"] not in used
+            for field, value in row.items():
+                action = ACTIONS[field]
+                counts, spans = {}, []
+                if excluded:
+                    action = "exclude"
+                elif field == "note":
+                    counts, spans = notes[number]
+                    if not spans:
+                        action = "no_match"
+                elif action in {"map", "resolve"} and not value:
+                    action = "no_match"
+                yield {
+                    "table": table,
+                    "row": number,
+                    "field": field,
+                    "action": action,
+                    "counts": counts,
+                    "spans": spans,
+                }
+
+
+def transform(
+    db: sqlite3.Connection,
+    data: Inputs,
+    *,
+    evidence: list[dict] | None = None,
+    corrections: list[dict] | None = None,
+) -> tuple[dict[str, bytes], dict]:
+    """Optionally collect value-free decisions for the fully verified copy only."""
+    if evidence is not None and not isinstance(evidence, list):
+        raise ValueError("处理证据的接收对象应为列表。")
+    manual = note_corrections(data.tables["orders"], corrections)
+    notes = {}
     output = {name: [] for name in TABLES}
     replacements = Counter()
     used = set(data.order_vehicles.values())
@@ -156,7 +193,8 @@ def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], d
         orders[key] = (token, vin)
         known = _private_values(data.master[vin], row)
         try:
-            note, actions = redact(row.get("note", ""), known)
+            spans = [] if evidence is not None else None
+            note, actions = redact(row.get("note", ""), known, manual=manual.get(i), evidence=spans)
             if residuals(note, known):
                 raise ValueError
         except ValueError:
@@ -164,6 +202,8 @@ def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], d
         _check_cell(note, "note", where)
         _check_cell(row["version"], "version", where)
         replacements.update(actions)
+        if spans is not None:
+            notes[i] = actions, spans
         output["orders"].append(
             {
                 "order_alias": token,
@@ -189,6 +229,8 @@ def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], d
         )
     result = {name + ".csv": csv_bytes(OUTPUT[name], output[name]) for name in TABLES}
     check_output(result, output, data)
+    if evidence is not None:
+        evidence.extend(_cell_evidence(data, used, notes))
     return result, {
         "counts": {name: len(rows) for name, rows in output.items()},
         "excluded_vehicles": len(data.master) - len(vehicles),

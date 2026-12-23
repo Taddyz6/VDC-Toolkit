@@ -1,6 +1,6 @@
 import unittest
 
-from vdc.redact import redact, residuals
+from vdc.service.redact import redact, residuals
 
 
 class NoteTests(unittest.TestCase):

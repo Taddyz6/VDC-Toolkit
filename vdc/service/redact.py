@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator
+from itertools import pairwise
 
 _TOKENS = {
     "phone": "[电话]",
@@ -37,12 +38,16 @@ _SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+|[为是][ \t]*)"
 _FIELDS = re.compile(rf"(?P<address>{_ADDRESS}){_SEP}|(?P<owner_name>{_NAME}){_SEP}")
 _BREAK = re.compile(rf"[,。;!?、\r\n]|(?:{_NAME}|{_CONTACT}|{_ADDRESS}){_SEP}")
 _NARRATIVE = re.compile(r"车机|重启|故障|升级|回访|复查|断电|导航|反馈|黑屏|报错|版本")
+_NAME_HINT = re.compile(
+    rf"{_NAME}(?!{_SEP})(?P<value>[\u3400-\u9fff·]{{2,6}}?)(?=$|[^\u3400-\u9fff·]|{_NARRATIVE.pattern})"
+)
 _ADDRESS_HINT = re.compile(
     r"(?:街道|小区|大道|[路街巷弄])\s*[0-9一二三四五六七八九十]+\s*[号栋幢楼室]"
 )
-_TEL_HINT = re.compile(rf"{_CONTACT}{_SEP}[+(\d]")
+_PHONE_GAPS = re.compile(r"[\s.()·-]+")
+_TEL_HINT = re.compile(rf"{_CONTACT}{_SEP}(?P<value>[+(\d][\d\s.()·-]*)")
 _VIN_HINT = re.compile(
-    r"(?:VIN|车架号|车辆识别代号)\s*[:=]?\s*[A-Z0-9]{4}", re.IGNORECASE | re.ASCII
+    r"(?:VIN|车架号|车辆识别代号)\s*[:=]?\s*(?P<value>[A-Z0-9]{4,})", re.IGNORECASE | re.ASCII
 )
 _LANDLINE = re.compile(r"(?<!\d)0\d{2,3}[ -]?\d{3,4}[ -]?\d{4}(?!\d)")
 # Unsupported categories are review signals only. This is not format validation.
@@ -117,18 +122,37 @@ def _unsafe(text: str) -> bool:
     return any(c not in "\t\r\n" and unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in text)
 
 
+def _phone_matches(compact: str) -> Iterator[re.Match]:
+    for pattern in (_PHONE, _LANDLINE):
+        for match in pattern.finditer(compact):
+            if not _VERSION.search(compact[max(0, match.start() - 40) : match.start()]):
+                yield match
+
+
+def _review_ranges(view: str) -> Iterator[tuple[int, int, int, str]]:
+    """Yield context start, value start, value end and class in original offsets."""
+    # Project the residual scanner's compact phone numbers back onto original
+    # characters. Masking just a separator must not split an otherwise intact number.
+    positions = [i for i, char in enumerate(view) if not _PHONE_GAPS.fullmatch(char)]
+    for match in _phone_matches("".join(view[i] for i in positions)):
+        start = positions[match.start()]
+        yield start, start, positions[match.end() - 1] + 1, "phone"
+    for pattern, label in ((_TEL_HINT, "phone"), (_VIN_HINT, "vin"), (_NAME_HINT, "owner_name")):
+        for match in pattern.finditer(view):
+            start = match.start("value")
+            end = start + len(match["value"].rstrip(" .·-\r\n\t"))
+            yield match.start(), start, end, label
+    for match in _ADDRESS_HINT.finditer(view):
+        yield match.start(), match.start(), match.end(), "address"
+
+
 def residuals(text: str, known: dict[str, str]) -> set[str]:
     """Report suspect classes without returning the evidence itself."""
     view = _view(text)
     hits = {"control"} if _unsafe(text) else set()
     hits.update(label for _, _, label in _known_spans(view, known))
     # Wider separators than the writer, including numbers broken across lines.
-    compact = re.sub(r"[\s.()·-]+", "", view)
-    if _TEL_HINT.search(view) or any(
-        not _VERSION.search(compact[max(0, m.start() - 40) : m.start()])
-        for pattern in (_PHONE, _LANDLINE)
-        for m in pattern.finditer(compact)
-    ):
+    if _TEL_HINT.search(view) or any(_phone_matches(_PHONE_GAPS.sub("", view))):
         hits.add("phone")
     if _VIN_HINT.search(view) or any(
         not _VERSION.search(view[max(0, m.start() - 40) : m.start()]) for m in _VIN.finditer(view)
@@ -149,11 +173,8 @@ def residuals(text: str, known: dict[str, str]) -> set[str]:
     return hits
 
 
-def redact(text: str, known: dict[str, str]) -> tuple[str, dict[str, int]]:
-    """Replace non-overlapping spans. Pause on ambiguous overlap or residue."""
-    if _unsafe(text):
-        raise ValueError(_REVIEW)
-    view = _view(text)
+def _automatic_spans(view: str, known: dict[str, str]) -> list[Span]:
+    """Resolve automatic matches before adding any manual masks."""
     spans: list[Span] = []
     for start, end, label in sorted(_spans(view, known), key=lambda s: (s[0], -s[1])):
         if spans and start < spans[-1][1]:
@@ -161,9 +182,56 @@ def redact(text: str, known: dict[str, str]) -> tuple[str, dict[str, int]]:
                 raise ValueError(_REVIEW)
             continue
         spans.append((start, end, label))
+    return spans
+
+
+def redact(
+    text: str,
+    known: dict[str, str],
+    *,
+    manual: list[Span] | None = None,
+    evidence: list[dict] | None = None,
+) -> tuple[str, dict[str, int]]:
+    """Apply additions bound to this note by preflight, without changing automatic matches."""
+    if _unsafe(text):
+        raise ValueError(_REVIEW)
+    view = _view(text)
+    spans = _automatic_spans(view, known)
+    if manual:
+        # Unsupported entity types must still trigger review, even under another label.
+        if any(pattern.search(view) for pattern in _REVIEW_HINTS.values()):
+            raise ValueError(_REVIEW)
+        for start, end, label in manual:
+            if label not in _TOKENS or not 0 <= start < end <= len(text) or "■" in view[start:end]:
+                raise ValueError(_REVIEW)
+            if not any(c.isalnum() for c in view[start:end]):
+                raise ValueError(_REVIEW)
+        for context, left, right, expected in _review_ranges(view):
+            for start, end, label in manual:
+                if (
+                    start < right
+                    and end > context
+                    and (label != expected or start > left or end < right)
+                ):
+                    raise ValueError(_REVIEW)
+        spans.extend(manual)
+        spans.sort()
+        if any(right[0] < left[1] for left, right in pairwise(spans)):
+            raise ValueError(_REVIEW)
     counts = Counter(label for _, _, label in spans)
     for start, end, label in reversed(spans):
         text = text[:start] + _TOKENS[label] + text[end:]
     if residuals(text, known):
         raise ValueError(_REVIEW)
+    if evidence is not None:
+        additions = set(manual or ())
+        evidence.extend(
+            {
+                "start": start,
+                "end": end,
+                "label": label,
+                "origin": "manual" if (start, end, label) in additions else "auto",
+            }
+            for start, end, label in spans
+        )
     return text, dict(counts)

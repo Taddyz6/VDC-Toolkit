@@ -31,3 +31,15 @@ build/
 .DS_Store
 
 /.tools/
+
+*.png
+*.jpeg
+*.jpg
+*.avi
+*.mov
+*.mkv
+*.webm
+*.heic
+*.wav
+*.bag
+*.pcd

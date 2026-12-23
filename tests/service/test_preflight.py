@@ -6,11 +6,11 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from vdc.benchmark import benchmark
 from vdc.cli import main
-from vdc.demo import generate
 from vdc.files import csv_bytes
-from vdc.preflight import inspect_job
+from vdc.service.benchmark import benchmark
+from vdc.service.demo import generate
+from vdc.service.preflight import inspect_job
 from vdc.workflow import run
 
 

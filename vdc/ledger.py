@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from .classify import is_vin_format, resolve_keys
 from .files import SAFE_ID, as_json, csv_rows, hashes, parse_json, read_file, sha
 from .policy import encode_facts, evaluate
+from .service.classify import is_vin_format, resolve_keys
 
 _CONFIG = {
     "processing_authorized",

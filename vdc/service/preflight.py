@@ -2,10 +2,12 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
+from ..files import TABLES, csv_rows, read_job, sha
 from .classify import classify
-from .files import TABLES, csv_rows, read_job
+from .redact import Span
 
 KEYS = {"vehicle_id", "vin"}
 PRIVATE = {"phone", "address", "owner_name"}
@@ -33,6 +35,8 @@ ACTIONS = {
     "fault_code": "retain",
     "elapsed_seconds": "retain",
 }
+_CORRECTION_KEYS = {"row", "start", "end", "label", "source_sha256"}
+_NOTE_LABELS = KEYS | PRIVATE | {"order_id", "fault_id"}
 
 
 @dataclass
@@ -72,6 +76,43 @@ class Inputs:
                 if event in events:
                     raise ValueError(f"{where} 的事件编号重复。")
                 events.add(event)
+
+
+def note_corrections(
+    orders: list[dict[str, str]], corrections: list[dict] | None
+) -> dict[int, list[Span]]:
+    """Bind additions only to the exact, untrimmed orders.note read from the CSV."""
+    if corrections is None:
+        return {}
+    if not isinstance(corrections, list):
+        raise ValueError("备注补标应为列表。")  # noqa: TRY004 - invalid input document
+    grouped: dict[int, list[Span]] = {}
+    versions = {}
+    for index, item in enumerate(corrections, 1):
+        where = f"备注补标第 {index} 项"
+        if not isinstance(item, dict) or item.keys() != _CORRECTION_KEYS:
+            raise ValueError(f"{where} 字段不符，仅支持为工单备注增加遮盖。")
+        row, start, end = item["row"], item["start"], item["end"]
+        if any(type(v) is not int for v in (row, start, end)) or not 1 <= row <= len(orders):
+            raise ValueError(f"{where} 行号或字符位置无效。")
+        note = orders[row - 1].get("note")
+        if note is None:
+            raise ValueError(f"{where} 未找到工单备注。")
+        if row not in versions:
+            versions[row] = sha(note.encode("utf-8"))
+        if item["source_sha256"] != versions[row]:
+            raise ValueError(f"{where} 与备注原文版本不符，请重新标注。")
+        label = item["label"]
+        if not isinstance(label, str) or label not in _NOTE_LABELS:
+            raise ValueError(f"{where} 类别不受支持。")
+        if not 0 <= start < end <= len(note) or not note[start:end].strip():
+            raise ValueError(f"{where} 原文区间无效。")
+        grouped.setdefault(row, []).append((start, end, label))
+    for row, spans in grouped.items():
+        spans.sort()
+        if any(right[0] < left[1] for left, right in pairwise(spans)):
+            raise ValueError(f"orders 数据行 {row} 的备注补标区间重叠。")
+    return grouped
 
 
 def _columns(name, headers, rows, notes, data):
@@ -152,6 +193,8 @@ def _analyze(files: dict[str, bytes], comments: dict) -> tuple[Inputs, list[str]
 
 def inspect_job(job_path: Path) -> dict:
     job, sources = read_job(job_path)
+    if "inputs" in job:
+        raise ValueError("inspect 只检查工单，影像请使用 run。")
     data, issues, counts = _analyze(sources, job.get("comments", {}))
     return {
         "state": "NEEDS_REVIEW" if issues else "READY",

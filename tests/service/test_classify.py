@@ -2,7 +2,7 @@
 
 import unittest
 
-from vdc.classify import classify
+from vdc.service.classify import classify
 
 VIN = "LTEST0000A0000001"
 OTHER = "LTEST0000A0000002"

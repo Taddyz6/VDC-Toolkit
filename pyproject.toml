@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vdc-toolkit"
-version = "0.3.0"
-description = "Offline checks and pseudonymization for automotive service records"
+version = "0.4.0"
+description = "Offline automotive service record and road media redaction"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
@@ -13,8 +13,16 @@ dependencies = []
 [project.scripts]
 vdc = "vdc.cli:main"
 
-[tool.setuptools]
-packages = ["vdc"]
+[project.optional-dependencies]
+media = [
+    "numpy>=1.26,<3",
+    "opencv-python-headless==4.11.0.86",
+    "av>=17,<18",
+    "Pillow>=11,<14",
+]
+
+[tool.setuptools.packages.find]
+include = ["vdc*"]
 
 [tool.setuptools.package-data]
 vdc = ["policy.rego"]

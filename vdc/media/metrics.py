@@ -91,7 +91,7 @@ def _counts():
     return {"targets": 0, "matched": 0, "fully_masked": 0}
 
 
-def _score_frame(stats, objects, detections, masks, previous, tracks, fps):
+def _score_frame(stats, objects, detections, masks, previous, tracks, fps, misses):
     streaks = {}
     for kind, group in stats.items():
         targets = [o for o in objects if o["kind"] == kind]
@@ -109,6 +109,16 @@ def _score_frame(stats, objects, detections, masks, previous, tracks, fps):
                 group["never_detected_tracks"] -= 1
             box = obj["box"]
             covered = covers(box, masks)
+            if not covered:
+                misses.append({"kind": kind, "box": box})
+            if covered:
+                group["matched_and_masked" if i in matched else "covered_without_match"] += 1
+                if covers(box, [m for m in masks if m["origin"] == "model"]):
+                    group["model_only_masked"] += 1
+                elif covers(box, [m for m in masks if m["origin"] != "manual"]):
+                    group["gap_gain"] += 1
+                else:
+                    group["manual_gain"] += 1
             run = 0 if covered else previous.get(key, 0) + 1
             if run:
                 streaks[key] = run
@@ -128,13 +138,18 @@ def _score_frame(stats, objects, detections, masks, previous, tracks, fps):
     return streaks
 
 
-def evaluate(folder: Path, truth: Path) -> dict:
+def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
     """Read all four JSONL files in coverage order. Return aggregate metrics only."""
     paths = [folder / f"{name}.jsonl" for name in ("coverage", "findings", "actions")] + [truth]
     stats = {
         kind: {
             **_counts(),
             "detections": 0,
+            "matched_and_masked": 0,
+            "covered_without_match": 0,
+            "model_only_masked": 0,
+            "gap_gain": 0,
+            "manual_gain": 0,
             "tracks": 0,
             "never_detected_tracks": 0,
             "longest_unmasked_run": 0,
@@ -144,6 +159,7 @@ def evaluate(folder: Path, truth: Path) -> dict:
         for kind in _SMALL_EDGE
     }
     seen, current, frames, frames_with_fps = set(), None, 0, 0
+    empty = masked_empty = 0
     with ExitStack() as stack:
         if any(p.is_symlink() or not p.is_file() for p in paths):
             raise ValueError("请提供完整的本地影像记录和真值文件，不能使用符号链接。")
@@ -165,15 +181,24 @@ def evaluate(folder: Path, truth: Path) -> dict:
             if geometry != source or frame != expected:
                 raise ValueError("每份素材须从第零帧连续编号，尺寸、帧率和源文件摘要须保持一致。")
             width, height, _, fps = geometry
+            objects = _boxes(labels, "objects", width, height)
+            masks = _boxes(actions, "masks", width, height)
+            if not objects:
+                empty += 1
+                masked_empty += int(any(m["kind"] in _SMALL_EDGE for m in masks))
+            misses = []
             previous = _score_frame(
                 stats,
-                _boxes(labels, "objects", width, height),
+                objects,
                 _boxes(findings, "detections", width, height),
-                _boxes(actions, "masks", width, height),
+                masks,
                 previous,
                 tracks,
                 fps,
+                misses,
             )
+            if on_miss is not None and misses:
+                on_miss(asset, frame, misses)
             frames_with_fps += int(fps is not None)
             expected += 1
             frames += 1
@@ -189,6 +214,8 @@ def evaluate(folder: Path, truth: Path) -> dict:
     return {
         "assets": len(seen),
         "frames": frames,
+        "empty_frames": empty,
+        "masked_empty_frames": masked_empty,
         "frames_with_fps": frames_with_fps,
         "iou_threshold": _IOU,
         "small_short_edge_lt_px": _SMALL_EDGE.copy(),

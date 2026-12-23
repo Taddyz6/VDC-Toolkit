@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-$SCRIPT_HASH'">
+  <title>影像复核 · VDC Toolkit</title>
+  <style>$STYLE</style>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <div class="row brand">
+      <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#087766"/>
+        <path d="M8 16V9h7m10 0h7v7M8 24v7h7m10 0h7v-7" stroke="#a5f3da" fill="none" stroke-width="2.4"/>
+        <path d="M14 20l4.5 4.5L27 16" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+      </svg>
+      <strong>VDC Toolkit</strong><span class="divider"></span><span>影像复核</span>
+    </div>
+    <div class="row">
+      <span class="privacy" id="privacy"></span>
+      <button class="primary row" id="download" disabled>
+        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <span id="saveText">导出补框清单</span>
+      </button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="top heading">
+    <div><h1 id="title">影像复核</h1><p id="meta"></p></div>
+    <div class="row" id="switches">
+      <div class="segmented" id="modes" hidden>
+        <button id="candidate" aria-pressed="true">遮盖副本</button><button id="source" aria-pressed="false">原始画面</button>
+      </div>
+      <label class="row"><input type="checkbox" id="overlay" checked>显示标记</label>
+    </div>
+  </div>
+  <div class="grid">
+    <section class="card viewer" aria-label="逐帧查看">
+      <div id="stage">
+        <div id="imageBox"><img id="image" alt="当前帧" draggable="false"><canvas id="canvas" aria-label="按住鼠标拖动添加补框"></canvas></div>
+        <span id="error" hidden>画面加载失败，请重新生成复核页。</span>
+      </div>
+      <div class="controls">
+        <div class="top">
+          <div class="row playback">
+            <button id="prev" title="上一帧 (←)" aria-label="上一帧">❮</button>
+            <button id="play" class="primary" title="播放或暂停 (空格)" aria-label="播放">▶</button>
+            <button id="next" title="下一帧 (→)" aria-label="下一帧">❯</button>
+            <output id="time"></output>
+          </div>
+          <label class="row">帧号 <input type="number" id="index" step="1" aria-label="跳至帧号"><span id="total"></span></label>
+        </div>
+        <div id="track"><div id="ticks"></div><input id="scrub" type="range" min="0" value="0" aria-label="逐帧浏览"></div>
+        <div class="row legend">
+          <span id="truthLegend" class="tone uncovered" hidden>标注区域未遮全</span>
+          <span class="tone residual">疑似残留</span><span class="tone gap">断检或补框提示</span>
+          <span class="tone drop">检出数下降</span><span class="tone blank">无覆盖框</span><span class="tone draft">新增补框</span>
+        </div>
+      </div>
+    </section>
+    <aside>
+      <section class="card issue">
+        <div class="top"><h2>复核队列</h2><span id="count" class="muted"></span></div>
+        <div class="row filter">
+          <select id="category" aria-label="筛选帧"></select>
+          <button id="before" aria-label="上一个匹配帧" title="上一个匹配帧">↑</button>
+          <button id="after" aria-label="下一个匹配帧" title="下一个匹配帧">↓</button>
+        </div>
+        <div id="queue" aria-label="匹配帧号"></div>
+        <p id="notice"></p>
+      </section>
+      <section class="card edit">
+        <div class="top"><h2>手动补框</h2><button id="undo" disabled>撤销本帧</button></div>
+        <div id="kinds" class="segmented" aria-label="补框类别">
+          <button data-kind="face" aria-pressed="true">人脸</button>
+          <button data-kind="plate" aria-pressed="false">车牌</button>
+          <button data-kind="text" aria-pressed="false">文字</button>
+          <button data-kind="other" aria-pressed="false">其他</button>
+        </div>
+        <p>在画面上拖出矩形，仅补当前帧。沿边缘留出余量，检查遮盖范围。</p>
+        <div id="suggestions"></div>
+        <div class="top sub"><h3 id="boxesTitle">当前帧</h3><span class="muted" id="dimensions"></span></div>
+        <div id="boxes"></div>
+        <p id="feedback" role="status"></p>
+      </section>
+    </aside>
+  </div>
+  <footer>仅限内部复核。未标记的帧仍可能漏遮，请检查完整影像。补框在本页临时保存，关闭前请导出清单，导入后重新处理。</footer>
+</main>
+<noscript>请在支持本地 JavaScript 的浏览器中打开此文件。</noscript>
+<template id="payload">$PAYLOAD</template>
+<script>$SCRIPT</script>
+</body>
+</html>

@@ -14,6 +14,8 @@
 - **人脸定位。** [YuNet 模型说明](https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/README.md)将目录内文件列为 [MIT](https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/LICENSE)。随产品复制或分发时保留版权和许可声明。该版模型采用固定输入形状，切换推理引擎或其他版本须重新核对输入和输出。
 - **号牌定位。** [LPD-YuNet 模型说明](https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/license_plate_detection_yunet/README.md)将目录内文件列为 [Apache-2.0](https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/license_plate_detection_yunet/LICENSE)。再分发时附许可并保留适用声明，标注修改，按条款传递适用的 NOTICE。模型使用中国号牌训练，其他地区及特殊样式需要单独验证。
 
+车牌输出的四个顶点和评分计算参照同一版本的 [OpenCV Zoo 解码实现](https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/license_plate_detection_yunet/lpd_yunet.py)。本工具对角点取外接矩形，自行处理越界检查、候选去重、画面增强与跨帧提示。
+
 检测结果仅用于定位遮盖区域，不做身份比对或号牌读号。小目标、侧脸、遮挡、反光及模糊画面仍需逐帧复核。许可及摘要均针对上述具体文件，不能沿用到其他来源的量化版、转换件或微调权重。
 
 ## Python 依赖与视频编解码

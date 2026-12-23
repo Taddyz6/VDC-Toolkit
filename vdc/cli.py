@@ -27,7 +27,13 @@ def parser() -> argparse.ArgumentParser:
 
     inspect = commands.add_parser("inspect", help="只读检查三张表的字段、类别和拟处理动作")
     inspect.add_argument("job", type=Path)
-    commands.add_parser("benchmark", help="用固定合成字段比较精确列名匹配和联合识别")
+    inspect.add_argument(
+        "--notes", action="store_true", help="检查备注，列出命中规则、位置和待复核行，不打印原文"
+    )
+    bench = commands.add_parser("benchmark", help="运行合成字段或备注识别的固定回归")
+    bench.add_argument(
+        "--notes", action="store_true", help="比较两套备注规则的结果、位置和转复核情况"
+    )
 
     commands.add_parser("labs", help="检查内置合成点云、行程和多传感器容器")
     models = commands.add_parser("models", help="核对本地影像模型，显式指定 --fetch 才会联网下载")
@@ -35,6 +41,12 @@ def parser() -> argparse.ArgumentParser:
     trial = commands.add_parser("media-demo", help="用指定公开素材生成含真值的合成短片并评测")
     trial.add_argument("directory", type=Path)
     trial.add_argument("--fixtures", type=Path, required=True)
+    trial.add_argument(
+        "--suite",
+        choices=("baseline", "stress", "variation"),
+        default="baseline",
+        help="基准、压力或变体合成短片",
+    )
     metrics = commands.add_parser("media-metrics", help="对照逐帧真值核对检出和遮盖")
     metrics.add_argument("folder", type=Path)
     metrics.add_argument("truth", type=Path)
@@ -46,7 +58,16 @@ def parser() -> argparse.ArgumentParser:
     for sub in (run, trial):
         sub.add_argument("--face-score", type=float, default=0.65, help="人脸检测阈值，默认 0.65")
         sub.add_argument("--plate-score", type=float, default=0.5, help="车牌检测阈值，默认 0.50")
-        sub.add_argument("--detail", action="store_true", help="对大画面额外执行重叠分块检测")
+        sub.add_argument(
+            "--detail", action="store_true", help="增加小目标、低对比度和方向性模糊检测"
+        )
+        sub.add_argument(
+            "--bridge",
+            type=int,
+            choices=range(7),
+            default=0,
+            help="跨帧辅助遮盖的最长断检帧数，默认 0，补框仍须复核",
+        )
 
     grade = commands.add_parser("grade", help="离线核对一组规则事实，需已安装 OPA")
     grade.add_argument("facts", type=Path)
@@ -59,10 +80,21 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--opa", default="opa", help="受信任的本地 OPA 可执行文件路径")
 
     verify = commands.add_parser("verify", help="校验源文件、候选版本和复核状态")
+    preview = commands.add_parser("preview", help="生成受限的逐帧离线复核页，可手工补框")
+    preview.add_argument("--asset-id", help="影像编号，多份影像时必填")
+    preview.add_argument("--start", type=int, default=0, help="起始帧号，从 0 计")
+    preview.add_argument("--frames", type=int, default=48, help="本页帧数，默认 48，最多 300")
+    preview.add_argument("--truth", type=Path, help="可选的完整评测标注，定位实际未遮全的目标")
+    preview.add_argument(
+        "--include-original", action="store_true", help="同时嵌入原始画面，文件须按原件保护"
+    )
+    revise = commands.add_parser("revise", help="合并复核页的补框清单，生成新任务清单草稿")
     review = commands.add_parser("review", help="记录一次人工复核意见")
     export = commands.add_parser("export", help="将已复核版本写到独立的新目录")
-    for sub in (verify, review, export):
+    for sub in (verify, review, export, preview, revise):
         sub.add_argument("task", type=Path, help="工作区下的任务目录")
+    revise.add_argument("changes", nargs="+", type=Path, help="一个或多个补框 JSON")
+    revise.add_argument("--to", type=Path, required=True, help="与原任务清单同目录的新文件")
     for sub in (review, export):
         sub.add_argument("--digest", required=True, help="所核对版本的完整摘要")
     review.add_argument("--role", choices=workflow.ROLES, required=True)
@@ -82,6 +114,8 @@ def execute(args: argparse.Namespace) -> dict:
             args.directory,
             args.fixtures,
             args.models,
+            suite=args.suite,
+            bridge=args.bridge,
             face_score=args.face_score,
             plate_score=args.plate_score,
             detail=args.detail,
@@ -101,8 +135,12 @@ def execute(args: argparse.Namespace) -> dict:
             return example(with_policy=args.evaluate, opa=args.opa)
         return tally(args.ledger, with_policy=args.evaluate, opa=args.opa)
     if args.command == "inspect":
-        return inspect_job(args.job)
+        return inspect_job(args.job, notes=args.notes)
     if args.command == "benchmark":
+        if args.notes:
+            from .service.note_benchmark import benchmark_notes
+
+            return benchmark_notes()
         return benchmark()
     if args.command == "demo":
         if args.directory.exists() or args.directory.is_symlink():
@@ -115,6 +153,7 @@ def execute(args: argparse.Namespace) -> dict:
             args.work_dir,
             opa=args.opa,
             models=args.models,
+            bridge=args.bridge,
             face_score=args.face_score,
             plate_score=args.plate_score,
             detail=args.detail,
@@ -123,6 +162,21 @@ def execute(args: argparse.Namespace) -> dict:
         return evaluate(parse_json(read_file(args.facts)), opa=args.opa)
     if args.command == "review":
         return workflow.review(args.task, args.digest, args.role, args.by, args.decision)
+    if args.command == "preview":
+        from .review import preview
+
+        return preview(
+            args.task,
+            asset_id=args.asset_id,
+            start=args.start,
+            frames=args.frames,
+            include_original=args.include_original,
+            truth=args.truth,
+        )
+    if args.command == "revise":
+        from .review import revise
+
+        return revise(args.task, args.changes, args.to)
     if args.command == "export":
         return workflow.export(args.task, args.digest, args.to)
     return workflow.verify(args.task)

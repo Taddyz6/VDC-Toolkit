@@ -8,7 +8,12 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import pairwise
 
+from . import patterns
+
 _TOKENS = {
+    "email": "[邮箱]",
+    "plate": "[号牌]",
+    "id_card": "[证件号]",
     "phone": "[电话]",
     "address": "[地址]",
     "owner_name": "[姓名]",
@@ -26,14 +31,17 @@ _TAG = re.compile("|".join(map(re.escape, _TOKENS.values())))
 # Translate a single character at a time so that indexing remains valid.
 _FOLD = {x: x - 0xFEE0 for x in range(0xFF01, 0xFF5F)}
 _FOLD.update(str.maketrans({"　": " ", "–": "-", "‑": "-", "—": "-"}))
-_VERSION = re.compile(r"(?:版本(?:号)?|固件|软件|version|build|v)\s*[:=]?\s*$", re.IGNORECASE)
-_PHONE = re.compile(r"(?<!\d)(?:(?:\+?86|0086)[ .-]*)?1[3-9](?:[ .-]*[0-9]){9}(?!\d)")
-_VIN = re.compile(
-    r"(?:(?<![A-Z0-9])|(?<=VIN))[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.IGNORECASE | re.ASCII
+_VERSION, _VIN, _PHONE, _LANDLINE = (
+    patterns.VERSION,
+    patterns.VIN,
+    patterns.PHONE,
+    patterns.LANDLINE,
 )
 _ADDRESS = r"(?:上门地址|地址|交车点|取车点|送车点|交车地点|上门地点)"
 _NAME = r"(?:车主姓名|联系人姓名|送修人姓名|姓名|联系人|车主|送修人)"
 _CONTACT = r"(?:回访电话|联系电话|联系方式|手机号码?|电话号码?|电话|手机|座机)"
+_ATTRIBUTES = f"{_CONTACT}|{_ADDRESS}|{patterns.EMAIL_LABEL}|{patterns.PLATE_LABEL}|{patterns.ID_LABEL}|{patterns.VIN_LABEL}"
+_NAME = rf"{_NAME}(?!的?[ \t]*(?:{_ATTRIBUTES}))"
 _SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+|[为是][ \t]*)"
 _FIELDS = re.compile(rf"(?P<address>{_ADDRESS}){_SEP}|(?P<owner_name>{_NAME}){_SEP}")
 _BREAK = re.compile(rf"[,。;!?、\r\n]|(?:{_NAME}|{_CONTACT}|{_ADDRESS}){_SEP}")
@@ -47,24 +55,14 @@ _ADDRESS_HINT = re.compile(
 _PHONE_GAPS = re.compile(r"[\s.()·-]+")
 _TEL_HINT = re.compile(rf"{_CONTACT}{_SEP}(?P<value>[+(\d][\d\s.()·-]*)")
 _VIN_HINT = re.compile(
-    r"(?:VIN|车架号|车辆识别代号)\s*[:=]?\s*(?P<value>[A-Z0-9]{4,})", re.IGNORECASE | re.ASCII
+    patterns.VIN_LABEL + r"\s*[:=]?\s*(?P<value>[A-Z0-9][A-Z0-9 -]{1,})", re.IGNORECASE | re.ASCII
 )
-_LANDLINE = re.compile(r"(?<!\d)0\d{2,3}[ -]?\d{3,4}[ -]?\d{4}(?!\d)")
-# Unsupported categories are review signals only. This is not format validation.
-_REVIEW_HINTS = {
-    "email": re.compile(r"[\w.+-]@[\w-]+\.[\w.-]+"),
-    "id_card": re.compile(r"(?<!\d)\d{6}(?:19|20)\d{9}[0-9Xx](?!\d)"),
-    "plate": re.compile(
-        r"[京津冀晋蒙辽吉黑沪苏浙皖闽赣鲁豫鄂湘粤桂琼渝川贵云藏陕甘青宁新]"
-        r"[A-Z][ ·-]?[A-Z0-9]{5,6}(?![A-Z0-9])",
-        re.IGNORECASE,
-    ),
-}
+_REVIEW_HINTS = patterns.SIGNALS
 _REVIEW = "备注中有无法安全处理的片段，请人工复核"
 Span = tuple[int, int, str]
 
 
-def _view(text: str) -> str:
+def folded_view(text: str) -> str:
     # Keep a barrier between adjacent fragments, also on a second redaction pass.
     return _TAG.sub(lambda m: "■" * len(m[0]), text.translate(_FOLD))
 
@@ -95,13 +93,10 @@ def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
             yield m.start(), m.end(), label
 
 
-def _spans(view: str, known: dict[str, str]) -> Iterator[Span]:
-    yield from _known_spans(view, known)
-    for pattern, label in ((_PHONE, "phone"), (_LANDLINE, "phone"), (_VIN, "vin")):
-        for m in pattern.finditer(view):
-            if _VERSION.search(view[max(0, m.start() - 40) : m.start()]):
-                continue
-            yield m.start(), m.end(), label
+def _spans(view: str, known: dict[str, str], profile):
+    for start, end, label in _known_spans(view, known):
+        yield start, end, label, "known"
+    yield from patterns.matches(view, profile)
     for field in _FIELDS.finditer(view):
         start = field.end()
         if view.startswith("■", start):
@@ -115,7 +110,7 @@ def _spans(view: str, known: dict[str, str]) -> Iterator[Span]:
             raise ValueError(_REVIEW)
         if label == "owner_name" and not re.fullmatch(r"[\u3400-\u9fff·]{2,6}", value):
             raise ValueError(_REVIEW)
-        yield start, start + len(value), label
+        yield start, start + len(value), label, "field." + label
 
 
 def _unsafe(text: str) -> bool:
@@ -148,11 +143,15 @@ def _review_ranges(view: str) -> Iterator[tuple[int, int, int, str]]:
 
 def residuals(text: str, known: dict[str, str]) -> set[str]:
     """Report suspect classes without returning the evidence itself."""
-    view = _view(text)
+    view = folded_view(text)
     hits = {"control"} if _unsafe(text) else set()
     hits.update(label for _, _, label in _known_spans(view, known))
     # Wider separators than the writer, including numbers broken across lines.
-    if _TEL_HINT.search(view) or any(_phone_matches(_PHONE_GAPS.sub("", view))):
+    if (
+        _TEL_HINT.search(view)
+        or patterns.PARTIAL_PHONE.search(text.translate(_FOLD))
+        or any(_phone_matches(_PHONE_GAPS.sub("", view)))
+    ):
         hits.add("phone")
     if _VIN_HINT.search(view) or any(
         not _VERSION.search(view[max(0, m.start() - 40) : m.start()]) for m in _VIN.finditer(view)
@@ -173,16 +172,32 @@ def residuals(text: str, known: dict[str, str]) -> set[str]:
     return hits
 
 
-def _automatic_spans(view: str, known: dict[str, str]) -> list[Span]:
-    """Resolve automatic matches before adding any manual masks."""
-    spans: list[Span] = []
-    for start, end, label in sorted(_spans(view, known), key=lambda s: (s[0], -s[1])):
-        if spans and start < spans[-1][1]:
-            if end > spans[-1][1]:
+def _automatic_spans(view, known, profile):
+    if profile == "standard" and any(pattern.search(view) for pattern in _REVIEW_HINTS.values()):
+        raise ValueError(_REVIEW)
+    # Preserve the longest outer entity when it contains a shorter match.
+    winners = {}
+    last_end = 0
+    for start, end, label, rule in sorted(
+        _spans(view, known, profile), key=lambda s: (s[0], -s[1])
+    ):
+        if start < last_end:
+            if end > last_end:
                 raise ValueError(_REVIEW)
             continue
-        spans.append((start, end, label))
-    return spans
+        winners[(start, end, label)] = rule
+        last_end = end
+    return winners
+
+
+def _replace(text, spans):
+    parts = []
+    pos = 0
+    for start, end, label in spans:
+        parts.extend((text[pos:start], _TOKENS[label]))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def redact(
@@ -190,16 +205,21 @@ def redact(
     known: dict[str, str],
     *,
     manual: list[Span] | None = None,
+    profile: str = "standard",
+    rules: list[str] | None = None,
     evidence: list[dict] | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Apply additions bound to this note by preflight, without changing automatic matches."""
     if _unsafe(text):
         raise ValueError(_REVIEW)
-    view = _view(text)
-    spans = _automatic_spans(view, known)
+    view = folded_view(text)
+    methods = _automatic_spans(view, known, profile)
+    spans = list(methods)
     if manual:
-        # Unsupported entity types must still trigger review, even under another label.
-        if any(pattern.search(view) for pattern in _REVIEW_HINTS.values()):
+        # Additions may not disguise a malformed or unrecognized entity.
+        if any(pattern.search(view) for pattern in _REVIEW_HINTS.values()) and any(
+            pattern.search(folded_view(_replace(text, spans))) for pattern in _REVIEW_HINTS.values()
+        ):
             raise ValueError(_REVIEW)
         for start, end, label in manual:
             if label not in _TOKENS or not 0 <= start < end <= len(text) or "■" in view[start:end]:
@@ -219,10 +239,11 @@ def redact(
         if any(right[0] < left[1] for left, right in pairwise(spans)):
             raise ValueError(_REVIEW)
     counts = Counter(label for _, _, label in spans)
-    for start, end, label in reversed(spans):
-        text = text[:start] + _TOKENS[label] + text[end:]
+    text = _replace(text, spans)
     if residuals(text, known):
         raise ValueError(_REVIEW)
+    if rules is not None:
+        rules.extend(methods.get(span, "manual") for span in spans)
     if evidence is not None:
         additions = set(manual or ())
         evidence.extend(

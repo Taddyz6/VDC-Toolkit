@@ -17,20 +17,59 @@ def _service(stats, digest):
         "",
         "## 字段识别",
         "",
-        "| 表 | 原列序号 | 类别 | 非空值 | 动作 | 依据 |",
-        "| --- | ---: | --- | ---: | --- | --- |",
+        "| 表 | 原列序号 | 类别 | 非空值 | 格式命中 | 主表匹配 | 动作 | 依据 |",
+        "| --- | ---: | --- | ---: | --- | --- | --- | --- |",
     ]
     for table, fields in sorted(stats["columns"].items()):
         for c in fields:
+            shape = "、".join(f"{k} {n}" for k, n in c["format_hits"].items()) or "—"
+            links = "、".join(f"{k} {n}" for k, n in c["master_hits"].items()) or "—"
             lines.append(
-                f"| {table} | {c['column']} | {c['label']} | {c['nonempty']} | {c['action']} | {c['reason']} |"
+                f"| {table} | {c['column']} | {c['label']} | {c['nonempty']} | {shape} | {links} | {c['action']} | {c['reason']} |"
             )
-    lines += ["", "## 备注替换", ""]
+    lines += [
+        "",
+        "格式按整格统计。命中只说明外形相符。主表匹配仅表示值相同，列的含义还需结合名称、注释和键关系。",
+        "",
+        "## 备注替换",
+        "",
+        f"处理规则 `{stats['note_profile']}`。原文位置和规则名见 [识别明细](findings.jsonl)。",
+        "",
+    ]
     for key, count in sorted(stats["replacements"].items()):
         lines.append(f"- {key} 共 {count} 处")
     if not stats["replacements"]:
         lines.append("未发现可自动替换的内容。请检查未命中的备注。")
     return lines
+
+
+def _index_table(index):
+    labels = {
+        "possible_residual": "副本疑似残留",
+        "assisted_gap": "跨帧推算已遮盖",
+        "gap": "断检提示",
+        "count_drop": "检出数下降",
+        "no_mask": "本帧无遮盖",
+        "oversized_proposal": "异常大框",
+    }
+    lines = [
+        "## 待核对的帧",
+        "",
+        "| 影像 | 提示 | 涉及帧数 | 前 8 段帧号（从 0 计） |",
+        "| --- | --- | ---: | --- |",
+    ]
+    for key, groups in sorted(index.items()):
+        for code, label in labels.items():
+            if code in groups:
+                entry = groups[code]
+                intervals = "、".join(str(a) if a == b else f"{a}–{b}" for a, b in entry["ranges"])
+                lines.append(f"| `{key}` | {label} | {entry['frames']} | {intervals} |")
+    return lines + [
+        "",
+        "各类提示可能重叠。检出数下降可能来自遮挡、出画或漏检。连续未检出的目标仍需人工查找。",
+        "用 `vdc preview 任务目录 --asset-id 影像编号 --start 起始帧` 查看相邻画面并补框。",
+        "",
+    ]
 
 
 def _media(stats, digest):
@@ -42,13 +81,13 @@ def _media(stats, digest):
         "",
         (
             f"共 {c['assets']} 份原件，逐帧处理并回读 {c['frames']} 帧。"
-            f"检出 {c['face']} 个人脸框、{c['plate']} 个号牌框，人工补框 {c['manual']} 次。"
+            f"检出 {c['face']} 个人脸框、{c['plate']} 个车牌框，人工补框 {c['manual']} 次。"
         ),
         "同一目标跨帧重复计数。图片按一帧计。未命中不能证明画面无敏感内容。",
         "",
         "## 逐项核对",
         "",
-        "| 对象 | 帧数 | 人脸框 | 号牌框 | 两类均未检出帧 | 疑似断检 | 补框次数 | 副本疑似残留 |",
+        "| 对象 | 帧数 | 人脸框 | 车牌框 | 两类均未检出帧 | 断检提示 | 人工补框 | 副本疑似残留 |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for key, counts in sorted(stats["assets"].items()):
@@ -70,9 +109,21 @@ def _media(stats, digest):
         "",
         (
             f"OpenCV {model['opencv']}，CPU 推理。人脸阈值 {model['face_score']}，"
-            f"号牌阈值 {model['plate_score']}。分块检测{'已开启' if model['detail'] else '未开启'}。"
+            f"车牌阈值 {model['plate_score']}。增强检测{'已开启' if model['detail'] else '未开启'}。"
         ),
         "",
+    ]
+    if stats.get("bridge"):
+        lines += [
+            (
+                f"跨帧辅助遮盖上限为 {stats['bridge']} 帧，已临时补框 {c['assisted']} 次。"
+                "推算位置须人工确认，单独计数。"
+            ),
+            "",
+        ]
+    if stats.get("review_index"):
+        lines += _index_table(stats["review_index"])
+    lines += [
         "## 复核重点",
         "",
         "- 优先核对 [逐帧问题清单](issues.jsonl) 中的断检、疑似残留、未遮盖帧和超大异常框。",

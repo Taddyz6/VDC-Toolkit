@@ -7,7 +7,7 @@ import unicodedata
 from collections import Counter
 
 from ..files import TABLES, csv_bytes, csv_rows
-from .preflight import ACTIONS, KEYS, PRIVATE, Inputs, note_corrections
+from .preflight import ACTIONS, KEYS, PRIVATE, Inputs, note_corrections, private_values
 from .redact import redact, residuals
 
 OUTPUT = {
@@ -50,15 +50,6 @@ def _check_cell(value: str, field: str, where: str) -> None:
         r"[a-zA-Z0-9][a-zA-Z0-9./_-]{0,63}", value
     ):
         raise ValueError(f"{where} 的 {field} 需要版本或故障代码，不能填写描述。")
-
-
-def _private_values(*rows: dict) -> dict[str, str]:
-    return {
-        v: k
-        for row in rows
-        for k, v in row.items()
-        if k in KEYS | PRIVATE | {"order_id", "fault_id"} and v
-    }
 
 
 def _check_originals(data: Inputs, outputs: dict[str, list[dict]]) -> None:
@@ -134,18 +125,18 @@ def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data:
     _check_originals(data, output)
 
 
-def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, list]]):
+def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, list, list]]):
     """Emit one decision per input cell, including rows omitted from the copy."""
     for table in TABLES:
         for number, row in enumerate(data.tables[table], 1):
             excluded = table == "vehicles" and row["vin"] not in used
             for field, value in row.items():
                 action = ACTIONS[field]
-                counts, spans = {}, []
+                counts, spans, rules = {}, [], []
                 if excluded:
                     action = "exclude"
                 elif field == "note":
-                    counts, spans = notes[number]
+                    counts, spans, rules = notes[number]
                     if not spans:
                         action = "no_match"
                 elif action in {"map", "resolve"} and not value:
@@ -157,6 +148,7 @@ def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, li
                     "action": action,
                     "counts": counts,
                     "spans": spans,
+                    "rules": rules,
                 }
 
 
@@ -166,6 +158,7 @@ def transform(
     *,
     evidence: list[dict] | None = None,
     corrections: list[dict] | None = None,
+    profile: str = "standard",
 ) -> tuple[dict[str, bytes], dict]:
     """Optionally collect value-free decisions for the fully verified copy only."""
     if evidence is not None and not isinstance(evidence, list):
@@ -191,10 +184,18 @@ def transform(
         vin = data.order_vehicles[key]
         token = alias(db, "order_id", key)
         orders[key] = (token, vin)
-        known = _private_values(data.master[vin], row)
+        known = private_values(data.master[vin], row)
         try:
             spans = [] if evidence is not None else None
-            note, actions = redact(row.get("note", ""), known, manual=manual.get(i), evidence=spans)
+            rules = []
+            note, actions = redact(
+                row.get("note", ""),
+                known,
+                manual=manual.get(i),
+                evidence=spans,
+                profile=profile,
+                rules=rules,
+            )
             if residuals(note, known):
                 raise ValueError
         except ValueError:
@@ -203,7 +204,7 @@ def transform(
         _check_cell(row["version"], "version", where)
         replacements.update(actions)
         if spans is not None:
-            notes[i] = actions, spans
+            notes[i] = actions, spans, rules
         output["orders"].append(
             {
                 "order_alias": token,

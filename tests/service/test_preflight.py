@@ -79,6 +79,74 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(result["columns"]["faults"][2]["action"], "review")
         self.assertIn("车辆键重复", result["issues"][0])
 
+    def test_show_shape_and_master_evidence_without_guessing_unknown_column(self):
+        def extra(rows):
+            for row in rows:
+                row["opaqueA"] = row["车架号"]
+                row["opaqueB"] = "199 0000 0111"
+                row["opaqueC"] = "private@example.invalid"
+            rows[-1]["opaqueA"] = "unmatched"
+            rows[0]["opaqueC"] = ""
+
+        self.edit("orders", extra)
+        result = inspect_job(self.job)
+        self.assertEqual(result["state"], "NEEDS_REVIEW")
+        a, b, c = result["columns"]["orders"][-3:]
+        self.assertEqual(a["format_hits"], {"vin": 3})
+        self.assertEqual(a["master_hits"], {"vin": 3})
+        self.assertEqual(b["format_hits"], {"phone": 4})
+        self.assertEqual(c["format_hits"], {"email": 3})
+        self.assertEqual(c["nonempty"], 3)
+        for column in (a, b, c):
+            self.assertIsNone(column["label"])
+            self.assertEqual(column["action"], "review")
+        for word in ("opaque", "private@", "199 0000", "ZZZ90000", "unmatched"):
+            self.assertNotIn(word, str(result))
+
+    def test_private_columns_and_embedded_values_follow_fixed_release_schema(self):
+        def extra(rows):
+            for row in rows:
+                row.update(
+                    车主邮箱="private@example.invalid",
+                    车牌号码="京A00000",
+                    身份证号码="00000020000101000X",
+                )
+            rows[0]["备注"] = "车牌京A00000，邮箱 private@example.invalid，重启。"
+
+        self.edit("orders", extra)
+        result = inspect_job(self.job, notes=True)
+        self.assertEqual(result["state"], "NEEDS_REVIEW")
+        self.assertEqual(result["linked_vehicles"], 2)
+        self.assertEqual(result["notes"]["review_rows"], [1])
+        self.job.write_text(
+            json.dumps(json.loads(self.job.read_bytes()) | {"note_profile": "cn_extended"})
+        )
+        result = inspect_job(self.job, notes=True)
+        self.assertEqual(result["state"], "READY")
+        self.assertEqual(
+            [(c["label"], c["action"]) for c in result["columns"]["orders"][-3:]],
+            [("email", "remove"), ("plate", "remove"), ("id_card", "remove")],
+        )
+        digest = run(self.job, self.base / "work")["digest"]
+        folder = self.base / "work" / "demo-01" / digest
+        for file in folder.rglob("*"):
+            if file.is_file():
+                content = file.read_text()
+                for secret in ("private@example", "京A00000", "00000020000101000X"):
+                    self.assertNotIn(secret, content)
+        self.assertIn(
+            "车牌[号牌]，邮箱 [邮箱]，重启。", (folder / "candidate/orders.csv").read_text()
+        )
+
+    def test_suspected_sensitive_content_in_a_retained_column_stops_preflight(self):
+        self.edit("orders", lambda rows: rows[1].update(软件版本="19900000001"))
+        result = inspect_job(self.job)
+        self.assertEqual(result["state"], "NEEDS_REVIEW")
+        version = result["columns"]["orders"][4]
+        self.assertEqual(version["action"], "review")
+        self.assertEqual(version["format_hits"], {"phone": 1})
+        self.assertNotIn("19900000001", str(result))
+
     def test_cross_car_join_cannot_show_ready(self):
         self.edit("faults", lambda r: r[0].update(vehicle_id="CAR-00002"))
         result = inspect_job(self.job)

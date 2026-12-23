@@ -9,6 +9,7 @@ import numpy as np
 from .models import CATALOG, prepare
 
 _PLATE_SIZE = (320, 240)
+_DIAGONAL = np.diag(cv2.getGaussianKernel(9, 2, cv2.CV_32F).ravel())
 
 
 def _anchors():
@@ -42,8 +43,16 @@ def _plate_boxes(predictions, width, height, threshold):
     priors = _PRIORS[mask]
     corners = priors[:, None, :2] + points * priors[:, None, 2:]
     corners *= (width / 320, height / 240)
+    if not np.isfinite(corners).all():
+        raise ValueError("车牌坐标超出支持范围。")
     for box, score in zip(corners, scores[mask], strict=True):
-        yield (*box.min(axis=0), *box.max(axis=0), float(score))
+        x, y = box.min(axis=0)
+        r, b = box.max(axis=0)
+        # Some background proposals cross both sides of the window. Clipping
+        # before validation would make a whole strip look like a license plate.
+        # A real close-up crossing both borders also needs a manual check.
+        spans = (x < 0 and r > width) or (y < 0 and b > height)
+        yield ("oversized" if spans else "plate"), (x, y, r, b, float(score))
 
 
 def _tiles(w: int, h: int):
@@ -61,6 +70,38 @@ def _tiles(w: int, h: int):
             yield x, y, x + tile_w, y + tile_h
 
 
+def _supplements(w, h):
+    """One enlarged pass for a small frame, overlapping windows for larger frames."""
+    if w <= 800 and h <= 600:
+        yield 0, 0, w, h
+    else:
+        windows = _tiles(w, h)
+        next(windows)
+        yield from windows
+
+
+def _enhance(crop):
+    """Build auxiliary inputs only. Edge imbalance is a hint, not proof of motion."""
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    low, high, *_ = cv2.minMaxLoc(gray)
+    if high - low < 12:
+        return crop, crop
+    dx, dy = (cv2.Sobel(gray, cv2.CV_32F, *axes, ksize=3) for axes in ((1, 0), (0, 1)))
+    gx, gy, cross = (cv2.mean(v)[0] for v in (dx * dx, dy * dy, dx * dy))
+    # Use the two off-axis directions only when the gradient correlation is strong.
+    # All decisions affect the auxiliary view only. No pixels are copied back.
+    if 2 * abs(cross) > 0.38 * (gx + gy):
+        kernel = _DIAGONAL if cross < 0 else np.fliplr(_DIAGONAL)
+        smooth = cv2.filter2D(crop, -1, kernel)
+    elif min(gx, gy) < 0.4 * max(gx, gy):
+        kernel = (9, 1) if gx < gy else (1, 9)
+        smooth = cv2.GaussianBlur(crop, kernel, 2)
+    else:
+        normalized = cv2.normalize(crop, None, 0, 255, cv2.NORM_MINMAX)
+        return normalized, normalized
+    return cv2.addWeighted(crop, 4.5, smooth, -3.5, 0), cv2.addWeighted(crop, 6, smooth, -5, 0)
+
+
 class Detections(list):
     oversized = 0
 
@@ -76,8 +117,8 @@ class Detector:
             "detail": detail,
             "opencv": cv2.__version__,
             "target": "cpu",
-            "decoder": "lpd-corners-v2",
-            "tiling": "supplement-v2" if detail else None,
+            "decoder": "lpd-corners-v5",
+            "tiling": "adaptive-v4" if detail else None,
         }
         cv2.setNumThreads(2)
         cv2.ocl.setUseOpenCL(False)
@@ -101,9 +142,10 @@ class Detector:
 
     def _window(self, crop, *, tile=False):
         h, w = crop.shape[:2]
-        ratio = min(2.0 if tile else 1.0, 960 / max(h, w))
+        face_crop, plate_crop = _enhance(crop) if tile else (crop, crop)
+        ratio = min(1.6, 1280 / max(h, w)) if tile else min(1.0, 960 / max(h, w))
         fw, fh = max(1, round(w * ratio)), max(1, round(h * ratio))
-        face_input = crop if (fw, fh) == (w, h) else cv2.resize(crop, (fw, fh))
+        face_input = face_crop if (fw, fh) == (w, h) else cv2.resize(face_crop, (fw, fh))
         self.face.setInputSize((fw, fh))
         _, faces = self.face.detect(face_input)
         if faces is not None:
@@ -115,10 +157,9 @@ class Detector:
                     "face",
                     (x * w / fw, y * h / fh, (x + bw) * w / fw, (y + bh) * h / fh, float(row[-1])),
                 )
-        self.plate.setInput(cv2.dnn.blobFromImage(crop, size=_PLATE_SIZE))
+        self.plate.setInput(cv2.dnn.blobFromImage(plate_crop, size=_PLATE_SIZE))
         predictions = self.plate.forward(["loc", "conf", "iou"])
-        for box in _plate_boxes(predictions, w, h, self.settings["plate_score"]):
-            yield "plate", box
+        yield from _plate_boxes(predictions, w, h, self.settings["plate_score"])
 
     def detect(self, frame):
         h, w = frame.shape[:2]
@@ -126,14 +167,18 @@ class Detector:
             raise ValueError("图片或视频帧过小，无法可靠运行检测器。")
         candidates = {"face": [], "plate": []}
         output = Detections()
-        windows = _tiles(w, h) if self.settings["detail"] else [(0, 0, w, h)]
+        windows = [(0, 0, w, h)]
+        if self.settings["detail"]:
+            windows.extend(_supplements(w, h))
         try:
             for index, (x, y, right, bottom) in enumerate(windows):
                 proposals = self._window(frame[y:bottom, x:right], tile=index > 0)
                 for kind, (x0, y0, x1, y1, score) in proposals:
                     # Some LPD proposals span several times the entire input after
                     # decoding. Clipping first would turn them into full-frame masks.
-                    if kind == "plate" and (x1 - x0) * (y1 - y0) > 2 * (right - x) * (bottom - y):
+                    if kind == "oversized" or (
+                        kind == "plate" and (x1 - x0) * (y1 - y0) > (right - x) * (bottom - y)
+                    ):
                         output.oversized += 1
                         continue
                     left, top = max(x, x + math.floor(x0)), max(y, y + math.floor(y0))
@@ -149,9 +194,15 @@ class Detector:
                 # Only NMS ordering changes. Record the unmodified model score.
                 priority = [s + int(whole) for _, s, whole in rows]
                 for i in cv2.dnn.NMSBoxes(sizes, priority, 0.0, 0.3):
-                    box, score, _ = rows[int(i)]
+                    box, score, whole = rows[int(i)]
                     output.append(
-                        {"kind": kind, "box": box, "score": round(score, 6), "origin": "model"}
+                        {
+                            "kind": kind,
+                            "box": box,
+                            "score": round(score, 6),
+                            "origin": "model",
+                            "pass": "full" if whole else "detail",
+                        }
                     )
             return output
         except cv2.error:

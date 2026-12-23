@@ -15,7 +15,9 @@ from ..audit import document, line, rows
 from ..files import file_digest, parse_json
 from .contract import corrections
 from .detect import Detector
+from .diagnostics import ReviewIndex
 from .geometry import covered, iou
+from .temporal import sequence
 from .video import open_video, write_video
 
 SCAN_FILES = ("inventory.jsonl", "coverage.jsonl", "findings.jsonl")
@@ -181,19 +183,23 @@ def _next(handle, key, index):
     return item
 
 
-def _mask(frames, asset, edits, findings, actions, counts):
+def _mask(frames, asset, edits, findings, actions, counts, bridge):
     key, n = asset["asset_id"], asset["frames"]
-    previous = []
-    current = _next(findings, key, 0)["detections"]
-    for index, frame in zip(range(n), frames, strict=True):
-        following = _next(findings, key, index + 1)["detections"] if index + 1 < n else []
+    detections = (_next(findings, key, i)["detections"] for i in range(n))
+    for index, (frame, window) in enumerate(zip(frames, sequence(detections, bridge), strict=True)):
+        previous, current, following, proposals = window
         manual = [
             {"kind": e["kind"], "box": e["box"], "origin": "manual"}
             for e in edits
             if e["first_frame"] <= index <= e["last_frame"]
         ]
         masks = []
-        for hit in current + manual:
+        assisted = []
+        for hit in current + manual + [dict(p, origin="gap") for p in proposals]:
+            if hit["origin"] == "gap":
+                if covered(hit["box"], [m for m in masks if m["kind"] == hit["kind"]]):
+                    continue
+                assisted.append({"kind": hit["kind"], "box": hit["box"], "anchors": hit["anchors"]})
             x, y, r, b = _expand(hit, asset)
             frame[y:b, x:r] = 0
             masks.append(
@@ -201,10 +207,12 @@ def _mask(frames, asset, edits, findings, actions, counts):
                     "kind": hit["kind"],
                     "origin": hit["origin"],
                     "target": hit["box"],
+                    **({"anchors": hit["anchors"]} if "anchors" in hit else {}),
                     "box": [x, y, r, b],
                 }
             )
-        hints = list(_gaps(previous, masks, following))
+        hints = assisted + list(_gaps(previous, masks, following))
+        counts["assisted"] += len(assisted)
         counts["manual"] += len(manual)
         counts["gap_hints"] += len(hints)
         counts["masks"] += len(masks)
@@ -219,16 +227,15 @@ def _mask(frames, asset, edits, findings, actions, counts):
             },
         )
         yield frame
-        previous, current = current, following
 
 
-def _write(asset, job, source, target, findings, actions):
+def _write(asset, job, source, target, findings, actions, bridge):
     counts = Counter(asset["counts"])
     edits = list(corrections(job, asset))
     with _frames(source, asset["type"]) as (shape, info, _, frames):
         if any(asset[k] != v for k, v in shape.items()):
             raise ValueError("原件通道、方向或时间基准变化。")
-        masked = _mask(frames, asset, edits, findings, actions, counts)
+        masked = _mask(frames, asset, edits, findings, actions, counts, bridge)
         if info:
             if write_video(target, info, masked) != asset["frames"]:
                 raise ValueError("视频输出帧数发生变化。")
@@ -274,7 +281,7 @@ def _readback(asset, target, actions, model, rechecks):
     }
 
 
-def _issues(folder):
+def _issues(folder, index):
     """Join source and output diagnostics by asset and frame, never by detection count."""
     with (
         (folder / "coverage.jsonl").open("rb") as coverage,
@@ -287,7 +294,12 @@ def _issues(folder):
             action = _next(actions, key, i)
             check = _next(rechecks, key, i)
             reasons = []
-            if action["gap_hints"]:
+            changes = index.changes(key, i, action["masks"])
+            if changes:
+                reasons.append("count_drop")
+            if any("anchors" in h for h in action["gap_hints"]):
+                reasons.append("assisted_gap")
+            if any("anchors" not in h for h in action["gap_hints"]):
                 reasons.append("gap")
             if check["detections"]:
                 reasons.append("possible_residual")
@@ -296,12 +308,14 @@ def _issues(folder):
             if src.get("oversized_proposals") or check["oversized_proposals"]:
                 reasons.append("oversized_proposal")
             if reasons:
+                index.add(key, i, reasons)
                 yield {
                     "asset_id": key,
                     "frame": i,
                     "source_sha256": src["source_sha256"],
                     "relative_seconds": src["relative_seconds"],
                     "reasons": reasons,
+                    "count_drops": changes,
                     "gap_hints": action["gap_hints"],
                     "recheck_boxes": check["detections"],
                 }
@@ -309,7 +323,7 @@ def _issues(folder):
             raise ValueError("回读记录与扫描范围不符。")
 
 
-def render(folder: Path, job, sources, assets, model):
+def render(folder: Path, job, sources, assets, model, *, bridge=0):
     results = {}
     out = folder / "candidate"
     with (
@@ -319,7 +333,7 @@ def render(folder: Path, job, sources, assets, model):
         for asset in assets:
             key = asset["asset_id"]
             results[key] = _write(
-                asset, job, sources[key], out / asset["output"], findings, actions
+                asset, job, sources[key], out / asset["output"], findings, actions, bridge
             )
         if findings.read(1):
             raise ValueError("检测结果包含多余帧。")
@@ -337,8 +351,15 @@ def render(folder: Path, job, sources, assets, model):
         if actions.read(1):
             raise ValueError("遮盖记录包含多余帧。")
     document(folder, "checks", checks)
-    rows(folder, "issues", _issues(folder))
+    index = ReviewIndex()
+    rows(folder, "issues", _issues(folder, index))
     counts = Counter({"assets": len(assets), "face": 0, "plate": 0, "no_hits": 0})
     for detail in results.values():
         counts.update(detail)
-    return {"counts": dict(counts), "assets": results, "model": model.settings}, checks
+    return {
+        "counts": dict(counts),
+        "assets": results,
+        "model": model.settings,
+        "bridge": bridge,
+        "review_index": index.summary,
+    }, checks

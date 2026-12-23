@@ -4,13 +4,13 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-import cv2
 import numpy as np
 from PIL import Image
 
 from ..audit import document, rows
 from ..files import file_digest
 from ..workflow import run, verify
+from .fixtures import SUITES
 from .metrics import evaluate
 from .video import VideoInfo, write_video
 
@@ -20,51 +20,7 @@ FIXTURES = {
 }
 
 
-def _samples(face, plate, labels):
-    for size, height in ((16, 12), (24, 16), (32, 24), (64, 40)):
-        width = round(height * 680 / 144)
-        portrait = cv2.resize(face, (2 * size, 2 * size), interpolation=cv2.INTER_AREA)
-        sign = cv2.resize(plate, (width, height), interpolation=cv2.INTER_AREA)
-        for variation in ("normal", "dark", "light", "partial", "blur"):
-            track = f"s{size}-{variation}"
-            for i in range(12):
-                frame = np.full((384, 640, 3), 146, np.uint8)
-                x, y = 40 + 10 * i, 42 + 3 * i
-                u, v = 425 - 10 * i, 274 - 3 * i
-                frame[y : y + 2 * size, x : x + 2 * size] = portrait
-                frame[v : v + height, u : u + width] = sign
-                face_box = [
-                    x + size // 2,
-                    y + round(0.4 * size),
-                    x + size // 2 + size,
-                    y + round(1.55 * size),
-                ]
-                plate_box = [u, v, u + width, v + height]
-                if variation == "dark":
-                    frame = cv2.convertScaleAbs(frame, alpha=0.23)
-                if variation == "light":
-                    frame = cv2.convertScaleAbs(frame, alpha=0.46, beta=137)
-                if variation == "partial" and 4 <= i <= 7:
-                    for lft, top, right, bottom in (face_box, plate_box):
-                        frame[
-                            top:bottom,
-                            round(0.65 * lft + 0.35 * right) : round(0.35 * lft + 0.65 * right),
-                        ] = 146
-                if variation == "blur":
-                    frame = cv2.blur(frame, (11, 1))
-                labels.append(
-                    [
-                        {"kind": "face", "box": face_box, "track_id": "f-" + track},
-                        {"kind": "plate", "box": plate_box, "track_id": "p-" + track},
-                    ]
-                )
-                yield frame
-    for i in range(24):
-        labels.append([])
-        yield np.full((384, 640, 3), 50 + 6 * i, np.uint8)
-
-
-def demo(directory: Path, fixtures: Path, models: Path, **options):
+def demo(directory: Path, fixtures: Path, models: Path, *, suite="baseline", **options):
     if directory.exists() or directory.is_symlink():
         raise ValueError("演示目录已存在，请提供新目录。")
     samples = []
@@ -77,10 +33,11 @@ def demo(directory: Path, fixtures: Path, models: Path, **options):
     source.mkdir(mode=0o700, parents=True)
     video = source / "sample.mp4"
     labels = []
+    name, width, height, rate, generator = SUITES[suite]
     write_video(
         video,
-        VideoInfo(640, 384, Fraction(12), 1),
-        _samples(samples[0][25:225, 125:325], samples[1], labels),
+        VideoInfo(width, height, Fraction(rate), 1),
+        generator(samples[0][25:225, 125:325], samples[1], labels),
     )
     digest = file_digest(video)
     rows(
@@ -116,10 +73,11 @@ def demo(directory: Path, fixtures: Path, models: Path, **options):
     verify(task)
     metrics = evaluate(task / result["digest"], source / "truth.jsonl")
     summary = {
-        "fixture": "controlled-video-v1",
+        "fixture": name,
         "state": result["state"],
         "digest": result["digest"],
         "holds": result["holds"],
+        "assisted": result["counts"]["assisted"],
         "processing_seconds": round(elapsed, 3),
         "frames_per_second": round(metrics["frames"] / elapsed, 2),
         **metrics,

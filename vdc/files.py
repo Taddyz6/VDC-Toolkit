@@ -67,7 +67,7 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
             "inputs",
             "retain",
         }
-    optional = {"rule_facts", "corrections"} | (set() if media else {"comments"})
+    optional = {"rule_facts", "corrections"} | (set() if media else {"comments", "note_profile"})
     if not required <= job.keys() or job.keys() - required - optional:
         raise ValueError("任务字段缺失或未支持，请对照示例清单。")
     if not isinstance(job["job_id"], str) or not SAFE_ID.fullmatch(job["job_id"]):
@@ -90,6 +90,10 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
         from .media.contract import inputs
 
         return job, {"job.json": raw, **inputs(job, path)}
+    from .service.patterns import PROFILES
+
+    if job.get("note_profile", "standard") not in PROFILES:
+        raise ValueError("备注处理规则仅支持 standard 和 cn_extended。")
     comments = job.get("comments", {})
     if not isinstance(comments, dict) or any(
         t not in TABLES

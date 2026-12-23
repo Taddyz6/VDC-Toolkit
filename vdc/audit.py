@@ -56,7 +56,7 @@ def service_records(folder, source_hashes, data, evidence, stats):
         folder,
         "findings",
         (
-            {k: entry[k] for k in ("table", "row", "field", "spans")}
+            {k: entry[k] for k in ("table", "row", "field", "spans", "rules")}
             for entry in evidence
             if entry["spans"] or entry["action"] in ("map", "remove", "resolve")
         ),

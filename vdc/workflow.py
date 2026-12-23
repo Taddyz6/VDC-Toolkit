@@ -107,15 +107,23 @@ def _reuse(previous, task, model, sums, job):
     return None
 
 
-def _process(db, folder, job, sources, sums, opa, data, model, previous, initial):
+def _process(db, folder, job, sources, sums, opa, data, model, previous, initial, bridge):
     out = folder / "candidate"
     out.mkdir(mode=0o700)
     plan = {"purpose": job["purpose"], "sources": sums, "corrections": job.get("corrections", [])}
     if model is None:
         initial = _assessment(folder, job, opa, decision=initial)
+        plan["note_profile"] = job.get("note_profile", "standard")
         document(folder, "plan", {**plan, "columns": data.columns, "outputs": FILENAMES})
         evidence = []
-        outputs, stats = transform(db, data, evidence=evidence, corrections=job.get("corrections"))
+        outputs, stats = transform(
+            db,
+            data,
+            evidence=evidence,
+            corrections=job.get("corrections"),
+            profile=plan["note_profile"],
+        )
+        stats["note_profile"] = plan["note_profile"]
         for name, payload in outputs.items():
             (out / name).write_bytes(payload)
             if file_digest(out / name) != sha(payload):
@@ -135,18 +143,19 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
                 "retain": job["retain"],
                 "settings": model.settings,
                 "mask": "solid_black",
+                "bridge": bridge,
                 "targets": "findings.jsonl",
                 "outputs": [a["output"] for a in assets],
             },
         )
-        stats, checks = render(folder, job, sources, assets, model)
+        stats, checks = render(folder, job, sources, assets, model, bridge=bridge)
         final = _assessment(folder, job, opa, candidate=True, observations=checks.values())
     holds = []
     if model is not None:
         if job["jurisdictions"] != ["CN"]:
             holds.append("适用地区需另行核实")
         if stats["counts"]["gap_hints"]:
-            holds.append("疑似断检待补框")
+            holds.append("断检提示或跨帧补框待确认")
         if stats["counts"]["possible_residuals"]:
             holds.append("副本疑似残留")
     for decision, title in ((initial, "原件"), (final, "副本")):
@@ -192,8 +201,17 @@ def run(
     face_score=0.65,
     plate_score=0.5,
     detail=False,
+    bridge=0,
 ):
     job, sources = read_job(job_path)
+    from .media.temporal import MAX_BRIDGE
+
+    if (
+        type(bridge) is not int
+        or not 0 <= bridge <= MAX_BRIDGE
+        or (bridge and job.get("item") not in ("test_video", "camera_video"))
+    ):
+        raise ValueError("跨帧补框只适用于视频，允许范围为 0 到 6 帧。")
     sums = hashes(sources)
     data = model = None
     if "inputs" in job:
@@ -247,7 +265,7 @@ def run(
                 staging = Path(scratch) / "revision"
                 staging.mkdir(mode=0o700)
                 manifest = _process(
-                    db, staging, job, sources, sums, opa, data, model, reuse, initial
+                    db, staging, job, sources, sums, opa, data, model, reuse, initial, bridge
                 )
                 if rules and rule_hash != _rule_hash():
                     raise ValueError("规则文件已发生变化，请重新核对。")

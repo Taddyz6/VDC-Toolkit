@@ -10,7 +10,7 @@
 
 ```sh
 python3 -m vdc demo demo/local
-python3 -m vdc inspect demo/local/input/job.json
+python3 -m vdc inspect demo/local/input/job.json --notes
 python3 -m vdc verify demo/local/work/demo-01
 ```
 
@@ -39,6 +39,10 @@ python3 -m vdc verify demo/local/work/demo-01
 
 `NEEDS_REVIEW` 会同时列出发现的字段问题，退出码为 3。字段检查通过后再核实表间对应关系，发现断链或错配时定位首个问题。`READY` 只表示本轮字段与关联检查通过，仍需由 `run` 执行文本处理、回查及适用规则核对。两条命令共用同一套字段判断逻辑。
 
+每列附带两类计数。`format_hits` 按整格统计符合相应正则格式的非空值，`master_hits` 统计与已验证车辆主表 VIN、内部编号相同的值。前者保留字符外观线索，后者反映值是否能关联。主表本身不计算自关联。两类计数都不含原值，同一行可以同时命中多项。
+
+例如未知列 `c01` 的四个非空值中有三个符合 VIN 格式，且三个能在主表中找到，列仍为 `review`。应先补充来源定义并排查第四个值。若已识别的车型、版本、故障码或相对秒数中混入明显的完整敏感格式，预检也会暂停。仅当字段定义、样例及关联证据一致时继续处理。
+
 ## 导入数据
 
 先看 `demo/local/input/job.json`。任务清单与三个 CSV 放在同一目录，使用 UTF-8、英文逗号和唯一表头。表格中列名可以是以下名称或[词典中已登记的别名](../vdc/service/classify.py)。
@@ -49,7 +53,7 @@ python3 -m vdc verify demo/local/work/demo-01
 | `orders.csv` | `order_id`、`version` 及 `vin` 或 `vehicle_id` | `note` 按片段替换。两种车辆标识均有值时必须对应同一车辆 |
 | `faults.csv` | `order_id`、`fault_code`、`elapsed_seconds` | `fault_id` 可映射。可用车辆标识交叉核对归属。未提供时沿工单关联 |
 
-车辆表和工单表的 `phone`、`address`、`owner_name` 列仅用于核对和清理，均从候选表移除。相对时间须由输入方按同一基准准备，工具只检查非负数格式，无法判断数字是否实际为绝对时间。版本和故障码采用英文字母或数字开头的代码，允许点、短横线、下划线和斜线。VIN 只做 17 位字符格式与主表查验。
+车辆表和工单表的 `phone`、`address`、`owner_name`、`email`、`plate` 和 `id_card` 列仅用于核对和清理，均从候选表移除。相对时间须由输入方按同一基准准备，工具只检查非负数格式，无法判断数字是否实际为绝对时间。版本和故障码采用英文字母或数字开头的代码，允许点、短横线、下划线和斜线。VIN 只做 17 位字符格式与主表查验。
 
 ```json
 {
@@ -71,9 +75,27 @@ python3 -m vdc verify demo/local/work/demo-01
 python3 -m vdc run demo/local/input/job.json --work-dir demo/local/work
 ```
 
+## 备注识别与正则表达式
+
+`inspect` 默认只核对字段和表间关系。加 `--notes` 后，字段检查通过才逐条试算备注替换。输出 `notes.matches` 中的行号、字符区间、类别与规则名，`notes.rules` 为规则命中次数。`review_rows` 标识需要复核的行，`review_signals` 列出该行原文中可疑的类别。提示可能同时包括可自动识别的片段，空列表也不能排除语境冲突。该命令不写副本，完整残留检查仍由 `run` 执行。
+
+任务清单的 `note_profile` 省略时为 `standard`。中文工单需要扩大覆盖范围时，在清单顶层加入 `"note_profile": "cn_extended"`。更改后须重新生成版本。两套规则都只在本机执行。
+
+| 识别方式 | 范围和示例 | 遇到歧义时 |
+| --- | --- | --- |
+| 已知值 `known` | 按字面量查找本行及关联车辆的已知值。特殊字符先转义。短编号还要检查上下文 | 避免把版本、时间中的短数字单独当作主键 |
+| 基础规则 `cn.mobile`、`cn.landline`、`vin` | 国内手机号与固话，可含常见分隔符、分机标识。17 位 VIN 先排除 I、O、Q。协议版本等有上下文保护 | 混合号码、断行、可疑残留和区间部分交叠会转复核。字符形态不证明号码有效 |
+| 字段语境 `field.address`、`field.owner_name` | 在“交车点”“联系人”等明确提示后定位，遇标点或下一个字段停止 | 文字混有故障经过、缺少边界或出现控制字符时暂停 |
+| 扩展规则 `email`、`cn.plate`、`cn.id` | 额外处理常见 ASCII 邮箱、部分中国车牌文字和符合当前 18 位格式的证件号码 | 默认规则发现这些线索会暂停。扩展规则也不核验发证地区、日期和校验码 |
+| 扩展规则 `vin.tagged`、`cn.mobile.grouped`、`cn.area` | 标签后的分组 VIN、含间隔号的手机和括号区号固话 | 未支持的号码、外语姓名及自由叙述仍需人工检查 |
+
+例如 `回访电话：199.0000.0001，首次重启。` 中，区间 `[5, 18)` 被替换为 `[电话]`。同一邮箱里含手机号时，扩展规则优先保留完整外层匹配，避免只删除一段数字。对无法确定边界的片段，人工复核前不会生成候选版本。
+
+[格式规则](../vdc/service/patterns.py)负责找候选片段，[区间处理和残留回查](../vdc/service/redact.py)决定如何替换，[整批核对](../vdc/service/transform.py)还检查其他行的已知原值。规则覆盖有限，无法穷尽语义、别名、变体或境外证件。字段分类、文本替换、OPA 规则判断是独立步骤。
+
 ## 复核备注和补标
 
-`actions.jsonl` 按输入表、数据行号和字段列出实际处理动作。`orders.note` 的每个命中还记录原文字符位置、类别和来源。自动替换与人工补标都以 CSV 解码后的原始备注为准，保留前后空格。数据行从 1 开始，字符从 0 开始，含起点、不含终点，按 Python Unicode 字符计数。
+`actions.jsonl` 按输入表、数据行号和字段列出实际处理动作。`orders.note` 的每个命中还记录原文字符位置、类别和来源。`rules` 与 `spans` 按同一下标对应，`manual` 表示人工补标。自动替换与人工补标都以 CSV 解码后的原始备注为准，保留前后空格。数据行从 1 开始，字符从 0 开始，含起点、不含终点，按 Python Unicode 字符计数。
 
 如发现未覆盖的姓名，可在任务清单中添加下列数组。假设第 1 行备注的前两个字是姓名，摘要须换成未修改的整条备注按 UTF-8 编码后的 SHA-256，不含 CSV 引号。
 
@@ -85,7 +107,7 @@ python3 -m vdc run demo/local/input/job.json --work-dir demo/local/work
 }
 ```
 
-支持 `owner_name`、`address`、`phone`、`vin`、`vehicle_id`、`order_id` 和 `fault_id`。补标只能增加遮盖。区间越界、版本不一致、与自动区间冲突或仍有歧义时中止。修改后从原件重新运行 `run`，核对替换前后位置和新版本。任务下的 `review.json` 是最近复核记录的副本，以 `verify` 校验状态和当前版本为准。
+支持 `owner_name`、`address`、`phone`、`email`、`id_card`、`plate`、`vin`、`vehicle_id`、`order_id` 和 `fault_id`。补标只能增加遮盖，不能绕过未知格式或歧义拦截。区间越界、版本不一致、与自动区间冲突或仍有歧义时中止。修改后从原件重新运行 `run`，核对替换前后位置和新版本。任务下的 `review.json` 是最近复核记录的副本，以 `verify` 校验状态和当前版本为准。
 
 ## 跨批次采集车辆去重
 

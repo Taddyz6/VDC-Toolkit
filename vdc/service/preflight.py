@@ -7,10 +7,11 @@ from pathlib import Path
 
 from ..files import TABLES, csv_rows, read_job, sha
 from .classify import classify
-from .redact import Span
+from .patterns import whole_value
+from .redact import Span, folded_view, redact, residuals
 
 KEYS = {"vehicle_id", "vin"}
-PRIVATE = {"phone", "address", "owner_name"}
+PRIVATE = {"phone", "address", "owner_name", "email", "plate", "id_card"}
 ALLOW = {
     "vehicles": KEYS | PRIVATE | {"model"},
     "orders": KEYS | PRIVATE | {"order_id", "version", "note"},
@@ -26,9 +27,7 @@ ACTIONS = {
     "vehicle_id": "resolve",
     "order_id": "map",
     "fault_id": "map",
-    "phone": "remove",
-    "address": "remove",
-    "owner_name": "remove",
+    **dict.fromkeys(PRIVATE, "remove"),
     "note": "redact",
     "version": "retain",
     "model": "retain",
@@ -115,6 +114,20 @@ def note_corrections(
     return grouped
 
 
+def _signals(values, vins, ids):
+    formats, links = Counter(), Counter()
+    for raw in values:
+        value = raw.strip()
+        if not value:
+            continue
+        formats.update(whole_value(folded_view(value)))
+        if value.upper() in vins:
+            links["vin"] += 1
+        if value in ids:
+            links["vehicle_id"] += 1
+    return dict(sorted(formats.items())), dict(sorted(links.items()))
+
+
 def _columns(name, headers, rows, notes, data):
     vins, ids = set(data.master), set(data.internal)
     results = [
@@ -126,10 +139,22 @@ def _columns(name, headers, rows, notes, data):
     frequency = Counter(r["label"] for r in results)
     for i, result in enumerate(results, 1):
         label = result["label"]
+        formats, links = _signals((row[i - 1] for row in rows), vins, ids)
+        # Shape is only a clue. It must never give an unknown column permission
+        # to pass, and a retained field which looks sensitive needs a review.
+        if ACTIONS.get(label) == "retain" and formats:
+            result["reason"] = "拟保留列存在疑似敏感格式，请核对字段定义和异常值"
+            result["label"] = None
         if label and (label not in ALLOW[name] or frequency[label] > 1):
             result["reason"] = "同一类别重复出现" if frequency[label] > 1 else "类别不适用于本表"
             result["label"] = None
-        yield {"column": i, "action": ACTIONS.get(result["label"], "review"), **result}
+        yield {
+            "column": i,
+            "action": ACTIONS.get(result["label"], "review"),
+            "format_hits": formats,
+            "master_hits": links,
+            **result,
+        }
 
 
 def _analyze(files: dict[str, bytes], comments: dict) -> tuple[Inputs, list[str], dict[str, int]]:
@@ -191,15 +216,69 @@ def _analyze(files: dict[str, bytes], comments: dict) -> tuple[Inputs, list[str]
     return data, issues, counts
 
 
-def inspect_job(job_path: Path) -> dict:
+def private_values(*rows: dict) -> dict[str, str]:
+    return {
+        v: k
+        for row in rows
+        for k, v in row.items()
+        if k in KEYS | PRIVATE | {"order_id", "fault_id"} and v
+    }
+
+
+def _inspect_notes(data, job):
+    profile = job.get("note_profile", "standard")
+    orders = data.tables["orders"]
+    manual = note_corrections(orders, job.get("corrections"))
+    methods = Counter()
+    locations = []
+    review = []
+    signals = []
+    for i, row in enumerate(orders, 1):
+        key = data.order_vehicles[row["order_id"]]
+        matches, rules = [], []
+        try:
+            redact(
+                row.get("note", ""),
+                private_values(data.master[key], row),
+                profile=profile,
+                manual=manual.get(i),
+                evidence=matches,
+                rules=rules,
+            )
+        except ValueError:
+            review.append(i)
+            signals.append({"row": i, "classes": sorted(residuals(row.get("note", ""), {}))})
+            continue
+        methods.update(rules)
+        locations.extend(
+            {"row": i, **match, "rule": rule} for match, rule in zip(matches, rules, strict=True)
+        )
+    return {
+        "profile": profile,
+        "rows": len(orders),
+        "review_rows": review,
+        "review_signals": signals,
+        "rules": dict(methods),
+        "matches": locations,
+    }
+
+
+def inspect_job(job_path: Path, *, notes=False) -> dict:
     job, sources = read_job(job_path)
     if "inputs" in job:
         raise ValueError("inspect 只检查工单，影像请使用 run。")
     data, issues, counts = _analyze(sources, job.get("comments", {}))
+    details = {}
+    linked = len(set(data.order_vehicles.values())) if not issues else None
+    if notes and not issues:
+        details["notes"] = _inspect_notes(data, job)
+        if details["notes"]["review_rows"]:
+            issues.append("部分工单备注需要复核，请按 review_rows 检查原文。")
     return {
+        **details,
         "state": "NEEDS_REVIEW" if issues else "READY",
         "counts": counts,
-        "linked_vehicles": len(set(data.order_vehicles.values())) if not issues else None,
+        "linked_vehicles": linked,
         "columns": data.columns,
         "issues": issues,
     }

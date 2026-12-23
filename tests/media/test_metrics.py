@@ -57,6 +57,12 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(plate["small"]["targets"], 2)
         self.assertEqual(plate["small"]["complete_mask_rate"], 1)
         self.assertEqual(plate["longest_unmasked_run"], 0)
+        self.assertEqual(
+            (face["model_only_masked"], face["gap_gain"], face["manual_gain"]), (1, 0, 0)
+        )
+        self.assertEqual(
+            (plate["model_only_masked"], plate["gap_gain"], plate["manual_gain"]), (0, 1, 1)
+        )
 
     def test_unmatched_density_includes_blank_frames_and_duplicate_boxes(self):
         self.frame(0, objects=[_FACE], detections=[_FACE, _FACE])
@@ -68,6 +74,21 @@ class MetricsTests(unittest.TestCase):
         self.assertAlmostEqual(plate["unmatched_per_1000_frames"], 1000 / 3)
         self.assertEqual(result["frames_with_fps"], 0)
         self.assertIsNone(face["longest_unmasked_seconds"])
+
+    def test_accidental_coverage_and_blank_masks_are_not_model_hits(self):
+        self.frame(0, objects=[_FACE], masks=[dict(_FACE, kind="plate")])
+        self.frame(1, objects=[_FACE], detections=[_FACE], masks=[_FACE])
+        self.frame(2, masks=[_PLATE])
+        self.frame(3)
+        self.frame(4, masks=[dict(_FACE, origin="manual", kind="text")])
+        result = self.result()
+        self.assertEqual(result["empty_frames"], 3)
+        self.assertEqual(result["masked_empty_frames"], 1)
+        face = result["classes"]["face"]
+        self.assertEqual(face["covered_without_match"], 1)
+        self.assertEqual(face["matched_and_masked"], 1)
+        self.assertEqual(face["fully_masked"], 2)
+        self.assertEqual(face["matched"], 1)
 
     def test_never_detected_tracks_use_any_model_match_per_asset_and_class(self):
         self.frame(0, objects=[_FACE, _PLATE], masks=[{**_PLATE, "origin": "manual"}])

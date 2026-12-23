@@ -18,6 +18,7 @@
 *.mcap
 **/report.md
 **/candidate/
+**/previews/
 .env*
 .venv/
 *.egg-info/

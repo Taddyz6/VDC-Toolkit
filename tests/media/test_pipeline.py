@@ -198,6 +198,39 @@ class PipelineTests(unittest.TestCase):
                 self.render()
         self.assertFalse((self.folder / "candidate" / "A.png").exists())
 
+    def test_assisted_gap_is_painted_but_remains_flagged_for_review(self):
+        self.clip()
+        first = _hit("face", [20, 20, 30, 30])
+        last = _hit("face", [22, 22, 32, 32])
+        self.scan([first], [], [last], [], [], [])
+        statistics, _ = pipeline.render(
+            self.folder, self.job, self.sources, self.assets, self.model, bridge=1
+        )
+        self.assertEqual(statistics["counts"]["assisted"], 1)
+        self.assertEqual(statistics["counts"]["face"], 2)
+        self.assertEqual(statistics["counts"]["gap_hints"], 1)
+        action = _rows(self.folder, "actions")[1]
+        self.assertEqual(action["masks"][0]["origin"], "gap")
+        self.assertEqual(action["masks"][0]["anchors"], [0, 2])
+        self.assertEqual(action["masks"][0]["target"], [21, 21, 31, 31])
+        self.assertIn("assisted_gap", _rows(self.folder, "issues")[0]["reasons"])
+        with av.open(str(self.folder / "candidate/A.mp4")) as video:
+            middle = list(video.decode(video=0))[1].to_ndarray(format="bgr24")
+            self.assertLessEqual(middle[21:31, 21:31].max(), 32)
+        self.job["corrections"] = [self.correction(first_frame=1, last_frame=1)]
+        self.model.detect.side_effect = [[], [], []]
+        previous, self.folder = self.folder, self.root / "amended"
+        (self.folder / "candidate").mkdir(parents=True)
+        self.assets = pipeline.scan(
+            self.folder, self.job, self.sources, self.hashes, self.model, previous=previous
+        )
+        stats, _ = pipeline.render(
+            self.folder, self.job, self.sources, self.assets, self.model, bridge=1
+        )
+        self.assertEqual(stats["counts"]["assisted"], 0)
+        self.assertEqual(stats["counts"]["gap_hints"], 0)
+        self.assertEqual(_rows(self.folder, "actions")[1]["masks"][0]["origin"], "manual")
+
     def test_one_unmasked_pixel_invalidates_readback(self):
         self.scan([_hit("plate", [20, 20, 30, 30])])
         save = Image.Image.save

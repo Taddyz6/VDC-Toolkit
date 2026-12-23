@@ -111,16 +111,61 @@ class ReviewTests(unittest.TestCase):
         model.settings = {"detail": False}
         raw = [
             ("plate", (-300, 0, 500, 190, 0.91)),
+            ("plate", (-6, -8, 214, 93, 0.84)),
             ("plate", (-5, 10, 30, 21, 0.9)),
             ("plate", (90, 10, 152, 21, 0.85)),
         ]
         with patch.object(model, "_window", return_value=raw):
             output = model.detect(np.zeros((100, 200, 3), np.uint8))
-        self.assertEqual(output.oversized, 1)
+        self.assertEqual(output.oversized, 2)
         self.assertEqual([d["box"] for d in output], [[0, 10, 30, 21], [90, 10, 152, 21]])
         tiles = list(_tiles(1920, 1080))
         self.assertEqual(len(tiles), len(set(tiles)))
         self.assertIn((1120, 480, 1920, 1080), tiles)
+
+    def test_auxiliary_pass_distinguishes_diagonal_edges_without_altering_original(self):
+        from vdc.media.detect import _enhance, _supplements
+
+        flat = np.full((48, 48, 3), 90, dtype=np.uint8)
+        self.assertTrue(all(np.array_equal(flat, variant) for variant in _enhance(flat)))
+        edge = flat.copy()
+        cv2.line(edge, (0, 0), (47, 47), (155, 155, 155), 1)
+        raw = edge.copy()
+        first = _enhance(edge)
+        mirrored = _enhance(cv2.flip(edge, 1))
+        self.assertTrue(np.array_equal(raw, edge))
+        for left, right in zip(first, mirrored, strict=True):
+            self.assertTrue(np.array_equal(left, cv2.flip(right, 1)))
+            self.assertGreater(left.min(), 0)
+        self.assertEqual(list(_supplements(640, 384)), [(0, 0, 640, 384)])
+        self.assertGreater(len(list(_supplements(1280, 720))), 1)
+
+    def test_border_spanning_predictions_require_review_even_with_correct_winding(self):
+        from vdc.media.detect import _PRIORS
+
+        n = len(_PRIORS)
+        loc = np.zeros((n, 14), np.float32)
+        conf = np.zeros((n, 2), np.float32)
+        quality = np.ones((n, 1), np.float32)
+        # The first prior has centre (4,4) and unit coordinate scale.
+        points = np.array([[-12, 80], [336, 80], [336, 130], [-12, 130]], np.float32)
+        conf[0, 1] = 1
+        for shape, expected in [
+            (points, "oversized"),
+            (points[::-1], "oversized"),
+            (points[::-1] + [20, 0], "plate"),
+            (np.array([[0, 80], [320, 80], [320, 130], [0, 130]]), "plate"),
+            (np.array([[10, -8], [50, -8], [50, 245], [10, 245]]), "oversized"),
+        ]:
+            loc[0, [4, 5, 6, 7, 10, 11, 12, 13]] = (shape - 4).flatten()
+            loc[0, 8:10] = 9999
+            ((kind, box),) = _plate_boxes([loc, conf, quality], 320, 240, 0.5)
+            self.assertEqual(kind, expected)
+            self.assertEqual(list(box[:4]), [*shape.min(axis=0), *shape.max(axis=0)])
+            self.assertEqual(box[4], 1.0)
+        conf[2, 1] = 1
+        loc[0, [4, 5, 6, 7, 10, 11, 12, 13]] = (points[::-1] - 4).flatten()
+        self.assertEqual(next(_plate_boxes([loc, conf, quality], 320, 240, 0.5))[0], "oversized")
 
     def test_reviewed_media_is_internal_and_no_raw_filename_is_published(self):
         self.model([[], []])

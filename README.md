@@ -5,7 +5,8 @@
 | 要做的事 | 从这里开始 | 当前边界 |
 | --- | --- | --- |
 | 复现同车两次车机重启 | [工单示例与输入格式](docs/service.md) | 三表关联、字段识别、统一车辆代号、备注替换与回查。双人复核后可导出三张表 |
-| 遮盖图片和视频里的人脸与车牌 | [影像输入、补框和检查](docs/media.md) | 两个本地模型逐帧定位，输出黑色遮盖的 PNG 或无声 MP4，仅供内部复核 |
+| 遮盖图片和视频里的人脸与车牌 | [影像输入、补框和检查](docs/media.md) | 本地逐帧定位，可选增强检测与断检补框。候选 PNG 或无声 MP4 仅供内部复核 |
+| 检查漏遮和修订 | [离线复核页](docs/review.md) | 浏览器本地逐帧对照、拖框、生成修订清单。重新处理后复核新版本 |
 | 核实规则命中与缺失事实 | [OPA 规则](docs/policy.md) · [采集台账](docs/ledger.md) | 中国部分规则的技术核对。未命中不等于满足提供条件 |
 | 复现评测 | [影像指标](docs/media-metrics.md) · [验证记录](docs/validation.md) | 区分检测命中、真值覆盖、文件回读和人工复核 |
 | 检查点云、轨迹及 MCAP | [专项验证](docs/labs.md) | 仅处理内置合成样例，不接收业务文件 |
@@ -16,11 +17,14 @@
 
 ```sh
 python3 -m vdc demo demo/local
-python3 -m vdc inspect demo/local/input/job.json
+python3 -m vdc inspect demo/local/input/job.json --notes
 python3 -m vdc verify demo/local/work/demo-01
 python3 -m vdc benchmark
+python3 -m vdc benchmark --notes
 python3 -m vdc labs
 ```
+
+工单使用 Python 标准库的 [正则表达式](vdc/service/patterns.py) 查找 VIN、电话等文本片段，并结合[字段词典](vdc/service/classify.py)、注释、样例和主表关系判断列的含义。`inspect --notes` 显示规则名、区间和待核对行，不打印备注原文。中国常见车牌文字、证件号码和邮箱可按[备注规则说明](docs/service.md)显式启用扩展处理。影像中的人脸和车牌由视觉模型定位。
 
 影像处理单独安装依赖。下面前 3 行用于联网准备。断网机器可直接使用已核对的离线包和权重，见[模型来源与许可](docs/media-notices.md)。程序处理原件时不会下载模型。
 
@@ -31,6 +35,7 @@ python3 -m venv .venv
 .venv/bin/python -m vdc models
 .venv/bin/python -m vdc run data/road/job.json --work-dir work
 .venv/bin/python -m vdc verify work/J01
+.venv/bin/python -m vdc preview work/J01 --asset-id V01 --frames 48
 ```
 
 `data/road/job.json` 请按[影像任务示例](docs/media.md)准备。处理后先看 `work/J01/<digest>/report.md` 和 `issues.jsonl`，再对照原件检查 `candidate/`。`HOLD` 表示需要补证或处理疑点。`REVIEW` 表示等待人工复核。命令执行成功只代表检查完成。即使两个角色均通过，影像也不能由 `export` 导出。
@@ -49,6 +54,7 @@ vdc/
   policy.py  policy.rego 本地 OPA 调用及规则
   service/               车辆和工单识别、假名化、备注处理及合成评测
   media/                 影像输入约束、模型、检测、视频、遮盖及评测
+  review/                离线复核页、补框清单格式和修订校验
   labs/                  点云、轨迹、MCAP 基础验证
 tests/                   共用流程测试，service/、media/ 对应业务模块
 docs/                    操作说明、规则依据、评测与第三方授权
@@ -58,7 +64,7 @@ docs/                    操作说明、规则依据、评测与第三方授权
 
 ## 版本与复核
 
-每个任务按 `工作区/任务号/版本摘要/` 保存结果。摘要绑定原件、任务清单、实际输出、识别配置、规则和处理证据。补框或补标后从原件重新生成。`verify` 对比原件与候选文件，核对报告、处理记录和适用规则。文件变化会阻断复核及导出。
+升级程序后，请保留原件和历史工作区，用新版本重新运行原任务并复核。每个任务按 `工作区/任务号/版本摘要/` 保存结果。摘要绑定原件、任务清单、实际输出、识别配置、规则和处理证据。补框或补标后从原件重新生成。`verify` 对比原件与候选文件，核对报告、处理记录和适用规则。文件变化会阻断复核及导出。
 
 | 文件 | 需要核对的内容 |
 | --- | --- |
@@ -68,6 +74,8 @@ docs/                    操作说明、规则依据、评测与第三方授权
 | `candidate/`、`checks.json` | 候选副本和回读结果。影像另附 `rechecks.jsonl` 和 `issues.jsonl` |
 | `facts.candidate.json`、`decision.candidate.json` | 副本重新核对的结果与未决事项 |
 | `manifest.json`、`report.md` | 版本清单、摘要及复核重点 |
+
+离线复核页位于受限任务目录 `previews/`。默认只嵌入候选画面，仍须防止漏遮内容外泄。使用 `--include-original` 的页面按原件保护。复核页和下载的补框清单都不随产品分发。
 
 任务目录下的 `state.sqlite3` 和 `review.json` 仅限内部查看。SQLite 以明文保存工单映射，持有映射仍能回查。复核人员代号由操作人填写，尚未接入企业身份及授权系统。工具不能代替审批、匿名化认定或地理信息保密处理。
 

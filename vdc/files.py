@@ -1,0 +1,109 @@
+"""Strict, local-only input contract and deterministic serialization."""
+
+import csv
+import hashlib
+import io
+import json
+import re
+from pathlib import Path
+
+TABLES = ("vehicles", "orders", "faults")
+FILENAMES = tuple(f"{name}.csv" for name in TABLES)
+SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def as_json(data: object) -> bytes:
+    return (json.dumps(data, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("JSON 对象包含重复键。")
+        obj[key] = value
+    return obj
+
+
+def parse_json(raw: bytes) -> dict:
+    try:
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        raise ValueError("请检查 JSON 编码、键名和语法。") from None
+    if not isinstance(data, dict):
+        raise ValueError("输入应为 JSON 对象。")  # noqa: TRY004 - invalid file contents
+    return data
+
+
+def read_file(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("所需文件不存在、是链接或不是普通文件。")
+    return path.read_bytes()
+
+
+def read_job(path: Path) -> tuple[dict, dict[str, bytes]]:
+    raw = read_file(path)
+    job = parse_json(raw)
+    required = {"job_id", "purpose", "recipient", "authorization_ref", "processing_authorized"}
+    if not required <= job.keys() or job.keys() - required - {"comments", "rule_facts"}:
+        raise ValueError("任务字段缺失或未支持，请对照示例清单。")
+    if not isinstance(job["job_id"], str) or not SAFE_ID.fullmatch(job["job_id"]):
+        raise ValueError(
+            "任务编号应为 1 到 64 个英文字母、数字、短横线或下划线，以字母或数字开头。"
+        )
+    if job["purpose"] != "restart_reproduction" or job["processing_authorized"] is not True:
+        raise ValueError("仅接受已确认处理授权的车机重启复现任务。")
+    for key in ("recipient", "authorization_ref"):
+        value = job[key]
+        if not isinstance(value, str) or not value.strip() or not value.isprintable():
+            raise ValueError("接收方与授权记录编号必须是非空的可打印文本。")
+    comments = job.get("comments", {})
+    if not isinstance(comments, dict) or any(
+        t not in TABLES
+        or not isinstance(notes, dict)
+        or any(not isinstance(v, str) for v in notes.values())
+        for t, notes in comments.items()
+    ):
+        raise ValueError("字段注释应按表名、原始列名、注释文本组织。")
+    # Read every file once. Hashing and processing use the same byte snapshots.
+    if path.name in FILENAMES:
+        raise ValueError("清单与数据表不能同名。")
+    files = {name: read_file(path.parent / name) for name in FILENAMES}
+    return job, {"job.json": raw, **files}
+
+
+def csv_rows(raw: bytes, table: str) -> tuple[list[str], list[list[str]]]:
+    try:
+        body = raw.decode("utf-8-sig")
+        if "\x00" in body:
+            raise ValueError(f"{table} 出现空字符。")
+        reader = csv.reader(io.StringIO(body, newline=""), strict=True)
+        headers = next(reader, [])
+        if not headers or any(not h.strip() for h in headers) or len(set(headers)) != len(headers):
+            raise ValueError(f"{table} 缺表头、列名为空或重复。")
+        rows = []
+        for i, row in enumerate(reader, 1):
+            if len(row) != len(headers):
+                raise ValueError(f"{table} 数据行 {i} 的列数与表头不符。")
+            rows.append(row)
+        if not rows:
+            raise ValueError(f"{table} 没有数据行。")
+        return headers, rows
+    except (UnicodeError, csv.Error):
+        raise ValueError(f"{table} 需要有效的 UTF-8 逗号分隔文件。") from None
+
+
+def csv_bytes(fields: list[str], rows: list[dict]) -> bytes:
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def hashes(files: dict[str, bytes]) -> dict[str, str]:
+    return {key: sha(raw) for key, raw in files.items()}

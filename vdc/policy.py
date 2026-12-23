@@ -30,7 +30,7 @@ _FACTS = _FLAGS | _COUNTS | {"source_real_hours"}
 _HITS = {f"R{i}" for i in range(1, 10)} | {"VIN", "PI"}
 
 
-def _encode(facts: dict) -> bytes:
+def encode_facts(facts: dict) -> bytes:
     if not isinstance(facts, dict) or facts.keys() - (_FACTS | {"scene", "item"}):
         raise ValueError("规则输入须为仅含已定义字段的 JSON 对象")
     for key, value in facts.items():
@@ -71,7 +71,7 @@ def _valid_result(data: object) -> bool:
 
 def evaluate(facts: dict, *, opa: str = "opa") -> dict:
     """Return hits and missing facts. Even a clear result never authorizes release."""
-    payload = _encode(facts)
+    payload = encode_facts(facts)
     try:
         result = subprocess.run(
             [

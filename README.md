@@ -71,6 +71,10 @@ python3 -m vdc verify demo/local/work/demo-01
 python3 -m vdc run demo/local/input/job.json --work-dir demo/local/work
 ```
 
+## 跨批次采集车辆去重
+
+用 `python3 -m vdc tally --example` 运行两批合成采集台账。每批 6 万条，其中 2 万辆重叠，按主表归并后得到 10 万辆。加上 `--evaluate` 可将汇总数和场景事实传给本机 OPA。工具从独立采集台账取数，不能用工单车辆数替代。资料不完整时，总量为未知。输入格式与例子见[台账核算说明](docs/ledger.md)。
+
 ## 规则核对与复核
 
 可在任务清单中加入一个 `rule_facts` 对象，或独立运行 `python3 -m vdc grade facts.json`。字段、示例、适用范围和原始依据见[规则核对说明](docs/policy.md)。可用 `--opa` 指定已验证的本地可执行文件。
@@ -96,7 +100,7 @@ python3 -m vdc verify "$TASK"
 python3 -m vdc export "$TASK" --digest "$DIGEST" --to demo/local/release
 ```
 
-复核和导出时重新核对清单、三张原表、候选文件及报告。使用 OPA 时还核对规则摘要。文件损坏、非预期文件或版本不符会停止操作。正常执行返回 0，输入或执行错误返回 2。自动调用方还需读 JSON 状态，命令正常返回只代表已完成该项检查。
+复核和导出时重新核对清单、三张原表、候选文件及报告。使用 OPA 时还核对规则摘要。文件损坏、非预期文件或版本不符会停止操作。正常执行返回 0，输入或执行错误返回 2，字段检查或台账统计需要补证时返回 3。自动调用方还需读 JSON 状态，命令正常返回只代表已完成该项检查。
 
 ## 使用边界
 

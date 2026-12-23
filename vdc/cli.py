@@ -10,6 +10,7 @@ from . import __version__, workflow
 from .benchmark import benchmark
 from .demo import generate
 from .files import parse_json, read_file
+from .ledger import example, tally
 from .policy import evaluate
 from .preflight import inspect_job
 
@@ -33,7 +34,12 @@ def parser() -> argparse.ArgumentParser:
 
     grade = commands.add_parser("grade", help="离线核对一组规则事实，需已安装 OPA")
     grade.add_argument("facts", type=Path)
-    for sub in (grade, run):
+    count = commands.add_parser("tally", help="只读核算境内采集车辆，按主表跨批次去重")
+    source = count.add_mutually_exclusive_group(required=True)
+    source.add_argument("ledger", type=Path, nargs="?", help="采集台账清单")
+    source.add_argument("--example", action="store_true", help="运行两批各六万条的模拟台账")
+    count.add_argument("--evaluate", action="store_true", help="将去重数交给 OPA 核对")
+    for sub in (grade, run, count):
         sub.add_argument("--opa", default="opa", help="受信任的本地 OPA 可执行文件路径")
 
     verify = commands.add_parser("verify", help="校验源文件、候选版本和复核状态")
@@ -51,6 +57,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def execute(args: argparse.Namespace) -> dict:
+    if args.command == "tally":
+        if args.example:
+            return example(with_policy=args.evaluate, opa=args.opa)
+        return tally(args.ledger, with_policy=args.evaluate, opa=args.opa)
     if args.command == "inspect":
         return inspect_job(args.job)
     if args.command == "benchmark":

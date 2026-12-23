@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Set as AbstractSet
 from typing import TypedDict
 
 
@@ -183,6 +184,11 @@ _LOCAL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,15}")
 _SECONDS = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
+def is_vin_format(value: str) -> bool:
+    """Check lexical form only. Market-specific validity is a separate decision."""
+    return _VIN.fullmatch(value) is not None
+
+
 def _comment_labels(comment: str) -> set[str]:
     text = unicodedata.normalize("NFKC", comment).lower()
     # Preserve separators between English words in free-form comments.
@@ -191,17 +197,27 @@ def _comment_labels(comment: str) -> set[str]:
 
 
 def _resolve_vehicle_key(
-    values: list[str], kind: str, vin_keys: set[str] | None, id_keys: set[str] | None
+    values: list[str],
+    kind: str,
+    vin_keys: AbstractSet[str] | None,
+    id_keys: AbstractSet[str] | None,
 ) -> str | None:
     if not values:
         return None
     if kind == "vehicles":
         # A 17-character key on the master requires an explicit definition.
         return "vehicle_id" if all(_LOCAL_ID.fullmatch(v) for v in values) else None
+    return resolve_keys(values, vin_keys, id_keys)
+
+
+def resolve_keys(
+    values: list[str], vin_keys: AbstractSet[str] | None, id_keys: AbstractSet[str] | None
+) -> str | None:
+    """Resolve one full batch against the VIN and internal identifier sets."""
 
     resolved = None
     for value in values:
-        is_vin = bool(_VIN.fullmatch(value)) and vin_keys is not None and value.upper() in vin_keys
+        is_vin = is_vin_format(value) and vin_keys is not None and value.upper() in vin_keys
         is_id = id_keys is not None and value in id_keys
         if is_vin == is_id:  # neither key set or both
             return None
@@ -255,7 +271,7 @@ def classify(
         return result(None, "字段名与注释冲突或存在多个候选类别")
 
     label = hints.pop()
-    if label == "vin" and (not values or not all(_VIN.fullmatch(v) for v in values)):
+    if label == "vin" and (not values or not all(is_vin_format(v) for v in values)):
         return result(None, "缺少有效样例或车辆识别代号格式异常")
     if label == "elapsed_seconds" and not all(_SECONDS.fullmatch(v) for v in values):
         return result(None, "相对时间须为非负秒数")

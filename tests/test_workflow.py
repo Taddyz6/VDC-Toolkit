@@ -161,9 +161,15 @@ class WorkflowTests(unittest.TestCase):
             workflow.export(self.task, self.digest, self.dest)
         self.assertFalse(self.dest.exists())
 
-    def test_bad_join_rolls_back_and_does_not_log_raw_values(self):
+    def test_bad_join_stops_before_opening_database(self):
         self.update_table("faults", lambda r: r[0].update(vehicle_id="CAR-00002"))
         with self.assertRaisesRegex(ValueError, "不同车辆"):
+            self.build()
+        self.assertFalse(self.work.exists())
+
+    def test_failed_masking_rolls_back(self):
+        self.update_table("orders", lambda r: r[-1].update(备注="上门地址：示例路5号车机重启"))
+        with self.assertRaisesRegex(ValueError, "待复核|人工复核"):
             self.build()
         with sqlite3.connect(self.task / "state.sqlite3") as db:
             self.assertEqual(db.execute("select count(*) from aliases").fetchone()[0], 0)

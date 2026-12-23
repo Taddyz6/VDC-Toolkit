@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 
 from . import __version__, workflow
+from .benchmark import benchmark
 from .demo import generate
 from .files import parse_json, read_file
 from .policy import evaluate
+from .preflight import inspect_job
 
 
 def parser() -> argparse.ArgumentParser:
@@ -20,6 +22,10 @@ def parser() -> argparse.ArgumentParser:
     demo = commands.add_parser("demo", help="生成三张合成表并运行，目录必须不存在")
     demo.add_argument("directory", type=Path)
     demo.add_argument("--vehicles", type=int, default=3)
+
+    inspect = commands.add_parser("inspect", help="只读检查三张表的字段、类别和拟处理动作")
+    inspect.add_argument("job", type=Path)
+    commands.add_parser("benchmark", help="用固定合成字段比较精确列名匹配和联合识别")
 
     run = commands.add_parser("run", help="按任务清单处理三表，生成待复核版本")
     run.add_argument("job", type=Path)
@@ -45,6 +51,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def execute(args: argparse.Namespace) -> dict:
+    if args.command == "inspect":
+        return inspect_job(args.job)
+    if args.command == "benchmark":
+        return benchmark()
     if args.command == "demo":
         if args.directory.exists() or args.directory.is_symlink():
             raise ValueError("演示目录已存在，请提供新目录。")
@@ -72,4 +82,4 @@ def main(argv=None) -> int:
         print(f"操作已暂停。{exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return 3 if result.get("state") == "NEEDS_REVIEW" else 0

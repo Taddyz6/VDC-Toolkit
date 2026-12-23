@@ -5,24 +5,11 @@ import secrets
 import sqlite3
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
 
-from .classify import classify
 from .files import TABLES, csv_bytes, csv_rows
+from .preflight import KEYS, PRIVATE, Inputs
 from .redact import redact, residuals
 
-KEYS = {"vehicle_id", "vin"}
-PRIVATE = {"phone", "address", "owner_name"}
-ALLOW = {
-    "vehicles": KEYS | PRIVATE | {"model"},
-    "orders": KEYS | PRIVATE | {"order_id", "version", "note"},
-    "faults": KEYS | {"order_id", "fault_id", "fault_code", "elapsed_seconds"},
-}
-REQUIRED = {
-    "vehicles": {"vin"},
-    "orders": {"order_id", "version"},
-    "faults": {"order_id", "fault_code", "elapsed_seconds"},
-}
 OUTPUT = {
     "vehicles": ["vehicle_alias", "model"],
     "orders": ["order_alias", "vehicle_alias", "version", "note"],
@@ -47,73 +34,6 @@ def alias(db: sqlite3.Connection, kind: str, source: str) -> str:
             continue
         return token
     raise ValueError("分配代号失败，已中止处理。")
-
-
-@dataclass
-class Inputs:
-    tables: dict[str, list[dict[str, str]]]
-    columns: dict[str, list[dict]]
-    master: dict[str, dict]
-    internal: dict[str, str]
-
-    def vehicle(self, row: dict, where: str) -> str:
-        vin, key = row.get("vin", ""), row.get("vehicle_id", "")
-        if (vin and vin not in self.master) or (key and key not in self.internal):
-            raise ValueError(f"{where} 未匹配到车辆主表。")
-        if vin and key and self.internal[key] != vin:
-            raise ValueError(f"{where} 的两种车辆标识指向不同车辆。")
-        if not (vin or key):
-            raise ValueError(f"{where} 缺少车辆标识。")
-        return vin or self.internal[key]
-
-
-def load_tables(files: dict[str, bytes], comments: dict) -> Inputs:
-    data = Inputs({}, {}, {}, {})
-    for name in TABLES:
-        headers, rows = csv_rows(files[name + ".csv"], name)
-        notes = comments.get(name, {})
-        if set(notes) - set(headers):
-            raise ValueError(f"{name} 的注释与当前表头不匹配。")
-        columns = []
-        labels = []
-        for i, header in enumerate(headers):
-            result = classify(
-                header,
-                notes.get(header, ""),
-                [r[i] for r in rows],
-                kind=name,
-                vin_keys=set(data.master),
-                id_keys=set(data.internal),
-            )
-            label = result["label"]
-            if not label or label not in ALLOW[name] or label in labels:
-                reason = result["reason"] if not label else "重复或不适用于本表的类别"
-                raise ValueError(f"{name} 第 {i + 1} 列待复核，{reason}。")
-            labels.append(label)
-            columns.append({"column": i + 1, **result})
-        missing = REQUIRED[name] - set(labels)
-        if missing:
-            raise ValueError(f"{name} 缺少必需列 " + ", ".join(sorted(missing)))
-        data.columns[name] = columns
-        data.tables[name] = []
-        for i, row in enumerate(rows, 1):
-            record = {
-                label: val if label == "note" else val.strip()
-                for label, val in zip(labels, row, strict=True)
-            }
-            if "vin" in record:
-                record["vin"] = record["vin"].upper()
-            if any(not record[k] for k in REQUIRED[name]):
-                raise ValueError(f"{name} 数据行 {i} 有必填项为空。")
-            data.tables[name].append(record)
-            if name == "vehicles":
-                vin, key = record["vin"], record.get("vehicle_id")
-                if vin in data.master or (key and key in data.internal):
-                    raise ValueError(f"vehicles 数据行 {i} 的车辆键重复。")
-                data.master[vin] = record
-                if key:
-                    data.internal[key] = vin
-    return data
 
 
 def _plain(value: str) -> str:
@@ -217,9 +137,7 @@ def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data:
 def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], dict]:
     output = {name: [] for name in TABLES}
     replacements = Counter()
-    used = {
-        data.vehicle(row, f"orders 数据行 {i}") for i, row in enumerate(data.tables["orders"], 1)
-    }
+    used = set(data.order_vehicles.values())
     vehicles = {}
     for index, (vin, row) in enumerate(data.master.items(), 1):
         if vin not in used:
@@ -233,9 +151,7 @@ def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], d
     for i, row in enumerate(data.tables["orders"], 1):
         where = f"orders 数据行 {i}"
         key = row["order_id"]
-        if key in orders:
-            raise ValueError(f"{where} 工单主键重复。")
-        vin = data.vehicle(row, where)
+        vin = data.order_vehicles[key]
         token = alias(db, "order_id", key)
         orders[key] = (token, vin)
         known = _private_values(data.master[vin], row)
@@ -257,18 +173,10 @@ def transform(db: sqlite3.Connection, data: Inputs) -> tuple[dict[str, bytes], d
             }
         )
 
-    fault_keys = set()
     for i, row in enumerate(data.tables["faults"], 1):
         where = f"faults 数据行 {i}"
-        if row["order_id"] not in orders:
-            raise ValueError(f"{where} 的工单不存在。")
         order_token, vin = orders[row["order_id"]]
-        if any(row.get(k) for k in KEYS) and data.vehicle(row, where) != vin:
-            raise ValueError(f"{where} 与工单指向不同车辆。")
         fault_key = row.get("fault_id")
-        if fault_key and fault_key in fault_keys:
-            raise ValueError(f"{where} 的事件编号重复。")
-        fault_keys.add(fault_key)
         _check_cell(row["fault_code"], "fault_code", where)
         output["faults"].append(
             {

@@ -10,7 +10,8 @@ from pathlib import Path
 from . import __version__
 from .files import FILENAMES, SAFE_ID, as_json, hashes, parse_json, read_file, read_job, sha
 from .policy import evaluate
-from .transform import load_tables, transform
+from .preflight import load_tables
+from .transform import transform
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS aliases(
@@ -60,13 +61,13 @@ def _report(stats: dict, digest: str, policy: dict | None) -> bytes:
         "",
         "## 字段识别",
         "",
-        "| 表 | 原列序号 | 类别 | 非空值 | 依据 |",
-        "| --- | ---: | --- | ---: | --- |",
+        "| 表 | 原列序号 | 类别 | 非空值 | 动作 | 依据 |",
+        "| --- | ---: | --- | ---: | --- | --- |",
     ]
     for table, fields in sorted(stats["columns"].items()):
         for c in fields:
             lines.append(
-                f"| {table} | {c['column']} | {c['label']} | {c['nonempty']} | {c['reason']} |"
+                f"| {table} | {c['column']} | {c['label']} | {c['nonempty']} | {c['action']} | {c['reason']} |"
             )
     lines += ["", "## 备注替换", ""]
     for key, count in sorted(stats["replacements"].items()):

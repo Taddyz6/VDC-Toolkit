@@ -9,31 +9,9 @@ from ..files import TABLES, csv_rows, read_job, sha
 from .classify import classify
 from .patterns import whole_value
 from .redact import Span, folded_view, redact, residuals
+from .schema import ACTIONS, ALLOW, KEYS, OUTPUT, PRIVATE, REQUIRED, action_for
+from .scope import RECORD, assess, layout_for
 
-KEYS = {"vehicle_id", "vin"}
-PRIVATE = {"phone", "address", "owner_name", "email", "plate", "id_card"}
-ALLOW = {
-    "vehicles": KEYS | PRIVATE | {"model"},
-    "orders": KEYS | PRIVATE | {"order_id", "version", "note"},
-    "faults": KEYS | {"order_id", "fault_id", "fault_code", "elapsed_seconds"},
-}
-REQUIRED = {
-    "vehicles": {"vin"},
-    "orders": {"order_id", "version"},
-    "faults": {"order_id", "fault_code", "elapsed_seconds"},
-}
-ACTIONS = {
-    "vin": "map",
-    "vehicle_id": "resolve",
-    "order_id": "map",
-    "fault_id": "map",
-    **dict.fromkeys(PRIVATE, "remove"),
-    "note": "redact",
-    "version": "retain",
-    "model": "retain",
-    "fault_code": "retain",
-    "elapsed_seconds": "retain",
-}
 _CORRECTION_KEYS = {"row", "start", "end", "label", "source_sha256"}
 _NOTE_LABELS = KEYS | PRIVATE | {"order_id", "fault_id"}
 
@@ -45,6 +23,7 @@ class Inputs:
     master: dict[str, dict]
     internal: dict[str, str]
     order_vehicles: dict[str, str]
+    layout: dict[str, list[str]]
 
     def vehicle(self, row: dict, where: str) -> str:
         vin, key = row.get("vin", ""), row.get("vehicle_id", "")
@@ -150,16 +129,20 @@ def _columns(name, headers, rows, notes, data):
             result["label"] = None
         yield {
             "column": i,
-            "action": ACTIONS.get(result["label"], "review"),
+            "action": action_for(name, result["label"], data.layout)
+            if result["label"]
+            else "review",
             "format_hits": formats,
             "master_hits": links,
             **result,
         }
 
 
-def _analyze(files: dict[str, bytes], comments: dict) -> tuple[Inputs, list[str], dict[str, int]]:
+def _analyze(
+    files: dict[str, bytes], comments: dict, layout: dict
+) -> tuple[Inputs, list[str], dict[str, int]]:
     """Inspect every header. Don't use an invalid master to resolve foreign keys."""
-    data = Inputs({}, {}, {}, {}, {})
+    data = Inputs({}, {}, {}, {}, {}, layout)
     issues = []
     counts = {}
     for name in TABLES:
@@ -267,10 +250,13 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
     job, sources = read_job(job_path)
     if "inputs" in job:
         raise ValueError("inspect 只检查工单，影像请使用 run。")
-    data, issues, counts = _analyze(sources, job.get("comments", {}))
+    data, issues, counts = _analyze(sources, job.get("comments", {}), layout_for(job))
     details = {}
     linked = len(set(data.order_vehicles.values())) if not issues else None
-    if notes and not issues:
+    assessment = assess(job, sources.get(RECORD), data if not issues else None)
+    details["scope"] = assessment
+    issues.extend(assessment["issues"])
+    if notes and not issues and "note" in data.layout["orders"]:
         details["notes"] = _inspect_notes(data, job)
         if details["notes"]["review_rows"]:
             issues.append("部分工单备注需要复核，请按 review_rows 检查原文。")
@@ -284,8 +270,8 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
     }
 
 
-def load_tables(files: dict[str, bytes], comments: dict) -> Inputs:
-    data, issues, _ = _analyze(files, comments)
+def load_tables(files: dict[str, bytes], comments: dict, *, layout=None) -> Inputs:
+    data, issues, _ = _analyze(files, comments, OUTPUT if layout is None else layout)
     if issues:
         raise ValueError(issues[0])
     return data

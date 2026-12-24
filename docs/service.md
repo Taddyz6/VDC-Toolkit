@@ -1,6 +1,6 @@
 # 售后工单与车机重启复现
 
-在本地用三张表复现一辆车的两次车机重启。工具将车辆识别代号（VIN）和内部车辆编号对应到同一个任务代号，移除联系方式，保留软件版本、故障码、相对时间和必要的故障描述。输出先进入人工复核，导出只写入一个新的本地目录。
+在本地用三张表复现一辆车的两次车机重启。工具将车辆识别代号（VIN）和内部车辆编号对应到同一个任务代号，移除联系方式，保留软件版本、故障码和相对时间。车型、故障描述和故障事件代号按[独立批准范围](scope.md)分别决定是否输出。导出只写入一个新的本地目录。
 
 **当前阶段为离线原型。** 工单处理使用 Python 3.11 及以上版本的标准库。可选的法规条件核对使用本机 Open Policy Agent（OPA）1.x。无需显卡、联网服务或模型训练。当前只用合成样例验证，尚不适用于无人复核的业务交付。
 
@@ -12,19 +12,20 @@
 python3 -m vdc demo demo/local
 python3 -m vdc inspect demo/local/input/job.json --notes
 python3 -m vdc verify demo/local/work/demo-01
+python3 -m vdc reconcile demo/local/work/demo-01 --page
 ```
 
 默认生成 3 辆车、6 张工单、9 条故障记录。终端会显示状态 `REVIEW` 和完整版本摘要 `digest`。用 `--vehicles 1000` 可生成 1,000 辆车的合成任务。
 
 | 要核对的内容 | 示例位置 |
 | --- | --- |
-| 输入清单及三张模拟表 | `demo/local/input/` |
+| 申请、模拟批准记录及三张表 | `demo/local/input/job.json`、`scope.json` 及同目录下的 CSV |
 | 字段类别、判断理由、替换次数及待办 | `demo/local/work/demo-01/<digest>/report.md` |
 | 三张候选表 | 同版本下的 `candidate/` |
 | 来源与输出摘要 | 同版本下的 `manifest.json` |
 | 原值和代号的映射、复核记录 | `demo/local/work/demo-01/state.sqlite3`，仅限受控环境 |
 
-**核对示例。** 第一张工单的电话应变为 `[电话]`，第二张工单的交车点应变为 `[地址]`。这两张工单的 `vehicle_alias` 相同，`order_alias` 不同。在故障表里按工单代号分别找到一条和两条事件，相对时间依次为 0、3600、3612 秒。
+**核对示例。** 第一张工单的电话应变为 `[电话]`，第二张工单的交车点应变为 `[地址]`。这两张工单的 `vehicle_alias` 相同，`order_alias` 不同。在故障表里按工单代号分别找到一条和两条事件，相对时间依次为 0、3600、3612 秒。使用 `demo` 的 `--minimal` 选项可生成不含备注的精简版，故障归属与时间不变。
 
 ## 在写入前检查字段和关联
 
@@ -37,7 +38,7 @@ python3 -m vdc verify demo/local/work/demo-01
 | `retain` | 在格式及残留检查通过后保留该列 |
 | `review` | 暂停，依据列号补充字段定义或修正来源数据 |
 
-`NEEDS_REVIEW` 会同时列出发现的字段问题，退出码为 3。字段检查通过后再核实表间对应关系，发现断链或错配时定位首个问题。`READY` 只表示本轮字段与关联检查通过，仍需由 `run` 执行文本处理、回查及适用规则核对。两条命令共用同一套字段判断逻辑。
+`NEEDS_REVIEW` 会同时列出发现的字段和范围问题，退出码为 3。字段检查通过后再核实表间对应关系，发现断链或错配时定位首个问题。`READY` 只表示本轮预检通过，仍需由 `run` 执行文本处理、回查及适用规则核对。两条命令共用同一套字段判断逻辑。
 
 每列附带两类计数。`format_hits` 按整格统计符合相应正则格式的非空值，`master_hits` 统计与已验证车辆主表 VIN、内部编号相同的值。前者保留字符外观线索，后者反映值是否能关联。主表本身不计算自关联。两类计数都不含原值，同一行可以同时命中多项。
 
@@ -54,6 +55,8 @@ python3 -m vdc verify demo/local/work/demo-01
 | `faults.csv` | `order_id`、`fault_code`、`elapsed_seconds` | `fault_id` 可映射。可用车辆标识交叉核对归属。未提供时沿工单关联 |
 
 车辆表和工单表的 `phone`、`address`、`owner_name`、`email`、`plate` 和 `id_card` 列仅用于核对和清理，均从候选表移除。相对时间须由输入方按同一基准准备，工具只检查非负数格式，无法判断数字是否实际为绝对时间。版本和故障码采用英文字母或数字开头的代码，允许点、短横线、下划线和斜线。VIN 只做 17 位字符格式与主表查验。
+
+下例仅用于内部检查，没有独立批准记录，无法导出。要核对交付范围，请在清单中加入 `request`，并按[申请与批准记录说明](scope.md)提供相匹配的 `scope.json`。
 
 ```json
 {
@@ -77,13 +80,13 @@ python3 -m vdc run demo/local/input/job.json --work-dir demo/local/work
 
 ## 备注识别与正则表达式
 
-`inspect` 默认只核对字段和表间关系。加 `--notes` 后，字段检查通过才逐条试算备注替换。输出 `notes.matches` 中的行号、字符区间、类别与规则名，`notes.rules` 为规则命中次数。`review_rows` 标识需要复核的行，`review_signals` 列出该行原文中可疑的类别。提示可能同时包括可自动识别的片段，空列表也不能排除语境冲突。该命令不写副本，完整残留检查仍由 `run` 执行。
+`inspect` 默认核对字段、表间关系和范围。加 `--notes` 后，预检通过且计划输出备注时才逐条试算替换。输出 `notes.matches` 中的行号、字符区间、类别与规则名，`notes.rules` 为规则命中次数。`review_rows` 标识需要复核的行，`review_signals` 列出该行原文中可疑的类别。提示可能同时包括可自动识别的片段，空列表也不能排除语境冲突。该命令不写副本，完整残留检查仍由 `run` 执行。
 
 任务清单的 `note_profile` 省略时为 `standard`。中文工单需要扩大覆盖范围时，在清单顶层加入 `"note_profile": "cn_extended"`。更改后须重新生成版本。两套规则都只在本机执行。
 
 | 识别方式 | 范围和示例 | 遇到歧义时 |
 | --- | --- | --- |
-| 已知值 `known` | 按字面量查找本行及关联车辆的已知值。特殊字符先转义。短编号还要检查上下文 | 避免把版本、时间中的短数字单独当作主键 |
+| 已知值 `known` | 直接按字面量查找本行及关联车辆的已知值。VIN 仅忽略 ASCII 字母大小写，短编号还要检查上下文 | 避免把版本、时间中的短数字单独当作主键 |
 | 基础规则 `cn.mobile`、`cn.landline`、`vin` | 国内手机号与固话，可含常见分隔符、分机标识。17 位 VIN 先排除 I、O、Q。协议版本等有上下文保护 | 混合号码、断行、可疑残留和区间部分交叠会转复核。字符形态不证明号码有效 |
 | 字段语境 `field.address`、`field.owner_name` | 在“交车点”“联系人”等明确提示后定位，遇标点或下一个字段停止 | 文字混有故障经过、缺少边界或出现控制字符时暂停 |
 | 扩展规则 `email`、`cn.plate`、`cn.id` | 额外处理常见 ASCII 邮箱、部分中国车牌文字和符合当前 18 位格式的证件号码 | 默认规则发现这些线索会暂停。扩展规则也不核验发证地区、日期和校验码 |
@@ -123,8 +126,8 @@ python3 -m vdc run demo/local/input/job.json --work-dir demo/local/work
 | --- | --- |
 | `HOLD` | 规则命中或需要补证，暂不允许复核放行 |
 | `REVIEW` | 候选版本已生成，仍需核对用途、接收方、三表关系、未覆盖文本及实际输出 |
-| `REJECTED` | 本版本被退回，修订后重新处理。重复执行相同输入不会抹掉退回记录 |
-| `REVIEWED` | 两个不同人员代号已分别确认业务和合规复核。可手动执行本地导出 |
+| `REJECTED` | 本版本被退回，修订后重新处理。同一摘要即使修复重建或从其他版本切回，退回意见仍然有效 |
+| `REVIEWED` | 两个不同人员代号已分别确认业务和合规复核。仅批准范围仍有效且 `review_only` 为假时才可本地导出 |
 | `EXPORTED` | 仅导出三张候选表和输出摘要清单，内部报告、映射库和原件不会随附 |
 
 以下命令仅用于走通合成示例。检查当前报告和候选文件后，将 `DIGEST` 换成该版本的完整摘要。退回时使用 `--decision reject`。
@@ -135,7 +138,8 @@ DIGEST='替换为已检查的版本摘要'
 python3 -m vdc review "$TASK" --digest "$DIGEST" --role business --by reviewer-a --decision approve
 python3 -m vdc review "$TASK" --digest "$DIGEST" --role compliance --by reviewer-b --decision approve
 python3 -m vdc verify "$TASK"
-python3 -m vdc export "$TASK" --digest "$DIGEST" --to demo/local/release
+python3 -m vdc export "$TASK" --digest "$DIGEST" --recipient synthetic-test --to demo/local/release
+python3 -m vdc reconcile "$TASK" --release demo/local/release --recipient synthetic-test --page
 ```
 
 复核和导出时重新核对清单、三张原表、候选文件及报告。使用 OPA 时还核对规则摘要。文件损坏、非预期文件或版本不符会停止操作。正常执行返回 0，输入或执行错误返回 2，字段检查或台账统计需要补证时返回 3。自动调用方还需读 JSON 状态，命令正常返回只代表已完成该项检查。

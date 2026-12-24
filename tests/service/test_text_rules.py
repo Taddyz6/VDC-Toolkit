@@ -16,6 +16,17 @@ from vdc.workflow import run
 
 
 class TextRulesTests(unittest.TestCase):
+    def test_known_vins_and_ids_keep_non_ascii_and_literal_offsets(self):
+        key = "ZZZ90000000000001"
+        text = "ß🔧" + key.lower() + "，" + key + "。工单号：A.7，A-7，1.2。"
+        spans = []
+        cleaned, counts = redact(
+            text, {key: "vin", "A.7": "order_id", "1": "vehicle_id"}, evidence=spans
+        )
+        self.assertEqual(cleaned, "ß🔧[VIN]，[VIN]。工单号：[工单号]，A-7，1.2。")
+        self.assertEqual(counts, {"vin": 2, "order_id": 1})
+        self.assertEqual([(e["start"], e["end"]) for e in spans[:2]], [(2, 19), (20, 37)])
+
     def test_fixed_text_evaluation_keeps_holds_separate_from_correct_replacements(self):
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main(["benchmark", "--notes"]), 0)

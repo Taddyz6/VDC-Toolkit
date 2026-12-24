@@ -13,6 +13,7 @@ from PIL import Image, ImageOps
 
 from ..audit import document, line, rows
 from ..files import file_digest, parse_json
+from .channels import coverage
 from .contract import corrections
 from .detect import Detector
 from .diagnostics import ReviewIndex
@@ -29,7 +30,7 @@ def detector(directory, **options):
     return model
 
 
-def _image(path, *, output):
+def _image(path, *, output, inventory=None):
     try:
         with Image.open(path, formats=["PNG", "JPEG"]) as image:
             expected = "PNG" if path.suffix.lower() == ".png" else "JPEG"
@@ -38,6 +39,12 @@ def _image(path, *, output):
             if image.width * image.height > 40_000_000:
                 raise ValueError("单张图片超过当前像素上限。")
             image.load()  # Read trailing PNG text before testing metadata.
+            if inventory is not None:
+                inventory.update(
+                    channels={"image": 1},
+                    metadata_entries=len(image.info),
+                    exif_present="exif" in image.info,
+                )
             if output and (image.info or image.mode != "RGB"):
                 raise ValueError("输出图片含附加信息或非 RGB 通道。")
             rgba = ImageOps.exif_transpose(image).convert("RGBA")
@@ -49,14 +56,14 @@ def _image(path, *, output):
 
 
 @contextmanager
-def _frames(path, kind, *, output=False):
+def _frames(path, kind, *, output=False, inventory=None):
     if kind == "image":
-        frame = _image(path, output=output)
+        frame = _image(path, output=output, inventory=inventory)
         h, w = frame.shape[:2]
         yield {"width": w, "height": h, "streams": 1}, None, {}, iter([frame])
     else:
         timing = {}
-        with open_video(path, timing=timing, output=output) as (info, frames):
+        with open_video(path, timing=timing, output=output, inventory=inventory) as (info, frames):
             yield (
                 {
                     "width": info.width,
@@ -95,7 +102,8 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
             path = sources[key]
             counts = Counter()
             observed = {}
-            with _frames(path, kind) as (shape, info, timing, frames):
+            inventory = {}
+            with _frames(path, kind, inventory=inventory) as (shape, info, timing, frames):
                 for index, frame in enumerate(frames):
                     hits = model.detect(frame)
                     _observe(observed, hits)
@@ -123,6 +131,7 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
                     {
                         "asset_id": key,
                         "type": kind,
+                        "inventory": inventory,
                         "format": path.suffix.lower()[1:],
                         "source_sha256": source_hashes[key],
                         **shape,
@@ -249,7 +258,13 @@ def _readback(asset, target, actions, model, rechecks):
     key = asset["asset_id"]
     observed = {}
     possible = 0
-    with _frames(target, asset["type"], output=True) as (shape, info, _, frames):
+    inventory = {}
+    with _frames(target, asset["type"], output=True, inventory=inventory) as (
+        shape,
+        info,
+        _,
+        frames,
+    ):
         if shape["streams"] != 1 or any(
             shape.get(k) != asset.get(k) for k in ("width", "height", "fps")
         ):
@@ -275,6 +290,7 @@ def _readback(asset, target, actions, model, rechecks):
             )
     return {
         "observed": observed,
+        "inventory": inventory,
         "possible_residuals": possible,
         "readback_frames": asset["frames"],
         "streams": 1,
@@ -351,6 +367,8 @@ def render(folder: Path, job, sources, assets, model, *, bridge=0):
         if actions.read(1):
             raise ValueError("遮盖记录包含多余帧。")
     document(folder, "checks", checks)
+    scope = coverage(job, assets, checks)
+    document(folder, "media-scope", scope)
     index = ReviewIndex()
     rows(folder, "issues", _issues(folder, index))
     counts = Counter({"assets": len(assets), "face": 0, "plate": 0, "no_hits": 0})
@@ -362,4 +380,5 @@ def render(folder: Path, job, sources, assets, model, *, bridge=0):
         "model": model.settings,
         "bridge": bridge,
         "review_index": index.summary,
+        "channel_review": scope,
     }, checks

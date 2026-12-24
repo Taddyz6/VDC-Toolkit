@@ -9,8 +9,7 @@ from pathlib import Path
 
 from ..files import file_digest, parse_json, read_job, sha
 from ..media.metrics import evaluate
-from ..storage import transaction
-from ..workflow import _verify
+from ..revisions import session, verify_current
 from .revision import identity, publish_file, snapshot
 
 _LIMIT = 64 * 1024**2
@@ -123,7 +122,7 @@ def preview(
 ) -> dict:
     if type(start) is not int or start < 0 or type(frames) is not int or not 1 <= frames <= 300:
         raise ValueError("起始帧从 0 计，每页允许 1 到 300 帧。")
-    with transaction(task) as db:
+    with session(task) as db:
         state, _, job_path, assets = snapshot(task, db)
         if asset_id is None and len(assets) == 1:
             asset_id = next(iter(assets))
@@ -151,7 +150,7 @@ def preview(
                 "frames": list(rows.values()),
             }
         )
-        _verify(task, db)
+        verify_current(task, db)
         directory = task / "previews"
         if directory.is_symlink():
             raise ValueError("复核页目录不允许使用符号链接。")

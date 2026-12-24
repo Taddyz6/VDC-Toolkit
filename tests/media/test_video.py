@@ -81,12 +81,17 @@ class VideoTests(unittest.TestCase):
                 frame[16:48, 16:48] = 0
                 yield frame
 
-        with open_video(path) as (info, frames):
+        source_inventory, output_inventory = {}, {}
+        with open_video(path, inventory=source_inventory) as (info, frames):
             self.assertEqual(info, VideoInfo(96, 64, Fraction(25), 2))
             self.assertEqual(write_video(self.output, info, masked(frames)), 7)
-        with open_video(self.output) as (info, frames):
+        with open_video(self.output, output=True, inventory=output_inventory) as (info, frames):
             self.assertEqual(info, VideoInfo(96, 64, Fraction(25), 1))
             covered = list(frames)
+        self.assertEqual(source_inventory["channels"], {"video": 1, "audio": 1})
+        self.assertEqual(output_inventory["channels"], {"video": 1})
+        self.assertGreater(source_inventory["metadata_entries"], 0)
+        self.assertNotIn("PRIVATE_TEST", str(source_inventory))
         self.assertEqual(len(covered), 7)
         for i, frame in enumerate(covered):
             self.assertTrue(frame.flags.c_contiguous)

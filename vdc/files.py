@@ -67,7 +67,9 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
             "inputs",
             "retain",
         }
-    optional = {"rule_facts", "corrections"} | (set() if media else {"comments", "note_profile"})
+    optional = {"rule_facts", "corrections"} | (
+        set() if media else {"comments", "note_profile", "request"}
+    )
     if not required <= job.keys() or job.keys() - required - optional:
         raise ValueError("任务字段缺失或未支持，请对照示例清单。")
     if not isinstance(job["job_id"], str) or not SAFE_ID.fullmatch(job["job_id"]):
@@ -91,6 +93,9 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
 
         return job, {"job.json": raw, **inputs(job, path)}
     from .service.patterns import PROFILES
+    from .service.scope import RECORD, layout_for
+
+    layout_for(job)
 
     if job.get("note_profile", "standard") not in PROFILES:
         raise ValueError("备注处理规则仅支持 standard 和 cn_extended。")
@@ -103,9 +108,12 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
     ):
         raise ValueError("字段注释应按表名、原始列名、注释文本组织。")
     # Read every file once. Hashing and processing use the same byte snapshots.
-    if path.name in FILENAMES:
-        raise ValueError("清单与数据表不能同名。")
+    if path.name in (*FILENAMES, RECORD):
+        raise ValueError("清单与数据表或批准记录不能同名。")
     files = {name: read_file(path.parent / name) for name in FILENAMES}
+    approval = path.parent / RECORD
+    if approval.exists() or approval.is_symlink():
+        files[RECORD] = read_file(approval)
     return job, {"job.json": raw, **files}
 
 

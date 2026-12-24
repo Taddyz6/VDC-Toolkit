@@ -7,14 +7,10 @@ import unicodedata
 from collections import Counter
 
 from ..files import TABLES, csv_bytes, csv_rows
-from .preflight import ACTIONS, KEYS, PRIVATE, Inputs, note_corrections, private_values
+from .preflight import Inputs, note_corrections, private_values
 from .redact import redact, residuals
+from .schema import KEYS, PRIVATE, action_for
 
-OUTPUT = {
-    "vehicles": ["vehicle_alias", "model"],
-    "orders": ["order_alias", "vehicle_alias", "version", "note"],
-    "faults": ["fault_alias", "order_alias", "vehicle_alias", "fault_code", "elapsed_seconds"],
-}
 PREFIX = {"vin": "V", "order_id": "W", "fault_id": "F"}
 CODES = re.compile(r"[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff._ /-]{0,63}")
 
@@ -52,7 +48,7 @@ def _check_cell(value: str, field: str, where: str) -> None:
         raise ValueError(f"{where} 的 {field} 需要版本或故障代码，不能填写描述。")
 
 
-def _check_originals(data: Inputs, outputs: dict[str, list[dict]]) -> None:
+def check_originals(data: Inputs, outputs: dict[str, list[dict]]) -> None:
     """Backstop for copied values from other records, separate from row-local masking."""
     protected = {k: set() for k in KEYS | PRIVATE | {"order_id", "fault_id"}}
     for rows in data.tables.values():
@@ -101,7 +97,7 @@ def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data:
     output = {}
     for name in TABLES:
         fields, rows = csv_rows(files[name + ".csv"], name)
-        if fields != OUTPUT[name]:
+        if fields != data.layout[name]:
             raise ValueError(f"{name} 输出列与允许清单不符。")
         records = [dict(zip(fields, r, strict=True)) for r in rows]
         if records != expected[name]:
@@ -122,7 +118,7 @@ def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data:
     for orig, new in zip(data.tables["orders"], output["orders"], strict=True):
         if before[orig["order_id"]] != after[new["order_alias"]]:
             raise ValueError("每单故障条数发生变化。")
-    _check_originals(data, output)
+    check_originals(data, output)
 
 
 def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, list, list]]):
@@ -131,11 +127,11 @@ def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, li
         for number, row in enumerate(data.tables[table], 1):
             excluded = table == "vehicles" and row["vin"] not in used
             for field, value in row.items():
-                action = ACTIONS[field]
+                action = action_for(table, field, data.layout)
                 counts, spans, rules = {}, [], []
                 if excluded:
                     action = "exclude"
-                elif field == "note":
+                elif action == "redact":
                     counts, spans, rules = notes[number]
                     if not spans:
                         action = "no_match"
@@ -173,9 +169,11 @@ def transform(
         if vin not in used:
             continue
         vehicles[vin] = alias(db, "vin", vin)
-        model = row.get("model", "")
-        _check_cell(model, "model", f"vehicles 数据行 {index}")
-        output["vehicles"].append({"vehicle_alias": vehicles[vin], "model": model})
+        vehicle = {"vehicle_alias": vehicles[vin]}
+        if "model" in data.layout["vehicles"]:
+            vehicle["model"] = row.get("model", "")
+            _check_cell(vehicle["model"], "model", f"vehicles 数据行 {index}")
+        output["vehicles"].append(vehicle)
 
     orders = {}
     for i, row in enumerate(data.tables["orders"], 1):
@@ -184,51 +182,47 @@ def transform(
         vin = data.order_vehicles[key]
         token = alias(db, "order_id", key)
         orders[key] = (token, vin)
-        known = private_values(data.master[vin], row)
-        try:
-            spans = [] if evidence is not None else None
-            rules = []
-            note, actions = redact(
-                row.get("note", ""),
-                known,
-                manual=manual.get(i),
-                evidence=spans,
-                profile=profile,
-                rules=rules,
-            )
-            if residuals(note, known):
-                raise ValueError
-        except ValueError:
-            raise ValueError(f"{where} 备注有疑似残留或歧义，需人工复核。") from None
-        _check_cell(note, "note", where)
         _check_cell(row["version"], "version", where)
-        replacements.update(actions)
-        if spans is not None:
-            notes[i] = actions, spans, rules
-        output["orders"].append(
-            {
-                "order_alias": token,
-                "vehicle_alias": vehicles[vin],
-                "version": row["version"],
-                "note": note,
-            }
-        )
+        order = {"order_alias": token, "vehicle_alias": vehicles[vin], "version": row["version"]}
+        if "note" in data.layout["orders"]:
+            known = private_values(data.master[vin], row)
+            try:
+                spans = [] if evidence is not None else None
+                rules = []
+                note, actions = redact(
+                    row.get("note", ""),
+                    known,
+                    manual=manual.get(i),
+                    evidence=spans,
+                    profile=profile,
+                    rules=rules,
+                )
+                if residuals(note, known):
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f"{where} 备注有疑似残留或歧义，需人工复核。") from None
+            _check_cell(note, "note", where)
+            replacements.update(actions)
+            if spans is not None:
+                notes[i] = actions, spans, rules
+            order["note"] = note
+        output["orders"].append(order)
 
     for i, row in enumerate(data.tables["faults"], 1):
         where = f"faults 数据行 {i}"
         order_token, vin = orders[row["order_id"]]
         fault_key = row.get("fault_id")
         _check_cell(row["fault_code"], "fault_code", where)
-        output["faults"].append(
-            {
-                "fault_alias": alias(db, "fault_id", fault_key) if fault_key else "",
-                "order_alias": order_token,
-                "vehicle_alias": vehicles[vin],
-                "fault_code": row["fault_code"],
-                "elapsed_seconds": row["elapsed_seconds"],
-            }
-        )
-    result = {name + ".csv": csv_bytes(OUTPUT[name], output[name]) for name in TABLES}
+        event = {
+            "order_alias": order_token,
+            "vehicle_alias": vehicles[vin],
+            "fault_code": row["fault_code"],
+            "elapsed_seconds": row["elapsed_seconds"],
+        }
+        if "fault_alias" in data.layout["faults"]:
+            event["fault_alias"] = alias(db, "fault_id", fault_key) if fault_key else ""
+        output["faults"].append(event)
+    result = {name + ".csv": csv_bytes(data.layout[name], output[name]) for name in TABLES}
     check_output(result, output, data)
     if evidence is not None:
         evidence.extend(_cell_evidence(data, used, notes))

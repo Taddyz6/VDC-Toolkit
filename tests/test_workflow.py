@@ -95,6 +95,14 @@ class WorkflowTests(unittest.TestCase):
         one = rows(self.candidate / "vehicles.csv")[0]["vehicle_alias"]
         self.assertEqual(first, self.build())
         self.update_job(job_id="another")
+        with self.assertRaisesRegex(ValueError, "job_id"):
+            workflow.run(self.job, self.work)
+        approval = self.source / "scope.json"
+        updated = json.loads(approval.read_bytes()) | {
+            "job_id": "another",
+            "source_ref": "SECOND-DEMO",
+        }
+        approval.write_bytes(as_json(updated))
         result = workflow.run(self.job, self.work)
         other = rows(self.work / "another" / result["digest"] / "candidate/vehicles.csv")
         self.assertNotEqual(one, other[0]["vehicle_alias"])
@@ -294,7 +302,7 @@ class WorkflowTests(unittest.TestCase):
                 if actual == "HOLD":
                     with self.assertRaises(ValueError):
                         self.approve()
-        with patch("vdc.workflow.__file__", str(self.source / "workflow.py")):
+        with patch("vdc.policy._POLICY", self.source / "policy.rego"):
             (self.source / "policy.rego").write_text("modified")
             with self.assertRaisesRegex(ValueError, "规则文件"):
                 workflow.verify(self.task)

@@ -31,6 +31,7 @@ _TAG = re.compile("|".join(map(re.escape, _TOKENS.values())))
 # Translate a single character at a time so that indexing remains valid.
 _FOLD = {x: x - 0xFEE0 for x in range(0xFF01, 0xFF5F)}
 _FOLD.update(str.maketrans({"　": " ", "–": "-", "‑": "-", "—": "-"}))
+_VIN_CASE = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _VERSION, _VIN, _PHONE, _LANDLINE = (
     patterns.VERSION,
     patterns.VIN,
@@ -74,11 +75,18 @@ def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
         value = raw.strip().translate(_FOLD)
         if not value:
             continue
-        flags = re.IGNORECASE | re.ASCII if label == "vin" else 0
-        for m in re.finditer(re.escape(value), view, flags):
-            left = view[max(0, m.start() - 40) : m.start()]
-            right = view[m.end() : m.end() + 1]
+        # Known values are literal. Do not compile a regex (or cache private
+        # values in the regex engine) per input cell. Fold only ASCII for VINs
+        # to preserve original offsets even next to non-ASCII case expansions.
+        text = view
+        if label == "vin":
+            text, value = view.translate(_VIN_CASE), value.translate(_VIN_CASE)
+        end = 0
+        while (start := text.find(value, end)) >= 0:
+            end = start + len(value)
             if label in _IDS:
+                left = view[max(0, start - 40) : start]
+                right = view[end : end + 1]
                 explicit = re.search(rf"{_IDS[label]}\s*[:=]?\s*$", left, re.IGNORECASE)
                 if not explicit:
                     # Short IDs also occur as software versions, times and DTCs.
@@ -90,7 +98,7 @@ def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
                         and (value.isdecimal() or len(value) < 2 or _VERSION.search(left))
                     ):
                         continue
-            yield m.start(), m.end(), label
+            yield start, end, label
 
 
 def _spans(view: str, known: dict[str, str], profile):

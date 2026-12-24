@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>车机重启复现 · $mode · $short</title>
+    <style>
+      $style
+    </style>
+  </head>
+  <body class="$theme">
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <svg width="30" height="28" viewBox="0 0 30 28" aria-hidden="true">
+            <path d="M2 4h6l7 14 7-14h6L17 25h-4z" fill="currentColor" />
+            <circle cx="15" cy="7" r="3.2" fill="currentColor" />
+          </svg>
+          VDC Toolkit <span>数据使用复核</span>
+        </div>
+        <span class="private">仅限内部　/　离线快照</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="lead">
+        <div>
+          <p class="eyebrow">售后工单　/　$mode</p>
+          <h1>车机重启复现</h1>
+          <p>在保留同车关联和事件间隔的前提下，核对本次允许使用的数据。</p>
+        </div>
+        <div class="metadata">
+          <div>
+            <span>业务版本</span> $activity <i></i>
+            <span>核对范围</span> $version
+          </div>
+          <div><span>有效期</span> $period</div>
+        </div>
+      </div>
+      <section class="verdict">
+        <b class="symbol" aria-hidden="true">$symbol</b>
+        <div>
+          <h2>$verdict</h2>
+          <p>$notice</p>
+        </div>
+        <div class="status">
+          <span>当前候选状态</span><strong>$review</strong>
+        </div>
+      </section>
+      $issues
+      <div class="grid">
+        <section>
+          <div class="section-title">
+            <h2>实际输出范围</h2>
+            <span>按表核对列数与行数</span>
+          </div>
+          <div class="scroll">
+            <table class="overview">
+              <thead>
+                <tr>
+                  <th>对象</th>
+                  <th>申请列</th>
+                  <th>批准列</th>
+                  <th>实有列</th>
+                  <th>行数 / 上限</th>
+                  <th>实有字段</th>
+                </tr>
+              </thead>
+              <tbody>
+                $table_rows
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section class="effect">
+          <div class="section-title">
+            <h2>复现条件</h2>
+            <span>原表统计</span>
+          </div>
+          <div class="metrics">
+            <div><b>$links</b><small>多工单车辆</small></div>
+            <div><b>$multiple</b><small>多故障工单</small></div>
+            <div><b>$intervals</b><small>同单间隔</small></div>
+          </div>
+          <dl>
+            <dt>符合原计划的动作记录</dt>
+            <dd>$actions / $cells</dd>
+            <dt>关联、版本与事件时间</dt>
+            <dd>$projection</dd>
+            <dt>已知原值残留</dt>
+            <dd>$residual</dd>
+          </dl>
+        </section>
+      </div>
+      <section class="fields">
+        <div class="section-title">
+          <h2>字段去向与处理依据</h2>
+          <span>展开表名可查看明细</span>
+        </div>
+        $details
+      </section>
+      <section class="next">
+        <div>
+          <h2>规则核对</h2>
+          <p>原件 · $source_rule<br />副本 · $copy_rule</p>
+        </div>
+        <div>
+          <h2>业务复核人</h2>
+          <p>
+            确认软件版本和相对时间可以还原故障顺序。逐项检查是否确有必要保留。
+          </p>
+        </div>
+        <div>
+          <h2>合规复核人</h2>
+          <p>
+            核实授权来源、接收方与适用规则。检查剩余识别线索，代号仍可经受限映射回查。
+          </p>
+        </div>
+      </section>
+      <footer>
+        <p>候选版本 <code>$digest</code></p>
+        <p>
+          页面保留生成时的结果，复核或取用前请重新核对。此页不提供签批或导出功能。
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

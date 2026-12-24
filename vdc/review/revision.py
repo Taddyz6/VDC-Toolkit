@@ -5,15 +5,14 @@ from pathlib import Path
 
 from ..files import as_json, parse_json, read_file, read_job
 from ..media.contract import corrections, inputs
-from ..storage import transaction
-from ..workflow import _verify
+from ..revisions import session, verify_current
 
 _FIELDS = {"first_frame", "last_frame", "kind", "box"}
 _FORMAT = "vdc-corrections-v1"
 
 
 def snapshot(task, db):
-    state, manifest = _verify(task, db)
+    state, manifest = verify_current(task, db)
     if manifest["kind"] != "media":
         raise ValueError("此操作仅适用于已处理的影像任务。")
     row = db.execute("SELECT job_path FROM current WHERE singleton=1").fetchone()
@@ -62,7 +61,7 @@ def _edits(task, state, assets, path):
 
 def revise(task: Path, changes: list[Path], destination: Path) -> dict:
     """Merge one or more local downloads into a new sibling job, leaving reviews alone."""
-    with transaction(task) as db:
+    with session(task) as db:
         state, stats, path, assets = snapshot(task, db)
         if (
             destination.parent.resolve() != path.parent.resolve()
@@ -85,7 +84,7 @@ def revise(task: Path, changes: list[Path], destination: Path) -> dict:
         inputs(job, destination)
         for asset in assets.values():
             list(corrections(job, asset))
-        _verify(task, db)
+        verify_current(task, db)
         publish_file(destination, as_json(job))
         return {
             "job": str(destination.absolute()),

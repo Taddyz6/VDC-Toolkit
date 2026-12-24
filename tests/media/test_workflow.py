@@ -176,6 +176,10 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result["counts"]["no_hits"], 1)
         folder = self.task / digest
         self.assertEqual([p.name for p in (folder / "candidate").iterdir()], ["A.png"])
+        self.assertIn("路牌", (folder / "report.md").read_text())
+        self.assertIn(
+            "media-scope.json", json.loads((folder / "manifest.json").read_bytes())["artifacts"]
+        )
         for role in workflow.ROLES:
             workflow.review(self.task, digest, role, role, "approve")
         self.assertEqual(workflow.verify(self.task)["state"], "REVIEWED")

@@ -99,6 +99,13 @@ class PipelineTests(unittest.TestCase):
         self.assertLess(source_pixels[8, 56, 0], 25)
         summary, checks = self.render()
         self.assertEqual(summary["counts"]["masks"], 2)
+        scope = json.loads((self.folder / "media-scope.json").read_bytes())
+        self.assertTrue(scope["review_only"])
+        self.assertTrue(scope["assets"]["A"]["input"]["exif_present"])
+        self.assertFalse(scope["assets"]["A"]["output"]["exif_present"])
+        self.assertEqual(scope["assets"]["A"]["output"]["metadata_entries"], 0)
+        self.assertIn("scene_location", scope["manual_review"])
+        self.assertNotIn("PRIVATE_DESCRIPTION", str(scope))
         target = self.folder / "candidate" / "A.png"
         self.assertEqual(
             checks["A"]["output_sha256"], hashlib.sha256(target.read_bytes()).hexdigest()
@@ -172,6 +179,12 @@ class PipelineTests(unittest.TestCase):
         summary, checks = self.render()
         self.assertEqual(self.model.detect.call_count, 3)
         self.assertEqual(checks["A"]["readback_frames"], 3)
+        scope = json.loads((self.folder / "media-scope.json").read_bytes())
+        self.assertEqual(scope["assets"]["A"]["output"]["channels"], {"video": 1})
+        self.assertEqual(scope["assets"]["A"]["readback_frames"], 3)
+        self.assertEqual(
+            scope["manual_review"]["visible_text"]["status"], "not_automatically_checked"
+        )
         self.assertEqual(summary["counts"]["manual"], 1)
         self.assertEqual(summary["counts"]["gap_hints"], 0)
         self.assertEqual(summary["counts"]["no_hits"], 1)

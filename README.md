@@ -4,10 +4,11 @@
 
 | 要做的事 | 从这里开始 | 当前边界 |
 | --- | --- | --- |
-| 复现同车两次车机重启 | [工单示例与输入格式](docs/service.md) | 三表关联、字段识别、统一车辆代号、备注替换与回查。双人复核后可导出三张表 |
+| 复现同车两次车机重启 | [工单示例与输入格式](docs/service.md) | 统一车辆代号，按用途删除可选列，回查已知原值，保留故障归属与相对时间 |
+| 检查是否多给了字段或记录 | [申请、批准与实际输出核对](docs/scope.md) | 逐列核对处理动作和实物。批准记录有效且通过双人复核后，才可本地导出与复查 |
 | 遮盖图片和视频里的人脸与车牌 | [影像输入、补框和检查](docs/media.md) | 本地逐帧定位，可选增强检测与断检补框。候选 PNG 或无声 MP4 仅供内部复核 |
 | 检查漏遮和修订 | [离线复核页](docs/review.md) | 浏览器本地逐帧对照、拖框、生成修订清单。重新处理后复核新版本 |
-| 核实规则命中与缺失事实 | [OPA 规则](docs/policy.md) · [采集台账](docs/ledger.md) | 中国部分规则的技术核对。未命中不等于满足提供条件 |
+| 核实规则命中与缺失事实 | [OPA 规则与历史回放](docs/policy.md) · [采集台账](docs/ledger.md) | 分开比较原件和副本的结论。未命中不等于满足提供条件 |
 | 复现评测 | [影像指标](docs/media-metrics.md) · [验证记录](docs/validation.md) | 区分检测命中、真值覆盖、文件回读和人工复核 |
 | 检查点云、轨迹及 MCAP | [专项验证](docs/labs.md) | 仅处理内置合成样例，不接收业务文件 |
 
@@ -19,12 +20,16 @@
 python3 -m vdc demo demo/local
 python3 -m vdc inspect demo/local/input/job.json --notes
 python3 -m vdc verify demo/local/work/demo-01
+python3 -m vdc reconcile demo/local/work/demo-01 --page
+python3 -m vdc catalog
 python3 -m vdc benchmark
 python3 -m vdc benchmark --notes
 python3 -m vdc labs
 ```
 
-工单使用 Python 标准库的 [正则表达式](vdc/service/patterns.py) 查找 VIN、电话等文本片段，并结合[字段词典](vdc/service/classify.py)、注释、样例和主表关系判断列的含义。`inspect --notes` 显示规则名、区间和待核对行，不打印备注原文。中国常见车牌文字、证件号码和邮箱可按[备注规则说明](docs/service.md)显式启用扩展处理。影像中的人脸和车牌由视觉模型定位。
+打开 `reconcile` 返回的 `page` 路径，在浏览器中离线查看申请、批准、实际列、处置记录与复现条件。对比[精简版与完整版](docs/scope.md)时，可以看到为什么已经遮掉电话的备注仍可能超出用途。
+
+工单使用 Python 标准库的[正则表达式](vdc/service/patterns.py)查找 VIN、电话等文本片段，并结合[字段词典](vdc/service/classify.py)、注释、样例和主表关系判断列的含义。`inspect --notes` 显示规则名、区间和待核对行，不打印备注原文。中国常见车牌文字、证件号码和邮箱可按[备注规则说明](docs/service.md)显式启用扩展处理。影像中的人脸和车牌由视觉模型定位。
 
 影像处理单独安装依赖。下面前 3 行用于联网准备。断网机器可直接使用已核对的离线包和权重，见[模型来源与许可](docs/media-notices.md)。程序处理原件时不会下载模型。
 
@@ -46,15 +51,18 @@ python3 -m venv .venv
 vdc/
   cli.py                 命令行入口
   workflow.py            任务、版本、复核与有限导出
+  revisions.py           版本完整性、复核有效性及变更归档
+  delivery.py            本地导出记录与导出目录核对
   storage.py             SQLite 事务、复核历史和文件发布
   files.py               输入校验、摘要与读写
   audit.py  report.py    处理证据与 Markdown 报告
   assessment.py          原件和副本的规则事实、补证问题
   ledger.py              跨批次车辆去重
   policy.py  policy.rego 本地 OPA 调用及规则
-  service/               车辆和工单识别、假名化、备注处理及合成评测
+  rule_history.py        按版本回放已保存的规则事实
+  service/               车辆与工单识别、批准范围、脱敏、逐行核对与合成评测
   media/                 影像输入约束、模型、检测、视频、遮盖及评测
-  review/                离线复核页、补框清单格式和修订校验
+  review/                工单核对页、影像复核页、补框清单与修订校验
   labs/                  点云、轨迹、MCAP 基础验证
 tests/                   共用流程测试，service/、media/ 对应业务模块
 docs/                    操作说明、规则依据、评测与第三方授权
@@ -70,12 +78,16 @@ docs/                    操作说明、规则依据、评测与第三方授权
 | --- | --- |
 | `inventory.jsonl`、`coverage.jsonl` | 原件摘要、数据行或帧是否完整，哪些范围未命中 |
 | `findings.jsonl`、`plan.json`、`actions.jsonl` | 命中位置、拟处理范围、实际执行动作与补标 |
+| `catalog.json`、`scope-check.json` | 工单源列分类、输出字段来源、必要性、实际行数与批准上限 |
+| `media-scope.json` | 影像输入与输出通道、未复制项及仍需人工核对的对象 |
 | `facts.source.json`、`decision.source.json` | 原件事实、规则命中和补证责任人 |
 | `candidate/`、`checks.json` | 候选副本和回读结果。影像另附 `rechecks.jsonl` 和 `issues.jsonl` |
 | `facts.candidate.json`、`decision.candidate.json` | 副本重新核对的结果与未决事项 |
 | `manifest.json`、`report.md` | 版本清单、摘要及复核重点 |
 
-离线复核页位于受限任务目录 `previews/`。默认只嵌入候选画面，仍须防止漏遮内容外泄。使用 `--include-original` 的页面按原件保护。复核页和下载的补框清单都不随产品分发。
+离线复核页位于受限任务目录 `previews/`。工单核对页不展示原始记录。影像复核页默认只嵌入候选画面，仍须防止漏遮内容外泄。使用 `--include-original` 的页面按原件保护。复核页和下载的补框清单都不随产品分发。
+
+从 0.6.0 起，未关联独立批准记录的旧工单只供内审。升级后须重新生成候选，并在导出前完成[范围核对](docs/scope.md)和双人复核。示例中的批准记录为模拟数据，不能用作实际授权。
 
 任务目录下的 `state.sqlite3` 和 `review.json` 仅限内部查看。SQLite 以明文保存工单映射，持有映射仍能回查。复核人员代号由操作人填写，尚未接入企业身份及授权系统。工具不能代替审批、匿名化认定或地理信息保密处理。
 

@@ -93,7 +93,7 @@ def _decode(container, stream, info: VideoInfo, timing=None) -> Iterator[np.ndar
 
 @contextmanager
 def open_video(
-    path: Path, *, timing=None, output=False
+    path: Path, *, timing=None, output=False, inventory=None
 ) -> Iterator[tuple[VideoInfo, Iterator[np.ndarray]]]:
     """Read one local track. Exhaust the iterator to check the final frame count."""
     fmt = _FORMATS.get(path.suffix.lower())
@@ -118,6 +118,10 @@ def open_video(
         if len(container.streams.video) != 1:
             raise ValueError("仅支持单路视频，请核对视频流和封面图。")
         stream = container.streams.video[0]
+        if inventory is not None:
+            from .channels import video_inventory
+
+            inventory.update(video_inventory(container))
         if output and (
             len(container.streams) != 1
             or container.chapters()

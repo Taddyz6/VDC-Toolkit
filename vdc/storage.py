@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS reviews(
     digest TEXT NOT NULL, role TEXT NOT NULL, reviewer TEXT NOT NULL,
     decision TEXT NOT NULL, recorded_at TEXT NOT NULL,
     PRIMARY KEY(digest,role), UNIQUE(digest,reviewer));
+CREATE TABLE IF NOT EXISTS invalidations(
+    digest TEXT PRIMARY KEY, reason TEXT NOT NULL, blocked_through INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deliveries(
+    receipt TEXT PRIMARY KEY, digest TEXT NOT NULL, manifest_sha256 TEXT NOT NULL,
+    recorded_at TEXT NOT NULL, retired_on_attempt INTEGER);
 """
 
 
@@ -47,7 +53,7 @@ def transaction(task: Path, *, new=False):
             yield db
 
 
-def publish(directory: Path, files: dict[str, bytes]) -> None:
+def publish(directory: Path, files: dict[str, bytes], *, before_publish=None) -> None:
     """Stage a complete directory next to the destination; never merge files into it."""
     if directory.exists() or directory.is_symlink():
         raise ValueError("目标目录已存在，请另选新目录。")
@@ -60,6 +66,10 @@ def publish(directory: Path, files: dict[str, bytes]) -> None:
             target.write_bytes(raw)
             if read_file(target) != raw:
                 raise ValueError("文件写入后回读不一致。")
+        if before_publish is not None:
+            before_publish(staging)
+        if directory.exists() or directory.is_symlink():
+            raise ValueError("目标目录已存在，请另选新目录。")
         staging.rename(directory)
     finally:
         if staging.exists():
@@ -72,3 +82,7 @@ def retire_reviews(db, digest, attempt):
         "INSERT INTO review_history SELECT *, ? FROM reviews WHERE digest=?", (attempt, digest)
     )
     db.execute("DELETE FROM reviews WHERE digest=?", (digest,))
+    db.execute(
+        "UPDATE deliveries SET retired_on_attempt=? WHERE digest=? AND retired_on_attempt IS NULL",
+        (attempt, digest),
+    )

@@ -24,6 +24,9 @@ def parser() -> argparse.ArgumentParser:
     demo = commands.add_parser("demo", help="生成三张合成表并运行，目录必须不存在")
     demo.add_argument("directory", type=Path)
     demo.add_argument("--vehicles", type=int, default=3)
+    demo.add_argument(
+        "--minimal", action="store_true", help="只保留复现必需的列，不输出车型、备注和故障代号"
+    )
 
     inspect = commands.add_parser("inspect", help="只读检查三张表的字段、类别和拟处理动作")
     inspect.add_argument("job", type=Path)
@@ -35,6 +38,7 @@ def parser() -> argparse.ArgumentParser:
         "--notes", action="store_true", help="比较两套备注规则的结果、位置和转复核情况"
     )
 
+    commands.add_parser("catalog", help="查看工单字段词典、歧义项、默认动作与输出用途")
     commands.add_parser("labs", help="检查内置合成点云、行程和多传感器容器")
     models = commands.add_parser("models", help="核对本地影像模型，显式指定 --fetch 才会联网下载")
     models.add_argument("--fetch", action="store_true")
@@ -71,15 +75,30 @@ def parser() -> argparse.ArgumentParser:
 
     grade = commands.add_parser("grade", help="离线核对一组规则事实，需已安装 OPA")
     grade.add_argument("facts", type=Path)
+    replay = commands.add_parser(
+        "replay", help="用当前随包规则回放历史事实，对比命中和缺项，不更新原结论"
+    )
+    replay.add_argument("task", type=Path)
+    replay.add_argument("--digest", help="曾成功处理的完整版本摘要，默认取当前版本")
     count = commands.add_parser("tally", help="只读核算境内采集车辆，按主表跨批次去重")
     source = count.add_mutually_exclusive_group(required=True)
     source.add_argument("ledger", type=Path, nargs="?", help="采集台账清单")
     source.add_argument("--example", action="store_true", help="运行两批各六万条的模拟台账")
     count.add_argument("--evaluate", action="store_true", help="将去重数交给 OPA 核对")
-    for sub in (grade, run, count):
+    for sub in (grade, run, count, replay):
         sub.add_argument("--opa", default="opa", help="受信任的本地 OPA 可执行文件路径")
 
     verify = commands.add_parser("verify", help="校验源文件、候选版本和复核状态")
+    compare = commands.add_parser(
+        "reconcile", help="核对工单申请、批准、处理证据和实际输出，不作签批"
+    )
+    compare.add_argument("task", type=Path, help="工作区下的任务目录")
+    compare.add_argument(
+        "--page", action="store_true", help="在任务的 previews 目录生成不含原值的离线核对页"
+    )
+    target = compare.add_mutually_exclusive_group()
+    target.add_argument("--scope", type=Path, help="只试算另一份范围，不替换当前批准记录")
+    target.add_argument("--release", type=Path, help="检查已导出的本地目录，需同时提供接收方代号")
     preview = commands.add_parser("preview", help="生成受限的逐帧离线复核页，可手工补框")
     preview.add_argument("--asset-id", help="影像编号，多份影像时必填")
     preview.add_argument("--start", type=int, default=0, help="起始帧号，从 0 计")
@@ -101,10 +120,16 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--by", required=True, help="复核人员代号，本地记录不验证身份")
     review.add_argument("--decision", choices=("approve", "reject"), required=True)
     export.add_argument("--to", type=Path, required=True)
+    for sub in (export, compare):
+        sub.add_argument("--recipient", help="核对声明的接收方代号，不验证身份")
     return cmd
 
 
 def execute(args: argparse.Namespace) -> dict:
+    if args.command == "catalog":
+        from .service.catalog import dictionary
+
+        return dictionary()
     if args.command == "media-demo":
         try:
             from .media.demo import demo
@@ -145,7 +170,7 @@ def execute(args: argparse.Namespace) -> dict:
     if args.command == "demo":
         if args.directory.exists() or args.directory.is_symlink():
             raise ValueError("演示目录已存在，请提供新目录。")
-        generate(args.directory / "input", args.vehicles)
+        generate(args.directory / "input", args.vehicles, minimal=args.minimal)
         return workflow.run(args.directory / "input/job.json", args.directory / "work")
     if args.command == "run":
         return workflow.run(
@@ -160,8 +185,20 @@ def execute(args: argparse.Namespace) -> dict:
         )
     if args.command == "grade":
         return evaluate(parse_json(read_file(args.facts)), opa=args.opa)
+    if args.command == "replay":
+        from .rule_history import replay
+
+        return replay(args.task, digest=args.digest, opa=args.opa)
     if args.command == "review":
         return workflow.review(args.task, args.digest, args.role, args.by, args.decision)
+    if args.command == "reconcile":
+        return workflow.reconcile(
+            args.task,
+            scope=args.scope,
+            release=args.release,
+            recipient=args.recipient,
+            page=args.page,
+        )
     if args.command == "preview":
         from .review import preview
 
@@ -178,7 +215,7 @@ def execute(args: argparse.Namespace) -> dict:
 
         return revise(args.task, args.changes, args.to)
     if args.command == "export":
-        return workflow.export(args.task, args.digest, args.to)
+        return workflow.export(args.task, args.digest, args.to, recipient=args.recipient)
     return workflow.verify(args.task)
 
 

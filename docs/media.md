@@ -91,6 +91,7 @@ python3 -m vdc run data/road/job.json --work-dir work --detail --bridge 4
 | 文件 | 复核方法 |
 | --- | --- |
 | `inventory.jsonl`、`coverage.jsonl` | 按素材编号取得源摘要、显示尺寸、帧序号、时间戳、时间基准与相对秒数 |
+| `media-scope.json` | 核对原件、成片、未复制通道及仍需人工确认的对象。只含类型与计数，不保留标签文字或音轨内容 |
 | `issues.jsonl` | `gap` 为待补的断检提示，`assisted_gap` 为已临时补框，`count_drop` 为模型检出数下降，`possible_residual` 为复检命中，`no_mask` 为未执行遮盖，`oversized_proposal` 为异常大框。一个画面可能有多项提示 |
 | `findings.jsonl`、`actions.jsonl` | 对照检测器原框、分数、人工补框、实际填色矩形和断检建议。视频帧号从 0 起，图片固定为第 0 帧 |
 | `candidate/V01.mp4`、`rechecks.jsonl` | 在实际成片核实遮盖和误遮。另查原件中整段无检测、画面叠字、地址、坐标、倒影及小目标 |
@@ -115,6 +116,10 @@ python3 -m vdc run data/road/job.json --work-dir work --detail --bridge 4
 `kind` 可为 `face`、`plate`、`text` 或 `other`。后两类仅支持手工补框。保持原配置重新执行 `run`。源摘要、素材顺序、程序与模型设置不变，且上次检测记录通过校验时，复用原件检测结果。根据补框从原件重做遮盖、编码、回读和规则核对，旧版结果不能代替新版复核。
 
 ## 规则与使用限制
+
+**遮盖区域、媒体通道、位置线索分别核对。** 图片统计 Pillow 读取到的 `info` 条目和 EXIF 存在标记，输出为无附加信息的 RGB PNG。视频统计 PyAV 可见的各类流、章节和容器与流的元数据条目数。MP4 副本须只有一路视频、无章节，仅允许既定技术标签。条目数不是敏感信息条数。未复制的音频、字幕、数据流和附件流没有做语义识别。未主动枚举同目录其他文件。
+
+复核人需要检查车牌以外的路牌、屏幕叠字、坐标、倒影及时间线索，并确认变道过程可辨认。地理信息专项适用性和凭据另行核实。工具不会把删除定位通道、画面遮盖或人工复核自动解释为完成专项处理。
 
 - `internal_review` 默认只做技术处理。附带 `rule_facts` 或指定 `outbound_simulation` 时，对中国场景调用本地 OPA。研发设计中的产品测试使用 `product_test` 与 `test_video` 或 `test_picture`。联网运行中的车路感知使用 `perception` 与 `camera_video` 或 `camera_picture`。其他地区暂停并转专项核实。
 - 原件按扩边前的人脸、号牌自动框和已确认的同类人工框提取最大短边作为命中线索。检测到较小目标不能排除其他大目标。副本另行检测，不继承原件像素结论。来源规模等事实保留。缺少可核实的像素或来源证据时，保留补证问题，不能把未检出当成零。详见[规则说明](policy.md)。

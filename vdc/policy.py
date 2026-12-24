@@ -5,6 +5,8 @@ import math
 import subprocess
 from pathlib import Path
 
+from .files import file_digest
+
 _POLICY = Path(__file__).with_name("policy.rego")
 _FLAGS = {
     "area",
@@ -54,7 +56,11 @@ def encode_facts(facts: dict) -> bytes:
         raise ValueError("规则输入无法编码") from None
 
 
-def _valid_result(data: object) -> bool:
+def rule_hash():
+    return file_digest(_POLICY)
+
+
+def valid_result(data: object) -> bool:
     if not isinstance(data, dict) or data.keys() != {"state", "hits", "missing"}:
         return False
     hits, missing = data["hits"], data["missing"]
@@ -102,6 +108,6 @@ def evaluate(facts: dict, *, opa: str = "opa") -> dict:
         decision = json.loads(result.stdout)
     except (ValueError, RecursionError):
         raise ValueError("本地 OPA 返回内容无法解析") from None
-    if not _valid_result(decision):
+    if not valid_result(decision):
         raise ValueError("本地 OPA 返回的判断结构无效")
     return decision

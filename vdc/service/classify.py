@@ -186,6 +186,13 @@ def _normalize(text: str) -> str:
     return re.sub(r"[\s_-]+", "", text)
 
 
+def header_terms():
+    """Public dictionary entries only. Never include a job's headers or comments."""
+    return {k: list(values) for k, values in _ALIASES.items() if k != _AMBIGUOUS}, list(
+        _ALIASES[_AMBIGUOUS]
+    )
+
+
 _NAMES = {a: label for label, aliases in _ALIASES.items() for a in aliases}
 _HEADERS = {_normalize(a): label for a, label in _NAMES.items()}
 _COMMENTS = dict(_NAMES)

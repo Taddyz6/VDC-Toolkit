@@ -19,7 +19,7 @@ from ..files import parse_json
 from ..media.models import prepare
 from .access import Denied, Hidden, Roster
 from .board import Board
-from .intake import MAX_UPLOAD, MIB, Upload
+from .intake import MAX_UPLOAD, MIB, Upload, inspect_fields
 from .login import Logins, Unauthorized
 from .records import KEY, Conflict
 from .samples import example
@@ -32,6 +32,7 @@ ASSETS = {
     "/static/app.js": ("app.js", "text/javascript"),
     "/static/ui.js": ("ui.js", "text/javascript"),
     "/static/intake.js": ("intake.js", "text/javascript"),
+    "/static/fields.js": ("fields.js", "text/javascript"),
     "/static/workflow.js": ("workflow.js", "text/javascript"),
     "/static/review.js": ("review.js", "text/javascript"),
     "/static/inspection.js": ("inspection.js", "text/javascript"),
@@ -104,14 +105,20 @@ class Web:
 
     def _upload(self, req, user):
         self._require_applicant(user)
+        fields_only = req.path == "/api/fields"
+        if fields_only:
+            req.max_content_length = 26 * MIB
+            req.max_form_parts = 4
         if req.mimetype != "multipart/form-data":
             return error(415, "请使用文件上传表单。")
         options = req.form.getlist("config")
         if len(options) != 1 or set(req.form) != {"config"} or len(options[0]) > 4096:
             return error(400, "任务申请信息不完整或重复。")
         config = parse_json(options[0].encode("utf-8"))
-        parent = config.pop("parent", None)
         uploads = [Upload(k, f.filename or "", f.stream) for k, f in req.files.items(multi=True)]
+        if fields_only:
+            return reply(inspect_fields(config, uploads))
+        parent = config.pop("parent", None)
         if config.get("rules") and not self.status["rules"]:
             return error(400, "未检测到本机 OPA，不能执行规则核对。")
         if config.get("kind") in ("image", "video") and not self.status["media"]:
@@ -158,7 +165,7 @@ class Web:
                 response = Response(blob, mimetype=SAMPLE_TYPES[ext])
                 response.headers["Content-Disposition"] = f'attachment; filename="example.{ext}"'
                 return response
-        if path == "/api/tasks" and method == "POST":
+        if path in ("/api/tasks", "/api/fields") and method == "POST":
             return self._upload(req, user)
         match = re.fullmatch(r"/api/tasks/(" + KEY.pattern + r")(?:/([a-z]+))?", path)
         if match:

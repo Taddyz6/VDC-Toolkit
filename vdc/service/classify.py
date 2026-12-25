@@ -201,6 +201,11 @@ for _term in ("内部主键", "内部编号", "系统车号", "内部车辆标�
 _COMMENT_LABELS = {_normalize(a): label for a, label in _COMMENTS.items()}
 
 
+def header_category(header: str) -> str | None:
+    """Dictionary hint only. The neutral vehicle_key still needs disambiguation."""
+    return _HEADERS.get(_normalize(header))
+
+
 def _term_pattern(term: str) -> str:
     # Keep word boundaries for English terms: “driving” must not trigger VIN.
     if term.isascii():
@@ -287,7 +292,7 @@ def classify(
 
     if kind not in {"vehicles", "orders", "faults"}:
         return result(None, "未知表类型")
-    name = _HEADERS.get(_normalize(header))
+    name = header_category(header)
     hints = _comment_labels(comment)
     if _UNCERTAIN.search(unicodedata.normalize("NFKC", comment)):
         return result(None, "注释包含否定或不确定表述")

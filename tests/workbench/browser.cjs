@@ -97,9 +97,13 @@ async function test() {
       assert.equal(await by("确认并处理").count(), 0);
       assert.equal(await $(".formgrid input").count(), 0);
     }
-    async function scope() {
+    async function scope(expectVin = false) {
       await inbox(business);
       await see("确认并处理");
+      if (expectVin) {
+        assert.equal(await $(".decisionbox input[type=checkbox]").count(), 2);
+        assert.match(await $(".decisionbox").innerText(), /合并工单第 2 列/);
+      }
       await check(".decisionbox");
       await $(".approvals input").fill("仅保留本次复现所需数据");
       await click("确认并处理");
@@ -154,7 +158,7 @@ async function test() {
       await scope();
       await results();
     }
-    async function archive() {
+    async function archive(expectVin = false) {
       await see("完成归档");
       await click("完成归档");
       await click("确认归档", modal);
@@ -166,6 +170,7 @@ async function test() {
       await modal.waitFor({ state: "hidden", timeout: 3500 });
       assert.match(md, /· 内部复核报告/);
       assert.match(md, /已载入/);
+      if (expectVin) assert.match(md, /合并工单第 2 列.*3 \/ 3.*业务复核人已单独确认/);
       assert.doesNotMatch(
         md,
         /示例市|1990000|ZZZ900|确认结果可用|已核对处理边界|data:image|blob:|https?:\/\//,
@@ -245,6 +250,20 @@ async function test() {
     await see("example.csv");
     await click("提交预检");
     await p.getByText("请分别指定业务复核人和合规复核人。", { exact: true }).waitFor();
+    await click("检查字段");
+    await p.getByText("检查前请确认本机处理权限。", { exact: true }).waitFor();
+    assert.equal(await $(".field-check .notice").count(), 0);
+    await check(".submitline");
+    await click("检查字段");
+    await see("字段与关联检查通过");
+    await $(".field-check summary").click();
+    assert.equal(await $(".field-check tbody tr").count(), 10);
+    assert.doesNotMatch(await $(".field-check").innerText(), /1990000|ZZZ900|示例市|WO-0000/);
+    assert.equal(await $("#tasks .task").count(), 0);
+    await layout();
+    await $(".opts input").first().uncheck();
+    assert.equal(await $(".field-check .notice").count(), 0);
+    await $(".opts input").first().check();
     await submit();
     assert.equal(await compliance.locator("#tasks .task").count(), 0);
     await scope();
@@ -286,10 +305,38 @@ async function test() {
     assert.equal(await by("脱敏结果").count(), 0);
 
     await create("售后工单");
-    await $("#file-sheet").setInputFiles(path.join(root, "sample.csv"));
+    const raw = await fs.readFile(path.join(root, "sample.csv"), "utf8");
+    const ambiguous = {
+      name: "example.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(raw.replace("车架号", "vehicle_id")),
+    };
+    await $("#file-sheet").setInputFiles(ambiguous);
+    await check(".submitline");
+    await click("检查字段");
+    await see("请核对第 2 列的车辆键");
+    assert(await by("提交预检").isDisabled());
+    await check(".field-check");
+    assert(await by("提交预检").isEnabled());
+    await $("#file-sheet").setInputFiles(ambiguous);
+    assert.equal(await $(".field-check .notice").count(), 0);
+    assert(!(await $(".submitline input").isChecked()));
+    await check(".submitline");
+    await click("检查字段");
+    await see("请核对第 2 列的车辆键");
+    assert(!(await $(".field-check input").isChecked()));
+    await $(".field-check summary").click();
+    await layout();
+    await capture("fields");
+    await check(".field-check");
+    await click("检查字段");
+    await see("字段与关联检查通过");
+    assert(await $(".field-check input").isChecked());
     if (rules === "yes") await check(".ruleopt");
     await submit();
-    await scope();
+    await desk.locator("summary").filter({ hasText: "字段识别与处理动作" }).click();
+    assert.match(await desk.innerText(), /2（原表 2）/);
+    await scope(true);
     if (rules === "yes") {
       await inbox(applicant);
       await see("待核查");
@@ -297,7 +344,7 @@ async function test() {
       await $(".question select").first().selectOption("false");
       await click("补充已核实事实");
       await click("提交并重新预检", modal);
-      await scope();
+      await scope(true);
     }
     await results();
     await approve();
@@ -309,7 +356,7 @@ async function test() {
     await click("重新提交预检", modal);
     await see("待确认范围");
     await resume();
-    await scope();
+    await scope(true);
     await see("待业务复核");
     assert.match(await desk.innerText(), /工单表 4 → 3 列/);
     await results();
@@ -325,13 +372,28 @@ async function test() {
     await approve();
     await results();
     await approve();
-    await archive();
+    await archive(true);
+    console.log("PASS file-bound VIN definition, independent confirmation, repeated scope and report");
 
     await create("售后工单");
     await $(".formgrid select").first().selectOption("tables");
     for (const k of ["vehicles", "orders", "faults"])
       await $("#file-" + k).setInputFiles(path.join(root, "tables", k + ".csv"));
+    await check(".submitline");
+    await click("检查字段");
+    await see("字段与关联需要核对");
+    assert(await by("提交预检").isDisabled());
     await check(".file-zone");
+    assert.equal(await $(".field-check .notice").count(), 0);
+    await click("检查字段");
+    await see("字段与关联检查通过");
+    await $(".field-check summary").click();
+    const links = await $(".field-check").innerText();
+    assert.match(links, /主表匹配.*车辆识别代号 6/);
+    assert.match(links, /主表匹配.*内部车辆编号 9/);
+    assert.doesNotMatch(links, /1990000|ZZZ900|示例市|WO-0000|CAR-000/);
+    await layout();
+    await capture("matches");
     await submit();
     await scope();
     await results();

@@ -93,7 +93,7 @@ def note_corrections(
     return grouped
 
 
-def _signals(values, vins, ids):
+def value_signals(values, vins, ids):
     formats, links = Counter(), Counter()
     for raw in values:
         value = raw.strip()
@@ -107,6 +107,17 @@ def _signals(values, vins, ids):
     return dict(sorted(formats.items())), dict(sorted(links.items()))
 
 
+def column_issue(label, frequency, formats, *, table=None):
+    """Apply the same safeguards to original and normalized source columns."""
+    if label and frequency[label] > 1:
+        return "同一类别重复出现"
+    if label and table and label not in ALLOW[table]:
+        return "类别不适用于本表"
+    if ACTIONS.get(label) == "retain" and formats:
+        return "拟保留列存在疑似敏感格式，请核对字段定义和异常值"
+    return None
+
+
 def _columns(name, headers, rows, notes, data):
     vins, ids = set(data.master), set(data.internal)
     results = [
@@ -118,14 +129,11 @@ def _columns(name, headers, rows, notes, data):
     frequency = Counter(r["label"] for r in results)
     for i, result in enumerate(results, 1):
         label = result["label"]
-        formats, links = _signals((row[i - 1] for row in rows), vins, ids)
+        formats, links = value_signals((row[i - 1] for row in rows), vins, ids)
         # Shape is only a clue. It must never give an unknown column permission
         # to pass, and a retained field which looks sensitive needs a review.
-        if ACTIONS.get(label) == "retain" and formats:
-            result["reason"] = "拟保留列存在疑似敏感格式，请核对字段定义和异常值"
-            result["label"] = None
-        if label and (label not in ALLOW[name] or frequency[label] > 1):
-            result["reason"] = "同一类别重复出现" if frequency[label] > 1 else "类别不适用于本表"
+        if issue := column_issue(label, frequency, formats, table=name):
+            result["reason"] = issue
             result["label"] = None
         yield {
             "column": i,
@@ -138,7 +146,7 @@ def _columns(name, headers, rows, notes, data):
         }
 
 
-def _analyze(
+def analyze_tables(
     files: dict[str, bytes], comments: dict, layout: dict, *, orders_only=False
 ) -> tuple[Inputs, list[str], dict[str, int]]:
     """Inspect every header. Don't use an invalid master to resolve foreign keys."""
@@ -253,7 +261,7 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
     job, sources = read_job(job_path)
     if "inputs" in job:
         raise ValueError("inspect 只检查工单，影像请使用 run。")
-    data, issues, counts = _analyze(
+    data, issues, counts = analyze_tables(
         sources,
         job.get("comments", {}),
         layout_for(job),
@@ -290,7 +298,7 @@ def load_job_tables(sources: dict, job: dict) -> Inputs:
 def load_tables(
     files: dict[str, bytes], comments: dict, *, layout=None, orders_only=False
 ) -> Inputs:
-    data, issues, _ = _analyze(
+    data, issues, _ = analyze_tables(
         files, comments, OUTPUT if layout is None else layout, orders_only=orders_only
     )
     if issues:

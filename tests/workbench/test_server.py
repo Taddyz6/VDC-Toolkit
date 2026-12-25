@@ -73,6 +73,36 @@ class HttpTests(unittest.TestCase):
     def post(self, url, **extra):
         return self.client.post(url, base_url=URL, headers=self.headers, **extra)
 
+    def test_field_check_is_applicant_only_authorized_and_creates_no_receipt_or_task(self):
+        raw = EXAMPLE.replace("车架号".encode(), b"vehicle_id")
+        root = self.board.root
+        before = list(root.iterdir())
+
+        def check(**overrides):
+            config = {"authorized": True, "kind": "service", **overrides}
+            return self.post(
+                "/api/fields",
+                data={
+                    "config": json.dumps(config),
+                    "sheet": (io.BytesIO(raw), "private.csv"),
+                },
+            )
+
+        self.assertEqual(check(authorized=False).status_code, 400)
+        self.assertEqual(check(parent="other").status_code, 400)
+        self.assertEqual(check(kind="video").status_code, 400)
+        result = check()
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("no-store", result.headers["Cache-Control"])
+        self.assertEqual(result.json["proposal"]["column"], 2)
+        self.assertNotRegex(result.text, "private|199000|ZZZ900|示例市")
+        self.assertEqual(check(vin_definition=result.json["proposal"]).json["status"], "READY")
+        self.assertEqual(self.get("/api/tasks").json["tasks"], [])
+        self.assertEqual(before, list(root.iterdir()))
+        for account in ("biz01", "audit01"):
+            self.signin(account)
+            self.assertEqual(check().status_code, 403)
+
     def test_origin_token_host_and_static_boundaries(self):
         self.assertEqual(self.shell.status_code, 200)
         self.assertIn("no-store", self.shell.headers["Cache-Control"])
@@ -108,6 +138,7 @@ class HttpTests(unittest.TestCase):
             "/static/style.css",
             "/static/review.js",
             "/static/inspection.js",
+            "/static/fields.js",
         ):
             r = self.get(url)
             self.assertEqual(r.status_code, 200)

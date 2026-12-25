@@ -6,8 +6,8 @@ from .service.catalog import ACTION_NAMES, LABELS, TABLE_NAMES, target
 from .service.schema import NECESSITY
 
 
-def field_rows(stats):
-    """Standardized columns only. Both internal reports share this action ledger."""
+def field_rows(stats, *, positions=None):
+    """Show input positions only when the sealed original sheet provided them."""
     for name in TABLES:
         table = stats["tables"][name]
         for c in stats["columns"][name]:
@@ -29,8 +29,11 @@ def field_rows(stats):
                 cues.append(f"格式命中 {shape}")
             if links:
                 cues.append(f"主表匹配 {links}")
+            source = (
+                f"（原表第 {positions[field]:d} 列）" if positions and field in positions else ""
+            )
             yield (
-                f"| {TABLE_NAMES[name]} {c['column']} | {LABELS[field]} | {c['nonempty']} | "
+                f"| {TABLE_NAMES[name]} {c['column']}{source} | {LABELS[field]} | {c['nonempty']} | "
                 f"{'。'.join(cues)} | {ACTION_NAMES[c['action']]} | {observed} | {usage} |"
             )
 

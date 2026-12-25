@@ -15,6 +15,7 @@ import {
   toast,
   upload,
 } from "./ui.js";
+import { fieldCheck } from "./fields.js";
 
 const allowed = { service: ".csv", image: ".jpg,.jpeg,.png", video: ".mp4,.mov,.avi,.mkv" };
 const suffix = { service: "csv", image: "png", video: "mp4" };
@@ -52,7 +53,11 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   const extra = tick("附加中国规则模拟核对（OPA）");
   extra.i.disabled = !state.rules;
   const contact = tick("确认 contact_col 字段表示回访电话");
-  const opts = { model: tick("车型", true), note: tick("脱敏备注", true), fault_alias: tick("故障代号", true) };
+  const opts = {
+    model: tick("车型", true),
+    note: tick("脱敏备注", true),
+    fault_alias: tick("故障代号", true),
+  };
   const form = el("div", "intake"),
     drop = el("div", "drops");
   const kindButtons = el(
@@ -176,6 +181,8 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     "down",
   );
   function redrawFiles() {
+    profile?.clear();
+    contact.i.checked = false;
     const multi = isTable && schema.value === "tables";
     example.hidden = multi || (!isTable && !state.examples);
     template.hidden = !isTable || multi;
@@ -192,7 +199,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       : multi
         ? hints.service + "。请分别提供含 VIN 的车辆表、工单表和对应故障表。"
         : isTable
-          ? "至少包含工单号、车架号（VIN）和软件版本。没有故障明细时可省略故障列。"
+          ? "至少包含工单号、车架号（VIN）和软件版本。若使用 vehicle_id，请先检查字段。"
           : "仅处理已授权的前视影像。画面文字、坐标与可定位场景仍需人工核对。";
     hint.classList.toggle("sample", sample);
   }
@@ -200,7 +207,6 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     files.clear();
     resetDemo();
     permitted.i.checked = false;
-    contact.i.checked = false;
     redrawFiles();
   };
   uploadZone.append(
@@ -237,53 +243,64 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     msg = el("span", "muted");
   progress.max = 1;
   progress.hidden = true;
-  const submit = button(
-    "提交预检",
-    async () => {
-      if (submitting) return;
+  async function send(fieldsOnly) {
+    if (submitting) return;
+    const config = { kind, authorized: permitted.i.checked };
+    if (!fieldsOnly) {
       if (!business.value || !compliance.value) throw Error("请分别指定业务复核人和合规复核人。");
-      const config = {
+      Object.assign(config, {
         business: business.value,
         compliance: compliance.value,
-        kind,
-        authorized: permitted.i.checked,
         rules: extra.i.checked,
-      };
+      });
       if (parent) config.parent = parent.id;
-      if (!isTable) config.scene = scene.value;
-      else {
-        config.omit = Object.keys(opts).filter((k) => !opts[k].i.checked);
-        config.contact = contact.i.checked;
-      }
-      if (files.size !== (isTable && schema.value === "tables" ? 3 : 1))
-        throw Error("请先选择所需文件或载入合成样例。");
-      if (!config.authorized) {
-        permitted.i.focus();
-        throw Error("提交前请确认本机处理权限。");
-      }
-      const data = new FormData();
-      data.append("config", JSON.stringify(config));
-      for (const [k, list] of files) for (const f of list) data.append(k, f, f.name);
-      progress.value = 0;
-      progress.hidden = false;
-      submitting = true;
-      form.inert = true;
-      try {
-        const m = await upload(data, (p) => {
+    }
+    if (!isTable) config.scene = scene.value;
+    else {
+      config.omit = Object.keys(opts).filter((k) => !opts[k].i.checked);
+      config.contact = contact.i.checked;
+      config.vin_definition = profile.definition();
+    }
+    if (files.size !== (isTable && schema.value === "tables" ? 3 : 1))
+      throw Error("请先选择所需文件或载入合成样例。");
+    if (!config.authorized) {
+      permitted.i.focus();
+      throw Error((fieldsOnly ? "检查" : "提交") + "前请确认本机处理权限。");
+    }
+    const data = new FormData();
+    data.append("config", JSON.stringify(config));
+    for (const [k, list] of files) for (const f of list) data.append(k, f, f.name);
+    progress.value = 0;
+    progress.hidden = false;
+    submitting = true;
+    form.inert = true;
+    try {
+      const m = await upload(
+        data,
+        (p) => {
           progress.value = p;
-          msg.textContent = p >= 1 ? "校验上传内容…" : "上传 " + Math.round(100 * p) + "%";
-        });
-        await ctx.open(m.id, true);
-      } finally {
-        form.inert = false;
-        progress.hidden = true;
-        submitting = false;
-        msg.textContent = "";
-      }
-    },
-    "primary",
-    "up",
-  );
+          msg.textContent =
+            p >= 1 ? (fieldsOnly ? "检查字段与关联…" : "校验上传内容…") : "上传 " + Math.round(100 * p) + "%";
+        },
+        fieldsOnly,
+      );
+      if (!form.isConnected) return;
+      if (fieldsOnly) profile.show(m);
+      else await ctx.open(m.id, true);
+    } finally {
+      form.inert = false;
+      progress.hidden = true;
+      submitting = false;
+      msg.textContent = "";
+    }
+  }
+  const submit = button("提交预检", () => send(false), "primary", "up");
+  const profile = isTable ? fieldCheck(submit) : null;
+  const inspect = isTable ? button("检查字段", () => send(true), "outline", "search") : null;
+  if (isTable) {
+    inspect.title = "仅检查字段和车辆关联，不创建任务";
+    for (const item of [contact, permitted, ...Object.values(opts)]) item.i.onchange = profile.clear;
+  }
   form.append(
     top,
     steps(0),
@@ -292,8 +309,9 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     uploadZone,
     scope,
     rules,
-    el("div", "submitline between", permitted.box, el("div", "row", msg, submit)),
+    el("div", "submitline between", permitted.box, el("div", "row", msg, inspect, submit)),
     progress,
+    profile?.box,
   );
   if (parent)
     options.before(

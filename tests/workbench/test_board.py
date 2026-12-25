@@ -72,6 +72,72 @@ class BoardTests(unittest.TestCase):
         for table in ("vehicles", "faults"):
             self.action("preview", role, table=table)
 
+    def test_declared_vin_requires_separate_verification_and_is_auditable(self):
+        from vdc.workbench.intake import inspect_fields
+
+        from .test_fields import AMBIGUOUS, CHECK
+
+        proposed = inspect_fields(CHECK, sheet(AMBIGUOUS))["proposal"]
+        plan = self.new(service(vin_definition=proposed), sheet(AMBIGUOUS))
+        self.assertEqual(plan["state"], "SCOPE")
+        self.assertEqual(
+            plan["plan"]["receipt"][0]["vin_definition"], {"column": 2, "format_hits": 3}
+        )
+        for invalid in (
+            {},
+            {"verified_vin_column": True},
+            {"verified_vin_column": 1},
+            {"verified_vin_column": 2.0},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.action("scope", decision="approve", confirmed=True, **invalid)
+        self.action("scope", decision="approve", confirmed=True, verified_vin_column=2)
+        self.wait()
+        for role in ("biz", "legal"):
+            self.preview()
+            self.finish_tables(role)
+            self.approve(role)
+        self.action("archive")
+        report = self.action("report")["markdown"]
+        self.assertIn("合并工单第 2 列", report)
+        self.assertIn("车辆表 1（原表第 2 列）", report)
+        self.assertIn("工单表 1（原表第 1 列）", report)
+        self.assertIn("工单表 2（原表第 2 列）", report)
+        self.assertIn("故障表 2（原表第 9 列）", report)
+        self.assertIn("3 / 3", report)
+        self.assertIn("业务复核人", report)
+        self.assertNotIn("ZZZ9000", report)
+        card = self.board.cards[self.key]
+        event = next(e for e in card.meta["events"] if e["event"] == "confirmed")
+        self.assertEqual(event.pop("verified_vin_column"), 2)
+        self.assertEqual(self.board.detail(self.key, "owner01")["state"], "INVALID")
+
+    def test_vin_verification_cannot_be_injected_without_a_matching_declaration(self):
+        self.new()
+        with self.assertRaises(ValueError):
+            self.action("scope", decision="approve", confirmed=True, verified_vin_column=2)
+
+    def test_changed_source_position_after_restart_cannot_be_carried_into_resubmission(self):
+        self.new()
+        self.board.close()
+        self.open()
+        card = self.board.cards[self.key]
+        card.meta["receipt"][0]["positions"]["vin"] = 9
+        with self.assertRaises(ValueError):
+            self.action("narrow", "owner01", omit=["model"])
+        with self.assertRaises(ValueError):
+            self.action("scope", decision="approve", confirmed=True)
+        self.assertEqual(self.board.detail(self.key, "owner01")["state"], "INVALID")
+
+    def test_mismatched_source_receipt_blocks_ongoing_review(self):
+        self.new()
+        self.run_job()
+        self.board.close()
+        self.open()
+        card = self.board.cards[self.key]
+        card.meta["receipt"][0].pop("positions")
+        self.assertEqual(self.board.detail(self.key, "owner01")["state"], "INVALID")
+
     def test_one_preview_cannot_clear_other_tables_or_another_accounts_receipt(self):
         self.new()
         self.run_job()

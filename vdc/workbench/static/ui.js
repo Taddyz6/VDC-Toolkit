@@ -66,7 +66,8 @@ export const status = {
 };
 export const active = (item) => status[item.state][1] === "busy";
 export const idLabel = (item) => item.id.slice(4).toUpperCase();
-export const title = (m) => ({ service: "车机重启复现", image: "路测图片脱敏", video: "路测视频脱敏" })[m.kind];
+export const title = (m) =>
+  ({ service: "车机重启复现", image: "路测图片脱敏", video: "路测视频脱敏" })[m.kind];
 export const stepTitles = ["申请预检", "范围确认", "脱敏处理", "业务复核", "合规复核", "内部归档"];
 export const reasons = {
   scope: "保留范围过宽或用途不符",
@@ -91,7 +92,8 @@ export function el(tag, cls, ...children) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
   for (const x of children.flat())
-    if (x !== null && x !== undefined) node.append(x instanceof Node ? x : document.createTextNode(String(x)));
+    if (x !== null && x !== undefined)
+      node.append(x instanceof Node ? x : document.createTextNode(String(x)));
   return node;
 }
 export function icon(name) {
@@ -267,10 +269,10 @@ export async function request(path, body, binary = false) {
   }
   return binary ? res.blob() : res.json();
 }
-export function upload(data, progress) {
+export function upload(data, progress, fieldsOnly = false) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/tasks");
+    xhr.open("POST", fieldsOnly ? "/api/fields" : "/api/tasks");
     for (const [k, v] of Object.entries(headers())) xhr.setRequestHeader(k, v);
     xhr.responseType = "json";
     xhr.upload.onprogress = (e) => {
@@ -278,7 +280,7 @@ export function upload(data, progress) {
     };
     xhr.onload = () => {
       checkSession(xhr.status, xhr.response?.error);
-      xhr.status === 202
+      xhr.status === (fieldsOnly ? 200 : 202)
         ? resolve(xhr.response)
         : reject(Error(xhr.response?.error || "提交失败，请检查上传大小和文件格式。"));
     };

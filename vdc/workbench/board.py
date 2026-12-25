@@ -7,11 +7,13 @@ from pathlib import Path
 from threading import RLock
 
 from .. import workflow
+from ..files import as_json, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
 from . import coverage
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import internal_report
+from .fields import matches_declaration, vin_column
 from .intake import create, preflight
 from .records import ACTIVE, KEY, REASONS, VISIBLE, Card, Conflict, check_for, lease, now
 from .review import amend, fingerprint, preview, verified
@@ -177,7 +179,11 @@ class Board:
                 "submitted",
                 actor,
                 state="PREFLIGHT",
-                info={"parent": parent, "assigned": handlers.copy()},
+                info={
+                    "parent": parent,
+                    "assigned": handlers.copy(),
+                    "receipt_digest": sha(as_json(initial["receipt"])),
+                },
             )
             with self.lock:
                 if self.closed:
@@ -293,7 +299,9 @@ class Board:
     def _scope(self, card, actor, args):
         if actor == card.meta["actor"]:
             raise Conflict("请由申请人之外的人员确认使用范围。")
-        decision, comment = _decision(args, {"confirmed"})
+        column = vin_column(card.meta["plan"])
+        extra = {"verified_vin_column": column} if column is not None else {}
+        decision, comment = _decision(args, {"confirmed", *extra})
         if decision == "reject":
             card.change(
                 "scope_return",
@@ -304,6 +312,8 @@ class Board:
             return
         if args["confirmed"] is not True:
             raise ValueError("请逐项核对保留范围和处理方式。")
+        if not matches_declaration(column, args):
+            raise ValueError("请单独核对申请人声明的 VIN 来源列。")
         try:
             check_scope(card)
         except (ValueError, OSError):
@@ -318,6 +328,7 @@ class Board:
                 "comment": comment,
                 "outputs": card.meta["plan"]["outputs"],
                 "input_counts": card.meta["plan"]["counts"],
+                **extra,
             },
         )
         self.worker.schedule(card)

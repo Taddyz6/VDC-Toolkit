@@ -121,11 +121,27 @@ def _service(plan, evidence):
     yield ""
     yield "## 字段分类与处理依据"
     yield ""
-    yield "列号按标准化后的三张表计算。合并工单的原始列序可能不同。"
+    for file in plan.get("receipt", []):
+        if definition := file.get("vin_definition"):
+            yield (
+                f"合并工单第 {definition['column']:d} 列的车辆键原有歧义。"
+                f"{definition['format_hits']:d} / {file['rows']:d} 行符合 VIN 格式。"
+                "申请人根据来源字段定义声明为车辆识别代号，业务复核人已单独确认。"
+                "格式检查不验证车辆身份真伪。"
+            )
+            yield ""
+    positions = next(
+        (f.get("positions") for f in plan.get("receipt", []) if f["key"] == "sheet"), None
+    )
+    yield (
+        "标准化表列号后附合并工单中的原始列号。命中次数按标准化后的行统计。"
+        if positions
+        else "列号按标准化后的三张表计算。合并工单的原始列序可能不同。"
+    )
     yield ""
     yield "| 表与列号 | 数据项 | 非空数 | 识别依据 | 计划动作 | 实际动作及次数 | 输出与用途 |"
     yield "| --- | --- | ---: | --- | --- | --- | --- |"
-    yield from field_rows({"columns": plan["columns"], "tables": tables})
+    yield from field_rows({"columns": plan["columns"], "tables": tables}, positions=positions)
     if evidence["replacements"]:
         yield ""
         yield (

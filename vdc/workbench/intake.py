@@ -8,15 +8,17 @@ from typing import BinaryIO
 from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, read_job
 from ..media.contract import FORMATS
 from ..service.classify import classify
-from ..service.preflight import inspect_job
+from ..service.preflight import analyze_tables, inspect_job
 from ..service.schema import ALLOW, NECESSITY, OPTIONAL_INPUT, OPTIONAL_OUTPUT, PRIVATE
 from ..service.scope import layout_for
+from .fields import inspect_sheet
 
 MIB = 1024 * 1024
 MAX_UPLOAD = 512 * MIB
 MAX_ROWS = 10000
 MAX_FRAMES = 18000
 MAX_IMAGES = 50
+FIELD_OPTIONS = {"contact", "omit", "vin_definition"}
 ITEMS = {
     "product_test": {"image": "test_picture", "video": "test_video"},
     "perception": {"image": "camera_picture", "video": "camera_video"},
@@ -59,15 +61,7 @@ def _table(file: Upload):
     return body, headers, rows
 
 
-def _split(headers, rows):
-    labels = []
-    for index, h in enumerate(headers):
-        found = classify(h, "", [r[index] for r in rows], kind="vehicles")
-        label = found["label"]
-        if label is None or label in labels:
-            why = found["reason"] if label is None else "多个字段对应同一类别"
-            raise ValueError(f"工单第 {index + 1} 列需确认。{why}。请对照模板调整列名或样例值。")
-        labels.append(label)
+def _split(labels, rows):
     if not {"vin", "order_id", "version"} <= set(labels):
         raise ValueError("单张工单至少需要工单号、车架号（VIN）和软件版本。")
     event = {"fault_code", "elapsed_seconds"}
@@ -112,17 +106,28 @@ def _split(headers, rows):
     return {k: csv_bytes(fields[k], records[k]) for k in TABLES}, not faults
 
 
-def _service(source, config, files):
+def _prepare_service(config, files):
+    """Read once, without creating a task. Both entry points validate the same bytes."""
     omit = config.get("omit", [])
     if not isinstance(omit, list) or not all(k in OPTIONAL_OUTPUT.values() for k in omit):
         raise ValueError("仅可取消保留车型、备注和故障代号。")
     if len(set(omit)) != len(omit) or type(config.get("contact", False)) is not bool:
         raise ValueError("可选字段重复或字段说明无效。")
-    comments, empty = {}, False
+    comments, empty, profile = {}, False, None
     if len(files) == 1 and files[0].field == "sheet" and not config.get("contact"):
         _, fields, rows = _table(files[0])
-        tables, empty = _split(fields, rows)
+        profile = inspect_sheet(fields, rows, files[0].receipt, config)
+        if profile["issues"]:
+            return None, {}, profile
+        try:
+            labels = [c["label"] for c in profile["columns"]["sheet"]]
+            tables, empty = _split(labels, rows)
+        except ValueError as exc:
+            profile["issues"].append(str(exc))
+            return None, {}, profile
     elif len(files) == 3 and {f.field for f in files} == set(TABLES):
+        if "vin_definition" in config:
+            raise ValueError("标准三表须依据车辆主表核对车辆键，不能使用合并工单的 VIN 声明。")
         tables = {f.field: _table(f)[0] for f in files}
         if config.get("contact"):
             comments = {"orders": {"contact_col": "回访电话"}}
@@ -138,7 +143,6 @@ def _service(source, config, files):
         }
         if OPTIONAL_INPUT[table] not in labels:
             excluded.add(OPTIONAL_OUTPUT[table])
-        (source / (table + ".csv")).write_bytes(body)
     job = {
         "purpose": "restart_reproduction",
         "internal": {"orders_only": empty, "omit": sorted(excluded)},
@@ -147,6 +151,50 @@ def _service(source, config, files):
     }
     if config.get("rules"):
         job["rule_facts"] = {"scene": "vehicle", "item": "raw_vin"}
+    return job, tables, profile
+
+
+def inspect_fields(config: dict, files: list[Upload]) -> dict:
+    """Read-only. Never disclose source headers, cell contents or client paths."""
+    if (
+        not isinstance(config, dict)
+        or config.get("kind") != "service"
+        or config.get("authorized") is not True
+        or config.keys() - FIELD_OPTIONS - {"kind", "authorized"}
+    ):
+        raise ValueError("仅支持已确认本机处理权限的工单字段检查。")
+    job, tables, profile = _prepare_service(config, files)
+    if job:
+        data, issues, counts = analyze_tables(
+            {k + ".csv": body for k, body in tables.items()},
+            job["comments"],
+            layout_for(job),
+            orders_only=job["internal"]["orders_only"],
+        )
+        if not profile:
+            profile = {"columns": data.columns, "counts": counts}
+        profile["issues"] = issues
+        if not issues:
+            profile["linked"] = len(set(data.order_vehicles.values()))
+    issues = profile["issues"]
+    return {
+        **profile,
+        "status": "NEEDS_REVIEW" if issues else "READY",
+        "issue_count": len(issues),
+        "issues": issues[:30],
+    }
+
+
+def _service(source, config, files):
+    job, tables, profile = _prepare_service(config, files)
+    if not job:
+        if proposal := profile.get("proposal"):
+            raise ValueError(
+                f"合并工单第 {proposal['column']} 列的车辆键有歧义，请先点击“检查字段”并核对来源定义。"
+            )
+        raise ValueError(profile["issues"][0])
+    for table, body in tables.items():
+        (source / (table + ".csv")).write_bytes(body)
     return job
 
 
@@ -196,7 +244,7 @@ def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
     actor_id(config.get("actor"))
     kind = config.get("kind")
     allowed = {"kind", "actor", "authorized", "rules"}
-    allowed |= {"contact", "omit"} if kind == "service" else {"scene"}
+    allowed |= FIELD_OPTIONS if kind == "service" else {"scene"}
     if (
         kind not in ("service", "image", "video")
         or config.keys() - allowed

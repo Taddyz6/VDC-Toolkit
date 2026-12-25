@@ -7,7 +7,7 @@ from .. import workflow
 from ..media.models import prepare
 from ..policy import rule_hash
 from .coverage import POLICY
-from .review import fingerprint, plan_seal, verified
+from .review import fingerprint, plan_seal, receipt_matches, verified
 
 
 class Stopped(Exception):
@@ -47,6 +47,8 @@ def next_state(summary):
 
 def check_scope(card):
     meta = card.meta
+    if not receipt_matches(meta):
+        raise Changed("上传凭据与申请时不一致。")
     if meta["handlers"] != meta["plan"].get("handlers"):
         raise Changed("预检后经办人员发生变化。")
     if meta["rules"] and meta["plan"].get("rule_hash") != rule_hash():
@@ -92,6 +94,8 @@ class Worker:
                 m = card.meta
                 path, task = card.job, card.engine
             if inspector:
+                if not receipt_matches(m):
+                    raise Changed
                 if m["kind"] != "service":
                     prepare(self.models, fetch=False)
                 plan = inspector(path, progress)

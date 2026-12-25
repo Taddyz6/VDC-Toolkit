@@ -784,6 +784,46 @@ input[type="checkbox"] {
   border-top: 1px solid var(--line);
   margin-top: 16px;
   padding-top: 17px;
+  flex-wrap: wrap;
+}
+.field-check:not(:empty) {
+  margin-top: 16px;
+}
+.field-check .tick,
+.field-check h3 {
+  margin: 10px 0;
+}
+.field-check .fold {
+  border-top: none;
+}
+.field-check .scroll {
+  max-height: 390px;
+}
+.field-check th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.field-evidence {
+  white-space: normal;
+  min-width: 158px;
+  max-width: 26em;
+}
+.field-evidence span {
+  display: block;
+  color: var(--soft);
+  font-size: 12px;
+}
+.field-issues {
+  max-height: 12em;
+  overflow: auto;
+  margin: 10px 0 0;
+  padding-left: 1.5em;
+  font-size: 13px;
+}
+.field-issues,
+.pending-field {
+  color: var(--amber);
 }
 progress {
   width: 100%;
@@ -1670,9 +1710,6 @@ pre {
   }
   .fact {
     padding: 12px 10px;
-  }
-  .submitline {
-    flex-wrap: wrap;
   }
   .decisionbox {
     padding: 14px;

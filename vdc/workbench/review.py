@@ -12,6 +12,7 @@ from ..revisions import review_log, session, verify_current
 from ..service.preflight import load_job_tables, note_corrections
 from ..service.schema import OPTIONAL_OUTPUT
 from .coverage import check_receipt
+from .fields import matches_declaration, vin_column
 from .records import check_for
 from .summary import project
 
@@ -44,6 +45,17 @@ def fingerprint(path):
 
 def plan_seal(stamp, plan):
     return sha(as_json({"sources": stamp, "plan": plan}))
+
+
+def receipt_matches(meta):
+    """Keep original positions and declarations unchanged when a new plan is issued."""
+    receipt = meta.get("receipt", [])
+    submitted = meta["events"][0]
+    initial = submitted.get("receipt_digest")
+    if initial is not None and initial != sha(as_json(receipt)):
+        return False
+    # Older submissions have no separate digest but still carry the approved plan.
+    return not meta["plan"] or meta["plan"].get("receipt", []) == receipt
 
 
 def questions(summary):
@@ -102,17 +114,20 @@ def _check_receipts(db, state, meta):
         e for e in meta["events"] if e["generation"] == current and e["event"] == "decision"
     ]
     ledger = review_log(db, state["digest"])
+    column = vin_column(meta["plan"])
     if (
         state["digest"] != meta["revision"]
         or assigned != meta["events"][0].get("assigned")
         or assigned != meta["plan"].get("handlers")
         or meta["actor"] != assigned["applicant"]
+        or not receipt_matches(meta)
         or meta["seal"] != plan_seal(meta["stamp"], meta["plan"])
         or not any(
             e["event"] == "confirmed"
             and e["generation"] == current
             and e.get("seal") == meta["seal"]
             and e["actor"] == assigned["business"]
+            and matches_declaration(column, e)
             for e in meta["events"]
         )
         or [e["role"] for e in decisions] != ["business", "compliance"][: len(decisions)]

@@ -24,6 +24,7 @@ import {
   toast,
 } from "./ui.js";
 import { viewer } from "./review.js";
+import { declaredVin, fieldEvidence } from "./fields.js";
 import { inspection, loadedText, positionText } from "./inspection.js";
 
 const phaseNames = {
@@ -165,6 +166,11 @@ function decision(t, ctx, reader = null) {
   const checks = scope
     ? [tick("已核对本批用途、数据范围、逐项必要性与处理方式。")]
     : t.checks.map((k) => tick(checkNames[k]));
+  const vin = scope && declaredVin(t.plan)?.vin_definition;
+  if (vin)
+    checks.push(
+      tick("我已单独核对合并工单第 " + vin.column + " 列的来源定义，确认其为车辆识别代号（VIN）。"),
+    );
   const body = el(
     "div",
     "decisionbox",
@@ -193,6 +199,7 @@ function decision(t, ctx, reader = null) {
           comment: comment.value.trim(),
           decision: "approve",
           ...(scope ? { confirmed: true } : { checks: t.checks }),
+          ...(vin ? { verified_vin_column: vin.column } : {}),
         });
       }
     },
@@ -335,6 +342,20 @@ function planned(t, ctx) {
     ),
   );
   if (service) {
+    const file = declaredVin(p);
+    if (file) {
+      const v = file.vin_definition;
+      box.append(
+        notice(
+          "申请人补充了车辆键定义 · 合并工单第 " + v.column + " 列",
+          v.format_hits +
+            " / " +
+            file.rows +
+            " 行符合 VIN 格式。申请人声明该列为车辆识别代号。请依据来源定义核对，格式本身不能证明字段含义。",
+          "amber",
+        ),
+      );
+    }
     const rows = ["orders", "vehicles", "faults"].map((k) => {
       const est = k === "vehicles" ? p.linked : p.counts[k],
         act = t.evidence?.tables[k];
@@ -370,20 +391,24 @@ function planned(t, ctx) {
     );
     box.append(need);
     const cols = el("details", "fold", el("summary", "", "字段识别与处理动作"));
+    const positions = p.receipt?.find((item) => item.key === "sheet")?.positions;
     for (const k of ["orders", "vehicles", "faults"]) {
       const matrix = p.columns[k];
       if (!matrix) continue;
       cols.append(
-        rowHead(label(k), "列序号以标准化输入表为准"),
+        rowHead(
+          label(k),
+          positions ? "列号对应标准表，括号内为合并工单原始列号" : "列序号以标准化输入表为准",
+        ),
         table(
           ["列", "识别类别", "非空数", "识别依据", "动作", "实际次数"],
           matrix.map((c) => {
             const obs = t.evidence?.tables[k].observed[c.label];
             return [
-              c.column,
+              positions?.[c.label] ? c.column + "（原表 " + positions[c.label] + "）" : c.column,
               label(c.label),
               c.nonempty,
-              c.reason,
+              fieldEvidence(c),
               label(c.action),
               obs
                 ? Object.entries(obs)

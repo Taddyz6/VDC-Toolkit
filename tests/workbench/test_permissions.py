@@ -175,6 +175,7 @@ class AccessTests(unittest.TestCase):
             "内部归档",
             "工单表第 2 行",
             "7 / 7 行",
+            "工单表 6（原表第 7 列）",
             "V1",
             "V2",
             "车辆代号",

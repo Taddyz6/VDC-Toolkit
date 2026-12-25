@@ -45,12 +45,14 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(preflight(job)["counts"], {"vehicles": 2, "orders": 2, "faults": 2})
 
     def test_no_fabricated_fault_or_unavailable_optional_output(self):
+        files = sheet(b"vin,order_id,version\nZZZ90000000000001,W01,2\n")
         job = create(
             self.source,
             self.id,
             service(),
-            sheet(b"vin,order_id,version\nZZZ90000000000001,W01,2\n"),
+            files,
         )
+        self.assertEqual(files[0].receipt["positions"], {"vin": 1, "order_id": 2, "version": 3})
         plan = preflight(job)
         self.assertEqual(plan["outputs"]["orders"], ["order_alias", "vehicle_alias", "version"])
         self.assertEqual(plan["issues"], [])

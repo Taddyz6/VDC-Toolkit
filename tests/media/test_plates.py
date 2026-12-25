@@ -6,7 +6,6 @@ import os
 import tempfile
 import unittest
 from collections import Counter
-from fractions import Fraction
 from importlib.util import find_spec
 from itertools import islice
 from pathlib import Path
@@ -24,7 +23,6 @@ if MEDIA:
     from vdc.media.demo import FIXTURES
     from vdc.media.detect import Detector
     from vdc.media.fixtures import SUITES
-    from vdc.media.video import VideoInfo, open_video, write_video
 
 
 def mask(frame, hits):
@@ -191,7 +189,7 @@ class PlateMaskTests(unittest.TestCase):
 class FocusTests(unittest.TestCase):
     def setUp(self):
         self.model = Detector.__new__(Detector)
-        self.model.settings = {"detail": False, "plate_score": 0.75}
+        self.model.settings = {"detail": False, "plate_score": 0.75, "face_score": 0.65}
         self.frame = np.zeros((384, 640, 3), np.uint8)
 
     def detect(self, proposals, options):
@@ -254,10 +252,13 @@ class FocusTests(unittest.TestCase):
     def test_no_duplicate_plate_inference_for_unchanged_auxiliary_view(self):
         self.model.settings["detail"] = True
         self.model.face = Mock()
+        self.model.face_detail = Mock()
         self.model.face.detect.return_value = (1, None)
+        self.model.face_detail.detect.return_value = (1, None)
         with patch.object(self.model, "_plates", return_value=[]) as calls:
             self.assertEqual(self.model.detect(self.frame), [])
-        self.assertEqual(self.model.face.detect.call_count, 2)
+        self.assertEqual(self.model.face.detect.call_count, 1)
+        self.assertEqual(self.model.face_detail.detect.call_count, 1)
         self.assertEqual(calls.call_count, 1)
 
     def test_no_directional_pass_after_an_existing_plate_hit(self):
@@ -485,65 +486,15 @@ class OcclusionTests(unittest.TestCase):
 )
 class PlateVideoTests(unittest.TestCase):
     def test_encoded_occlusion_and_small_initial_plate(self):
-        fixtures = Path(os.environ["VDC_FIXTURES"])
-        images = []
-        for filename, expected in FIXTURES.items():
-            self.assertEqual(file_digest(fixtures / filename), expected)
-            with Image.open(fixtures / filename) as image:
-                images.append(np.asarray(image.convert("RGB"))[:, :, ::-1].copy())
-        for suite, start, stop in (
-            ("stress", 16, 32),
-            ("variation", 0, 12),
-            ("plates", 0, 2),
-            ("baseline", 40, 44),
+        from .clip_check import check_clip
+
+        for suite, start, stop, detail, method in (
+            ("stress", 16, 32, True, None),
+            ("variation", 0, 12, True, None),
+            ("plates", 0, 2, False, "focus"),
+            ("baseline", 40, 44, False, "split"),
         ):
-            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as tmp:
-                detail = suite in ("stress", "variation")
-                detector = Detector(Path(os.environ["VDC_MODEL_DIR"]), detail=detail)
-                folder = Path(tmp)
-                src, dest = folder / "source.mp4", folder / "result.mp4"
-                _, w, h, fps, generate = SUITES[suite]
-                info = VideoInfo(w, h, Fraction(fps), 1)
-                truth = []
-                samples = generate(images[0][25:225, 125:325], images[1], truth)
-                write_video(src, info, islice(samples, stop))
-                with open_video(src) as (_, frames):
-                    pixels = list(frames)[start:]
-                actions, findings = io.StringIO(), io.StringIO()
-                for i, frame in enumerate(pixels):
-                    hits = detector.detect(frame)
-                    self.assertTrue(all(d["score"] >= 0.5 for d in hits if d["kind"] == "plate"))
-                    findings.write(
-                        json.dumps({"frame": i, "asset_id": "A", "detections": hits}) + "\n"
-                    )
-                findings.seek(0)
-                asset = {
-                    "asset_id": "A",
-                    "frames": len(pixels),
-                    "type": "video",
-                    "output": "A.mp4",
-                    "width": w,
-                    "height": h,
-                }
-                # Any miss here must be visible even if temporal interpolation
-                # could hide it in an end-to-end video comparison.
-                masked = pipeline._mask(pixels, asset, [], findings, actions, Counter(), 0)
-                write_video(dest, info, masked)
-                actions.seek(0)
-                missed = []
-                with open_video(dest, output=True) as (_, decoded):
-                    for i, (frame, row, labels) in enumerate(
-                        zip(decoded, actions, truth[start:stop], strict=True), start
-                    ):
-                        masks = [m for m in json.loads(row)["masks"] if m["kind"] == "plate"]
-                        if suite == "plates":
-                            self.assertEqual([m.get("pass") for m in masks], ["focus"])
-                        if suite == "baseline":
-                            self.assertEqual([m.get("pass") for m in masks], ["split"])
-                        for obj in labels:
-                            if obj["kind"] != "plate":
-                                continue
-                            x, y, r, b = obj["box"]
-                            if not covered(obj["box"], masks) or frame[y:b, x:r].max() > 32:
-                                missed.append(i)
-                self.assertEqual(missed, [])
+            with self.subTest(suite=suite):
+                check_clip(
+                    self, suite, start, stop, kind="plate", detail=detail, expected_pass=method
+                )

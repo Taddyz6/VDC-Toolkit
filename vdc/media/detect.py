@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import faces
 from .geometry import iou
 from .models import CATALOG, prepare
 from .occlusion import MAX_VIEWS, repeated_bars, views
@@ -118,6 +119,7 @@ def _enhance(crop, *, directional_only=False):
 
 class Detections(list):
     oversized = 0
+    face_windows = 0
     focus_windows = 0
     panel_windows = 0
 
@@ -146,6 +148,19 @@ class Detector:
             "target": "cpu",
             "decoder": "lpd-corners-v5",
             "tiling": "adaptive-v4" if detail else None,
+            "face_focus": {
+                "version": 1,
+                "proposal_score": faces.PROPOSAL_SCORE,
+                "small_proposal_score": faces.SMALL_PROPOSAL_SCORE,
+                "tight_retry_score": faces.TIGHT_RETRY_SCORE,
+                "input_size": faces.INPUT_SIZE,
+                "crop_side": faces.CROP_SIDE,
+                "tight_side": faces.TIGHT_SIDE,
+                "wide_side": faces.WIDE_SIDE,
+                "max_windows": faces.MAX_WINDOWS,
+                "max_regions": faces.MAX_REGIONS,
+                "mask_margin": "one-third-min-6",
+            },
             "plate_focus": {
                 "version": 2,
                 "proposal_score": PROPOSAL_SCORE,
@@ -159,40 +174,57 @@ class Detector:
         cv2.setNumThreads(2)
         cv2.ocl.setUseOpenCL(False)
         cpu, backend = cv2.dnn.DNN_TARGET_CPU, cv2.dnn.DNN_BACKEND_OPENCV
-        try:
-            self.face = cv2.FaceDetectorYN.create(
+
+        def face_model(threshold):
+            return cv2.FaceDetectorYN.create(
                 str(directory / CATALOG["face"].name),
                 "",
                 (320, 320),
-                face_score,
+                threshold,
                 0.3,
                 5000,
                 backend,
                 cpu,
             )
+
+        try:
+            # OpenCV rebuilds its working buffers when the input shape changes.
+            # Keep a bounded number of independent contexts across video frames.
+            self.face = face_model(min(faces.SMALL_PROPOSAL_SCORE, face_score))
+            self.face_detail = face_model(min(faces.PROPOSAL_SCORE, face_score)) if detail else None
+            self.face_local = face_model(face_score)
             self.plate = cv2.dnn.readNetFromONNX(str(directory / CATALOG["plate"].name))
             self.plate.setPreferableBackend(backend)
             self.plate.setPreferableTarget(cpu)
         except cv2.error:
             raise ValueError("无法在当前 OpenCV 环境加载两类模型。") from None
 
-    def _window(self, crop, *, tile=False, repeated=False):
+    def _window(self, crop, *, tile=False, repeated=False, worker=None):
         h, w = crop.shape[:2]
         face_crop, plate_crop = _enhance(crop) if tile else (crop, crop)
-        ratio = min(1.6, 1280 / max(h, w)) if tile else min(1.0, 960 / max(h, w))
+        ratio = min(1.6, 1280 / max(h, w)) if tile else min(1.0, faces.FULL_MAX_EDGE / max(h, w))
         fw, fh = max(1, round(w * ratio)), max(1, round(h * ratio))
         face_input = face_crop if (fw, fh) == (w, h) else cv2.resize(face_crop, (fw, fh))
-        self.face.setInputSize((fw, fh))
-        _, faces = self.face.detect(face_input)
-        if faces is not None:
-            if not np.isfinite(faces).all() or faces.shape[1] != 15:
-                raise ValueError("人脸模型输出异常。")
-            for row in faces:
-                x, y, bw, bh = map(float, row[:4])
-                yield (
-                    "face",
-                    (x * w / fw, y * h / fh, (x + bw) * w / fw, (y + bh) * h / fh, float(row[-1])),
-                )
+        model = self.face_detail if tile else self.face
+        args = (model, face_input, w, h)
+        plates = self._plate_window(crop, plate_crop, face_input, tile=tile, repeated=repeated)
+        if worker is None:
+            rows = faces.predictions(*args)
+        else:
+            # Only independent networks for this view may run concurrently.
+            # Join before the next view, including on a decoding error.
+            pending = worker.submit(faces.predictions, *args)
+            try:
+                plates = list(plates)
+            finally:
+                rows = pending.result()
+        for row in rows:
+            yield ("face" if row[-1] >= self.settings["face_score"] else "face_proposal"), row
+        yield from plates
+
+    def _plate_window(self, crop, plate_crop, face_input, *, tile, repeated):
+        h, w = crop.shape[:2]
+        fh, fw = face_input.shape[:2]
         # Unlike the face model, the plate network always resizes to 320x240.
         # Contrast normalization may have left a full-size view byte-identical.
         if repeated and np.array_equal(plate_crop, crop):
@@ -307,13 +339,46 @@ class Detector:
                     }
                 )
 
-    def detect(self, frame):
+    def _face_focus(self, frame, proposals, output):
+        if not proposals:
+            return
+        h, w = frame.shape[:2]
+        confirmed = [hit["box"] for hit in output if hit["kind"] == "face"]
+        threshold = self.settings["face_score"]
+        for region, seed, score in faces.windows(w, h, proposals, confirmed):
+            x, y, r, b = region
+            output.face_windows += 1
+            view, _ = _enhance(frame[y:b, x:r])
+            image = cv2.resize(view, (faces.INPUT_SIZE, faces.INPUT_SIZE))
+            rows = faces.predictions(self.face_local, image, r - x, b - y)
+            for row in sorted(rows, key=lambda item: -item[-1]):
+                if row[-1] < threshold:
+                    break
+                box = faces.restore(region, seed, row, confirmed)
+                if box is None:
+                    continue
+                confirmed.append(box)
+                output.append(
+                    {
+                        "kind": "face",
+                        "origin": "model",
+                        "pass": "face_focus",
+                        "box": box,
+                        "score": round(row[-1], 6),
+                        "window": region,
+                        "proposal_score": round(score, 6),
+                    }
+                )
+                break
+
+    def detect(self, frame, *, worker=None):
         h, w = frame.shape[:2]
         if min(w, h) < 32:
             raise ValueError("图片或视频帧过小，无法可靠运行检测器。")
         candidates = {"face": [], "plate": []}
         output = Detections()
-        weak = []
+        weak_plates, weak_faces = [], []
+        full_scale = max(1, max(w, h) / faces.FULL_MAX_EDGE)
         windows = [(0, 0, w, h)]
         if self.settings["detail"]:
             windows.extend(_supplements(w, h))
@@ -323,15 +388,20 @@ class Detector:
                     frame[y:bottom, x:right],
                     tile=index > 0,
                     repeated=index > 0 and (right - x, bottom - y) == (w, h),
+                    worker=worker,
                 )
                 for kind, (x0, y0, x1, y1, score) in proposals:
                     source = "full" if index == 0 else "detail"
                     if kind == "directional":
                         kind, source = "plate", "directional"
-                    if kind == "proposal":
-                        weak.append(
-                            ([x + float(x0), y + float(y0), x + float(x1), y + float(y1)], score)
-                        )
+                    if kind in ("proposal", "face_proposal"):
+                        hint = [x + float(x0), y + float(y0), x + float(x1), y + float(y1)]
+                        if kind == "proposal":
+                            weak_plates.append((hint, score))
+                        else:
+                            # Undo full-frame downsampling, never enlarge the
+                            # local crop just because its tile is in a large photo.
+                            weak_faces.append((hint, score, full_scale if index == 0 else 1))
                         continue
                     # Some LPD proposals span several times the entire input after
                     # decoding. Clipping first would turn them into full-frame masks.
@@ -363,7 +433,8 @@ class Detector:
                             "pass": source,
                         }
                     )
-            self._focus(frame, weak, output)
+            self._face_focus(frame, weak_faces, output)
+            self._focus(frame, weak_plates, output)
             return output
         except cv2.error:
             raise ValueError("影像推理中断，不能将失败帧当作无目标帧。") from None

@@ -3,6 +3,7 @@
 import json
 import shutil
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -95,6 +96,7 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
             return [parse_json(row) for row in handle]
     assets = []
     with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="vdc-face") as worker,
         (folder / "coverage.jsonl").open("w") as coverage,
         (folder / "findings.jsonl").open("w") as findings,
     ):
@@ -106,10 +108,12 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
             inventory = {}
             with _frames(path, kind, inventory=inventory) as (shape, info, timing, frames):
                 for index, frame in enumerate(frames):
-                    hits = model.detect(frame)
+                    hits = model.detect(frame, worker=worker)
                     _observe(observed, hits)
                     present = Counter(d["kind"] for d in hits)
                     counts.update(present)
+                    counts["face_focus_windows"] += getattr(hits, "face_windows", 0)
+                    counts["face_focus_hits"] += sum(h.get("pass") == "face_focus" for h in hits)
                     counts["plate_focus_windows"] += getattr(hits, "focus_windows", 0)
                     plate_passes = Counter(h.get("pass") for h in hits if h["kind"] == "plate")
                     for method in RECHECK_PASSES:
@@ -129,6 +133,7 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
                             **timing,
                             "source_sha256": source_hashes[key],
                             "oversized_proposals": getattr(hits, "oversized", 0),
+                            "face_focus_windows": getattr(hits, "face_windows", 0),
                             "plate_focus_windows": getattr(hits, "focus_windows", 0),
                             "plate_panel_windows": getattr(hits, "panel_windows", 0),
                             "plate_patterns": getattr(hits, "patterns", []),
@@ -183,6 +188,10 @@ def _gaps(before, masks, after):
 def _expand(hit, asset):
     x, y, r, b = hit["box"]
     dx, dy = max(4, (r - x + 4) // 5), max(4, (b - y + 4) // 5)
+    if hit.get("pass") == "face_focus":
+        # A small or partially occluded face can yield a narrow confirmation.
+        # Keep the detector geometry for scoring. Only enlarge its mask.
+        dx, dy = max(6, (r - x + 2) // 3), max(6, (b - y + 2) // 3)
     unit = 16 if asset["type"] == "video" else 1
     return [
         max(0, (x - dx) // unit * unit),
@@ -241,7 +250,13 @@ def _mask(frames, asset, edits, findings, actions, counts, bridge):
         assisted = []
         for hit in current + manual + [dict(p, origin="gap") for p in proposals]:
             if hit["origin"] == "gap":
-                if covered(hit["box"], [m for m in masks if m["kind"] == hit["kind"]]):
+                same = [m for m in masks if m["kind"] == hit["kind"]]
+                # A narrow local hit must not silently trim the edges of a
+                # pending motion mask. Preserve all existing primary coverage.
+                primary = [m for m in same if m.get("pass") != "face_focus"]
+                if covered(hit["box"], primary) or (
+                    len(primary) < len(same) and covered(_expand(hit, asset), same)
+                ):
                     continue
                 assisted.append({"kind": hit["kind"], "box": hit["box"], "anchors": hit["anchors"]})
             bounds, extra = _mask_box(frame, hit, asset)
@@ -253,7 +268,11 @@ def _mask(frames, asset, edits, findings, actions, counts, bridge):
                     "target": hit["box"],
                     **({"anchors": hit["anchors"]} if "anchors" in hit else {}),
                     "box": bounds,
-                    **({"pass": hit["pass"]} if hit.get("pass") in RECHECK_PASSES else {}),
+                    **(
+                        {"pass": hit["pass"]}
+                        if hit.get("pass") in (*RECHECK_PASSES, "face_focus")
+                        else {}
+                    ),
                     **extra,
                 }
             )
@@ -295,7 +314,7 @@ def _write(asset, job, source, target, findings, actions, bridge):
     return dict(counts)
 
 
-def _readback(asset, target, actions, model, rechecks):
+def _readback(asset, target, actions, model, rechecks, *, worker=None):
     key = asset["asset_id"]
     observed = {}
     possible = 0
@@ -317,7 +336,7 @@ def _readback(asset, target, actions, model, rechecks):
                 # MPEG-4 is lossy. Inspect every decoded pixel, including edges.
                 if pixels[y:b, x:r].max() > (32 if info else 0):
                     raise ValueError(f"{key} 第 {i} 帧遮盖区回读异常。")
-            hits = model.detect(pixels)
+            hits = model.detect(pixels, worker=worker)
             _observe(observed, hits)
             possible += len(hits)
             line(
@@ -327,6 +346,7 @@ def _readback(asset, target, actions, model, rechecks):
                     "frame": i,
                     "detections": hits,
                     "oversized_proposals": getattr(hits, "oversized", 0),
+                    "face_focus_windows": getattr(hits, "face_windows", 0),
                     "plate_focus_windows": getattr(hits, "focus_windows", 0),
                     "plate_panel_windows": getattr(hits, "panel_windows", 0),
                     "plate_patterns": getattr(hits, "patterns", []),
@@ -406,13 +426,14 @@ def render(folder: Path, job, sources, assets, model, *, bridge=0):
             raise ValueError("检测结果包含多余帧。")
     checks = {}
     with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="vdc-face") as worker,
         (folder / "actions.jsonl").open("rb") as actions,
         (folder / "rechecks.jsonl").open("w") as rechecks,
     ):
         for asset in assets:
             key = asset["asset_id"]
             target = out / asset["output"]
-            checks[key] = _readback(asset, target, actions, model, rechecks)
+            checks[key] = _readback(asset, target, actions, model, rechecks, worker=worker)
             checks[key]["output_sha256"] = file_digest(target)
             results[key]["possible_residuals"] = checks[key]["possible_residuals"]
         if actions.read(1):

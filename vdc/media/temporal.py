@@ -46,6 +46,13 @@ def _support(previous, kind, a, b, n):
 
 
 def _bridges(index, previous, window, limit):
+    # A local crop may show only one side of an occluded face. It can add a
+    # mask on this frame, but must neither anchor nor interrupt a primary track.
+    def primary(row):
+        return [d for d in row if d.get("pass") != "face_focus"]
+
+    previous = primary(previous)
+    window = [primary(row) for row in window]
     for hit in window[0]:
         # A match across a removed occluder may help mask this frame only.
         if hit.get("pass") == "split":

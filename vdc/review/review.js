@@ -24,6 +24,7 @@
   const flagged = (f) => hasGap(f) || f.remaining.length > 0 || f.patterns.length > 0;
   const absent = (kind) => (f) => !f.masks.some((m) => m.kind === kind && m.origin === "model");
   const passNames = new Map([
+    ["face_focus", "局部复检"],
     ["focus", "局部复检"],
     ["lowlight", "暗光复检"],
     ["directional", "方向增强"],
@@ -31,7 +32,8 @@
     ["split", "中部遮挡复检"],
     ["contrast", "灰度对比复检"],
   ]);
-  const rechecked = (m) => passNames.has(m.pass);
+  const faceRechecked = (m) => m.kind === "face" && m.pass === "face_focus";
+  const rechecked = (m) => m.kind === "plate" && passNames.has(m.pass);
   const occluded = (m) => m.pass === "side" || m.pass === "split";
   const extended = (m) => Boolean(m.side_support);
   const maskLabel = (m) => {
@@ -51,6 +53,7 @@
     ["车牌遮挡复检", (f) => f.masks.some(occluded)],
     ["车牌侧边补遮", (f) => f.masks.some(extended)],
     ["车牌与重复条纹易混淆", (f) => f.patterns.length],
+    ["人脸补充检出", (f) => f.masks.some(faceRechecked)],
     ["本页全部帧", () => true],
   ];
   const labelled = Boolean(data.assessment.truth_sha256);
@@ -240,6 +243,7 @@
       );
     if (!f.masks.length) notices.push("本帧未遮盖，请检查是否漏检。");
     if (f.patterns.length) notices.push("虚线处有规则条纹，未据此自动遮盖。请对照原件确认是否需要补框。");
+    if (f.masks.some(faceRechecked)) notices.push("本帧含局部复检的人脸，请核对边缘及相邻人脸。");
     if (f.masks.some(occluded)) notices.push("疑似遮挡车牌，请核对两端是否属于同一目标，是否遗漏邻车。");
     else if (f.masks.some(rechecked)) notices.push("本帧含补充检出的车牌，请核对位置及周边小目标。");
     if (f.masks.some(extended)) notices.push("车牌遮盖已沿连续底色扩展，请核对两端和相邻物体。");

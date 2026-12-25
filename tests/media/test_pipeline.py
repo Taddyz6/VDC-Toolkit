@@ -120,6 +120,31 @@ class PipelineTests(unittest.TestCase):
         masks = _rows(self.folder, "actions")[0]["masks"]
         self.assertEqual([m["box"] for m in masks], [[44, 0, 64, 20], [0, 82, 24, 96]])
 
+    def test_face_reinspection_counts_and_masks_are_independent_of_plates(self):
+        from vdc.media.detect import Detections
+        from vdc.report import _media
+
+        hits = Detections([{**_hit("face", [22, 22, 47, 49]), "pass": "face_focus"}])
+        hits.face_windows = 2
+        self.model.settings = {
+            "opencv": "test",
+            "face_score": 0.65,
+            "plate_score": 0.5,
+            "detail": False,
+            "face_focus": {"version": 1},
+        }
+        self.scan(hits, [])
+        stats, _ = self.render()
+        counts = stats["counts"]
+        self.assertEqual(counts["face_focus_windows"], 2)
+        self.assertEqual(counts["face_focus_hits"], 1)
+        self.assertEqual(counts["plate_focus_hits"], 0)
+        self.assertEqual(counts["assisted"], 0)
+        self.assertEqual(_rows(self.folder, "actions")[0]["masks"][0]["pass"], "face_focus")
+        self.assertEqual(_rows(self.folder, "coverage")[0]["face_focus_windows"], 2)
+        self.assertEqual(_rows(self.folder, "rechecks")[0]["face_focus_windows"], 0)
+        self.assertIn("人脸局部复检 2 个窗口，补充检出 1 个框", "\n".join(_media(stats, "test")))
+
     def test_plate_reinspection_provenance_survives_render_and_report(self):
         from vdc.media.detect import Detections
         from vdc.report import _media
@@ -296,6 +321,37 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(stats["counts"]["assisted"], 0)
         self.assertEqual(stats["counts"]["gap_hints"], 0)
         self.assertEqual(_rows(self.folder, "actions")[1]["masks"][0]["origin"], "manual")
+
+    def test_narrow_local_hit_cannot_trim_a_previously_protected_margin(self):
+        self.clip()
+        anchor = _hit("face", [18, 18, 46, 46])
+        local = {**_hit("face", [24, 24, 40, 40]), "pass": "face_focus"}
+        self.scan([anchor], [local], [anchor], [], [], [])
+        stats, _ = pipeline.render(
+            self.folder, self.job, self.sources, self.assets, self.model, bridge=1
+        )
+        self.assertEqual(stats["counts"]["face"], 3)
+        self.assertEqual(stats["counts"]["assisted"], 1)
+        first, middle, _ = _rows(self.folder, "actions")
+        main, saved = middle["masks"]
+        self.assertEqual(main["pass"], "face_focus")
+        self.assertEqual(main["box"], [16, 16, 48, 48])
+        self.assertEqual(saved["box"], first["masks"][0]["box"])
+        self.assertEqual(saved["origin"], "gap")
+        self.assertEqual(saved["anchors"], [0, 2])
+
+    def test_local_hit_covering_full_motion_margin_needs_no_duplicate_mask(self):
+        self.clip()
+        anchor = _hit("face", [24, 24, 40, 40])
+        local = {**anchor, "pass": "face_focus"}
+        self.scan([anchor], [local], [anchor], [], [], [])
+        stats, _ = pipeline.render(
+            self.folder, self.job, self.sources, self.assets, self.model, bridge=1
+        )
+        self.assertEqual(stats["counts"]["assisted"], 0)
+        self.assertEqual(stats["counts"]["gap_hints"], 0)
+        (middle,) = _rows(self.folder, "actions")[1]["masks"]
+        self.assertEqual(middle["pass"], "face_focus")
 
     def test_one_unmasked_pixel_invalidates_readback(self):
         self.scan([_hit("plate", [20, 20, 30, 30])])

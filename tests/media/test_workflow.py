@@ -131,12 +131,48 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(comparison["recovered"], 1)
         self.assertEqual(comparison["regressed"], 1)
         self.assertEqual(comparison["still_missing"], 0)
+        self.assertGreater(comparison["removed_mask_pixels"], 0)
+        self.assertGreater(comparison["added_mask_pixels"], 0)
         self.assertEqual(comparison["after"]["same_kind_masked"], 1)
         self.assertEqual(comparison["after"]["uncovered_target_pixels"], 25 * 8)
         candidate = versions[0] / "candidate/A.png"
         Image.new("RGB", (100, 80), "black").save(candidate)
         with self.assertRaises(ValueError):
             compare(*versions, truth)
+
+    def test_face_comparison_separates_incidental_plate_coverage(self):
+        from .compare_media import compare
+
+        box = [30, 35, 46, 54]
+        versions = []
+        for kind in ("plate", "face"):
+            hit = {"kind": kind, "box": box, "origin": "model", "score": 0.85}
+            model = self.model([[hit], []])
+            model.settings.update(sha256={"plate": "a" * 64, "face": "b" * 64}, target="cpu")
+            root = self.work / kind
+            result = workflow.run(self.manifest, root)
+            versions.append(root / "J01" / result["digest"])
+        truth = self.root / "labels.jsonl"
+        sample = {
+            "asset_id": "A",
+            "frame": 0,
+            "objects": [{"kind": "face", "box": box, "track_id": "test"}],
+            "source_sha256": file_digest(self.source),
+        }
+        truth.write_text(json.dumps(sample) + "\n")
+        comparison = compare(*versions, truth, kind="face")
+        self.assertEqual(comparison["before"]["fully_masked"], 1)
+        self.assertEqual(comparison["before"]["same_kind_masked"], 0)
+        self.assertEqual(comparison["after"]["same_kind_masked"], 1)
+        self.assertEqual(comparison["after"]["uncovered_target_pixels"], 0)
+        self.assertEqual(comparison["recovered"], 0)
+        self.assertEqual(comparison["same_kind_recovered"], 1)
+        self.assertEqual(comparison["same_kind_regressed"], 0)
+        self.assertEqual(comparison["removed_mask_pixels"], 0)
+        self.assertEqual(comparison["added_mask_pixels"], comparison["after"]["mask_pixels"])
+        self.assertEqual(compare(*versions, truth, kind="plate")["added_mask_pixels"], 0)
+        with self.assertRaises(ValueError):
+            compare(*versions, truth, kind="other")
 
     def test_plate_comparison_rejects_incompatible_thresholds_and_manual_repairs(self):
         from .compare_plates import compare

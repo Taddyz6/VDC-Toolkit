@@ -66,6 +66,17 @@ class TemporalTests(unittest.TestCase):
         self.assertFalse(any(self.proposals([[{**a, "pass": "split"}], [], [b]])))
         self.assertFalse(any(self.proposals([[a], [], [{**b, "pass": "split"}]])))
 
+    def test_partial_local_face_must_not_replace_or_seed_an_interpolation(self):
+        left, right = mark(10), mark(22)
+        partial = {**mark(16, w=15), "pass": "face_focus"}
+        expected = self.proposals([[left], [], [right]])
+        self.assertTrue(expected[1])
+        self.assertEqual(self.proposals([[left], [partial], [right]]), expected)
+        self.assertFalse(any(self.proposals([[partial], [], [right]])))
+        self.assertFalse(any(self.proposals([[left], [], [partial]])))
+        # The local detection itself is still visible for masking.
+        self.assertEqual(list(sequence([[left], [partial], [right]], 1))[1][1], [partial])
+
     def test_memory_bounded_stream(self):
         consumed = []
 

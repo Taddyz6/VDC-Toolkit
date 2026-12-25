@@ -219,6 +219,15 @@ def _media(stats, digest):
         ),
         "",
     ]
+    if model.get("face_focus"):
+        lines += [
+            (
+                f"原片人脸局部复检 {c.get('face_focus_windows', 0)} 个窗口，"
+                f"补充检出 {c.get('face_focus_hits', 0)} 个框，已计入人脸框数。"
+                "低分候选只用于定位。局部复检仍须达到人脸阈值，并与候选位置吻合。"
+            ),
+            "",
+        ]
     if model.get("plate_focus"):
         lines += [
             (

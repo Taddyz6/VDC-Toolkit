@@ -11,6 +11,8 @@ from ..review.revision import identity, publish_file, revise, snapshot
 from ..revisions import review_log, session, verify_current
 from ..service.preflight import load_job_tables, note_corrections
 from ..service.schema import OPTIONAL_OUTPUT
+from .coverage import check_receipt
+from .records import check_for
 from .summary import project
 
 # Manual supplement may not replace measurements or reinterpret the scenario.
@@ -122,6 +124,8 @@ def _check_receipts(db, state, meta):
         != sorted((e["role"], e["by"], e["decision"]) for e in ledger)
     ):
         raise ValueError("本轮经办人、确认范围或审批记录与当前版本不一致。")
+    for event in decisions:
+        check_receipt(meta, event, check_for({**meta, "state": event["role"].upper()}))
 
 
 def verified(task, meta):

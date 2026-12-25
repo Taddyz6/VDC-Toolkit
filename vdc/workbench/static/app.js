@@ -28,6 +28,7 @@ let list = [],
   task = null,
   mode = "create",
   epoch = 0,
+  refresh = 0,
   loading = null,
   busy = false;
 const ctx = { status: null, open, create, view, act, load };
@@ -159,7 +160,7 @@ function waiting() {
         "duties",
         ...(biz
           ? [
-              ["01", "确认范围", "检查用数目的、数据范围和必要性。"],
+              ["01", "确认范围", "检查使用目的、数据范围和必要性。"],
               ["02", "复核副本", "查看处理结果，检查业务可用性。"],
               ["03", "提交意见", "通过后转合规复核，或退回申请人。"],
             ]
@@ -230,10 +231,16 @@ async function open(id, created = false, tab = null) {
   sidebar();
   $("desk").replaceChildren(el("div", "loading", "正在核对本机任务…"));
   try {
-    const t = await request("tasks/" + id);
+    const { tasks, current } = await request("tasks?current=" + encodeURIComponent(id));
     if (stamp !== epoch) return;
-    view(t, tab);
-    if (created) await load();
+    list = tasks;
+    sidebar();
+    if (!current) {
+      await home();
+      toast("任务已清理或已转入新一轮审批。");
+      return;
+    }
+    view(current, tab);
     move();
   } catch (e) {
     if (stamp !== epoch) return;
@@ -264,9 +271,14 @@ async function act(m, action, data) {
   if (busy && action !== "preview") throw Error("上一项操作仍在提交。");
   if (action !== "preview") busy = true;
   try {
-    const result = await request("tasks/" + m.id + "/" + action, { seq: m.seq, revision: m.revision, ...data });
+    const result = await request("tasks/" + m.id + "/" + action, {
+      seq: m.seq,
+      revision: m.revision,
+      ...data,
+    });
     if (action === "preview") return result;
     if (stamp !== epoch) return;
+    if (action === "report") return result;
     if (result.deleted) {
       await create();
       toast("已清理该任务的本地文件和记录。");
@@ -274,11 +286,11 @@ async function act(m, action, data) {
       view(result);
       move();
     }
-    await load();
+    await load(true);
   } catch (e) {
     if (e.status === 409 && stamp === epoch && action !== "preview") {
-      const current = await request("tasks/" + m.id);
-      if (stamp === epoch && current.seq !== m.seq) view(current);
+      const { current } = await request("tasks?current=" + encodeURIComponent(m.id));
+      if (stamp === epoch && current && current.seq !== m.seq) view(current);
     }
     throw e;
   } finally {
@@ -294,6 +306,8 @@ function online(ok, msg) {
 }
 async function load(force = false) {
   if (loading && !force) return loading;
+  const ticket = ++refresh,
+    stamp = epoch;
   const run = async () => {
     try {
       if (!ctx.status) {
@@ -307,7 +321,12 @@ async function load(force = false) {
         $("signin").hidden = true;
         if (isApplicant()) sampleCards();
       }
-      const updated = (await request("tasks")).tasks;
+      const watching = selection && !busy && task;
+      const query = watching
+        ? "?current=" + encodeURIComponent(selection) + "&after=" + (force ? 0 : task.seq)
+        : "";
+      const { tasks: updated, current } = await request("tasks" + query);
+      if (ticket !== refresh || stamp !== epoch) return;
       online(true);
       if (force || JSON.stringify(updated) !== JSON.stringify(list) || !$("filters").childElementCount) {
         list = updated;
@@ -322,7 +341,7 @@ async function load(force = false) {
         await home();
         return;
       }
-      if (selection && !busy && task) {
+      if (watching && selection && !busy && task) {
         const m = list.find((x) => x.id === selection);
         if (!m) {
           if ($("modal").open && !$("modal").dataset.working) $("modal").close();
@@ -330,34 +349,20 @@ async function load(force = false) {
           toast("任务已清理或已转入新一轮审批。");
           return;
         }
-        if (force || m.seq > task.seq) {
-          const stamp = epoch;
-          let current;
-          try {
-            current = await request("tasks/" + selection);
-          } catch (err) {
-            if (stamp !== epoch) return;
-            if (err.status !== 404) throw err;
-            list = list.filter((x) => x.id !== selection);
-            if ($("modal").open && !$("modal").dataset.working) $("modal").close();
-            await home();
-            return;
-          }
-          if (stamp === epoch && !busy && task && current.seq >= task.seq) {
-            if ($("modal").open && !$("modal").dataset.working) $("modal").close();
-            view(current);
-          }
+        if (current && current.id === selection && current.seq >= task.seq) {
+          if ($("modal").open && !$("modal").dataset.working) $("modal").close();
+          view(current);
         } else if (m.seq === task.seq && active(m)) progress(m);
       }
     } catch (e) {
-      online(false, errorText(e) + "  请刷新页面重连。");
+      if (ticket === refresh && stamp === epoch) online(false, errorText(e) + "  请刷新页面重连。");
     }
   };
   loading = run();
   try {
     await loading;
   } finally {
-    loading = null;
+    if (ticket === refresh) loading = null;
   }
 }
 function help() {
@@ -376,13 +381,13 @@ function help() {
       el(
         "p",
         "",
-        "处理完成后进入脱敏结果。业务复核人检查可用性。发现问题可写明原因退回，由申请人补标或收窄范围后重新预检。",
+        "打开脱敏结果，用“下一处未载入”查看剩余内容。发现问题可选择行号、图片或帧号直接退回，由申请人补标或收窄范围后重新预检。",
       ),
       el("h3", "", "3  复核与归档"),
       el(
         "p",
         "",
-        "业务通过后，合规复核人检查敏感残留和处理边界。两人都通过后，由申请人归档。归档只保留本地记录，不授予对外提供权限。",
+        "两位复核人须分别载入本轮全部副本并逐项确认。申请人归档后，本任务三人可在复核摘要下载 Markdown 内审报告。归档不授予对外提供权限。",
       ),
       el("h3", "", "数据清理"),
       el(

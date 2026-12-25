@@ -955,7 +955,107 @@ button[aria-busy="true"] {
   flex-wrap: wrap;
 }
 .coverage {
-  padding-top: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+}
+.coverage .load-line,
+.review-marker {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  color: var(--navy);
+}
+.coverage strong,
+.review-marker span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.coverage.complete strong {
+  color: var(--green);
+}
+.coverage progress {
+  display: block;
+  height: 5px;
+}
+.coverage.complete progress::-webkit-progress-value {
+  background: var(--teal);
+}
+.coverage p.note {
+  margin: 7px 0 0;
+}
+.review-marker {
+  margin: 0 0 12px;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--amber);
+  background: #fff7e7;
+}
+.records tr.review-target td {
+  background-color: #fff7e7;
+}
+.records tr.review-target td:first-child {
+  box-shadow: inset 3px 0 #db861c;
+  color: var(--amber);
+  font-weight: 650;
+}
+.filmstrip {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 5px;
+  margin: 12px 0;
+}
+.filmstrip button {
+  position: relative;
+  display: block;
+  padding: 0;
+  min-width: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--navy);
+  aspect-ratio: 16 / 10;
+}
+.filmstrip img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+.filmstrip span {
+  position: absolute;
+  inset: auto auto 0 0;
+  background: #0a193bd9;
+  color: white;
+  border-radius: 0 4px 0 0;
+  min-width: 19px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+.filmstrip .flagged::after {
+  content: "";
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  border: 1px solid white;
+  background: #e87710;
+}
+.filmstrip button[aria-current="true"] {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+.filmstrip button[aria-current="true"] span {
+  background: var(--blue);
+}
+@media (max-width: 640px) {
+  .filmstrip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 .task .meta2 {
   white-space: nowrap;

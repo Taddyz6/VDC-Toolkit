@@ -103,13 +103,63 @@ class HttpTests(unittest.TestCase):
             "/api/tasks/fake/../../source",
         ):
             self.assertEqual(self.get(url).status_code, 404)
-        for url in ("/static/app.js", "/static/style.css", "/static/review.js"):
+        for url in (
+            "/static/app.js",
+            "/static/style.css",
+            "/static/review.js",
+            "/static/inspection.js",
+        ):
             r = self.get(url)
             self.assertEqual(r.status_code, 200)
             self.assertNotIn(self.token, r.text)
         self.assertEqual(self.get("/api/tasks").json["tasks"], [])
         self.assertEqual(self.get("/api/sample/service").data, EXAMPLE)
         self.assertTrue(self.get("/api/status").json["local"])
+
+    def test_poll_merges_visibility_and_current_task_without_invalidating_detail_access(self):
+        key = self.post(
+            "/api/tasks",
+            data={"config": json.dumps(service()), "sheet": (io.BytesIO(EXAMPLE), "test.csv")},
+        ).json["id"]
+        self.board.wait(key, 10)
+        poll = "/api/tasks?current=" + key
+        detail = "/api/tasks/" + key
+        response = self.get(poll).json
+        self.assertEqual(response["current"]["id"], key)
+        self.assertEqual(response["current"]["seq"], response["tasks"][0]["seq"])
+        self.assertIsNone(
+            self.get(poll + "&after=" + str(response["current"]["seq"])).json["current"]
+        )
+        for query in (
+            "?current=no",
+            "?after=1",
+            "?current=" + key + "&current=" + key,
+            "?current=" + key + "&after=xyz",
+            "?current=" + key + "&after=1&after=0",
+        ):
+            self.assertEqual(self.get("/api/tasks" + query).status_code, 400)
+        self.signin("audit01")
+        self.assertEqual(self.get(detail).status_code, 404)
+        self.assertEqual(self.get(poll).json, {"tasks": [], "current": None})
+        self.assertEqual(self.get(poll.replace(key, "vdc-000000000000")).json, self.get(poll).json)
+        self.signin("biz01")
+        visible = self.get(poll).json["current"]
+        scope = {"seq": visible["seq"], "revision": None, "decision": "reject", "reason": "scope"}
+        self.assertEqual(self.post(detail + "/scope", json=scope).status_code, 200)
+        closed = self.get(poll + "&after=" + str(visible["seq"])).json
+        self.assertEqual(closed["current"]["state"], "RETURNED")
+        self.assertNotIn("events", closed["tasks"][0])
+        self.signin("apply01")
+        self.assertEqual(
+            self.post(
+                detail + "/purge",
+                json={"confirm": key, "revision": None, "seq": closed["current"]["seq"]},
+            ).status_code,
+            200,
+        )
+        self.signin("biz01")
+        self.assertEqual(self.get(poll).json, {"tasks": [], "current": None})
+        self.assertEqual(self.get(detail).status_code, 404)
 
     def test_real_http_contract_and_safe_failures(self):
         response = self.post(

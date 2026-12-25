@@ -9,7 +9,9 @@ from threading import RLock
 from .. import workflow
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
+from . import coverage
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
+from .archive import internal_report
 from .intake import create, preflight
 from .records import ACTIVE, KEY, REASONS, VISIBLE, Card, Conflict, check_for, lease, now
 from .review import amend, fingerprint, preview, verified
@@ -102,6 +104,24 @@ class Board:
             snapshots = [c.meta for c in self.cards.values()]
         rows = [Card.brief(m) | routing(m, who) for m in snapshots if visible(m, who)]
         return sorted(rows, key=lambda x: (x["updated"], x["id"]), reverse=True)
+
+    def updates(self, user, key, after=0):
+        """One scoped refresh, even if a revision changes between list and detail."""
+        rows = self.tasks(user)
+        selected = next((r for r in rows if r["id"] == key), None)
+        current = None
+        if selected and selected["seq"] > after:
+            try:
+                current = self.detail(key, user)
+            except Hidden:
+                # A purge or new generation changed visibility during the refresh.
+                rows.remove(selected)
+            else:
+                # Detail verification can invalidate a previously listed version.
+                # Project only the same brief fields that the inbox normally exposes.
+                selected.update({k: current.get(k) for k in selected})
+                rows.sort(key=lambda x: (x["updated"], x["id"]), reverse=True)
+        return {"tasks": rows, "current": current}
 
     def submit(self, config, files, *, user, parent=None):
         if not isinstance(config, dict):
@@ -206,6 +226,8 @@ class Board:
                         data[field + "_available"] = bool(linked and visible(linked.meta, who))
             if card.meta.get("opened_by") != user:
                 data["opened"] = []
+            if "review" in data["allowed"]:
+                data["coverage"] = coverage.progress(card.meta, user)
             return data
 
     def action(self, key, action, payload, *, user):
@@ -225,6 +247,13 @@ class Board:
                 if state not in VISIBLE - {"ARCHIVED"} or not m["revision"]:
                     raise Conflict("当前没有可查看的副本。")
                 return self._preview(card, actor, args)
+            if action == "report" and state == "ARCHIVED" and not args:
+                result = self._result(card)
+                if not result:
+                    raise Conflict("归档版本核验失败，已停止生成报告。")
+                report = internal_report(m, result)
+                card.change("report", actor, advance=False)
+                return report
             if action == "cancel" and state in ACTIVE - {"CANCELLING"} and not args:
                 if m["committing"]:
                     raise Conflict("已进入最终核验，请等待结果。")
@@ -297,24 +326,43 @@ class Board:
         result = preview(card.engine, card.job, card.meta, args)
         info = {k: args[k] for k in ("asset", "table", "start") if k in args}
         key = args.get("table", args.get("asset"))
-        designated = routing(card.meta, self.roster.identity(actor))["mine"]
-        opened = card.meta.get("opened", []) if card.meta.get("opened_by") == actor else []
-        if args.get("original") or key not in opened:
-            opened = sorted(set(opened) | {key})
+        assigned = "review" in permissions(card.meta, self.roster.identity(actor))
+        changed = {}
+        opened = [key] if result["total"] else []
+        if assigned:
+            windows, result["coverage"] = coverage.record(card.meta, actor, key, result)
+            opened = sorted(windows["ranges"])
+            changed.update(read_windows=windows, opened=opened, opened_by=actor)
+        if (
+            args.get("original")
+            or not assigned
+            or card.meta.get("opened_by") != actor
+            or card.meta.get("opened") != opened
+        ):
             info["step"] = card.meta["state"]
             card.change(
                 "original" if args.get("original") else "viewed",
                 actor,
                 info=info,
                 advance=False,
-                **({"opened": opened, "opened_by": actor} if designated else {}),
+                **changed,
             )
+        elif assigned:
+            card.remember_windows(windows)
         return {**result, "opened": opened}
 
     def _review(self, card, actor, args):
         state = card.meta["state"]
         role = state.lower()
+        if "location" in args and args.get("decision") == "reject":
+            coverage.check_location(card.meta, actor, args["location"])
+            location = {"location": args.pop("location").copy()}
+        else:
+            location = {}
         decision, comment = _decision(args, {"checks"})
+        loaded = coverage.progress(card.meta, actor)
+        if decision == "approve" and not loaded["complete"]:
+            raise Conflict("本轮副本尚未全部载入，请先查看剩余内容。")
         if decision == "approve" and (
             not card.meta.get("opened")
             or card.meta.get("opened_by") != actor
@@ -329,7 +377,14 @@ class Board:
             actor,
             state=next_state(result),
             opened=[],
-            info={"role": role, "comment": comment, "opened": card.meta.get("opened", []), **args},
+            info={
+                "role": role,
+                "comment": comment,
+                "opened": card.meta.get("opened", []),
+                "coverage": loaded,
+                **location,
+                **args,
+            },
         )
 
     def _revise(self, card, actor, action, args):

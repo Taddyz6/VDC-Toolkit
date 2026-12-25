@@ -68,6 +68,98 @@ class BoardTests(unittest.TestCase):
     def approve(self, role):
         return self.action("review", role, decision="approve", checks=self.item["checks"])
 
+    def finish_tables(self, role):
+        for table in ("vehicles", "faults"):
+            self.action("preview", role, table=table)
+
+    def test_one_preview_cannot_clear_other_tables_or_another_accounts_receipt(self):
+        self.new()
+        self.run_job()
+        self.preview()
+        with self.assertRaises(Conflict):
+            self.approve("biz")
+        before = self.board.detail(self.key, "biz")["coverage"]
+        self.assertEqual((before["loaded"], before["total"]), (3, 7))
+        self.assertEqual(before["next"], {"table": "vehicles", "start": 0})
+        self.assertNotIn("coverage", self.board.detail(self.key, "owner01"))
+        self.finish_tables("biz")
+        self.approve("biz")
+        legal = self.board.detail(self.key, "legal")
+        self.assertEqual(legal["coverage"]["loaded"], 0)
+        self.assertTrue(legal["events"][-1]["coverage"]["complete"])
+        self.preview(original=True)
+        with self.assertRaises(Conflict):
+            self.approve("legal")
+        with self.assertRaises(ValueError):
+            self.action(
+                "review",
+                "legal",
+                decision="approve",
+                checks=legal["checks"],
+                coverage=legal["events"][-1]["coverage"],
+            )
+        self.finish_tables("legal")
+        self.assertEqual(self.approve("legal")["state"], "REVIEWED")
+
+    def test_overlapping_pages_tail_and_empty_faults_survive_restart(self):
+        body = "vin,order_id,version\n" + "".join(
+            f"ZZZ90000000000001,WO-{i:05d},2.1\n" for i in range(41)
+        )
+        self.new(files=sheet(body.encode()))
+        self.run_job()
+        self.action("preview", table="vehicles")
+        self.action("preview", table="orders", start=20)
+        self.action("preview", table="orders", start=21)
+        self.action("preview", table="orders", start=21)
+        with self.assertRaises(Conflict):
+            self.approve("biz")
+        self.board.close()
+        self.open()
+        user = self.board.detail(self.key, "biz")
+        self.assertEqual((user["coverage"]["loaded"], user["coverage"]["total"]), (22, 42))
+        self.assertEqual(user["coverage"]["next"], {"table": "orders", "start": 0})
+        with self.assertRaises(ValueError):
+            self.action("preview", table="orders", start=41)
+        self.assertEqual(self.board.detail(self.key, "biz")["coverage"], user["coverage"])
+        full = self.preview()["coverage"]
+        self.assertTrue(full["complete"])
+        self.assertIsNone(full["next"])
+        self.assertEqual(self.approve("biz")["state"], "COMPLIANCE")
+
+    def test_return_location_must_be_an_actual_loaded_row_and_stays_on_old_revision(self):
+        self.new()
+        self.run_job()
+        self.preview()
+        spot = {"table": "orders", "index": 1}
+        old = self.item["revision"]
+        for bad in (
+            None,
+            {},
+            1,
+            {"asset": "A001", "index": 0},
+            {"table": "vehicles", "index": 1},
+            {**spot, "extra": "text"},
+            {**spot, "index": True},
+            {**spot, "index": 3},
+            {**spot, "index": -1},
+            {**spot, "table": []},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.action("review", "biz", decision="reject", reason="data", location=bad)
+        self.action("review", "biz", decision="reject", reason="scope", location=spot)
+        event = self.item["events"][-1]
+        self.assertEqual(event["location"], spot)
+        self.assertFalse(event["coverage"]["complete"])
+        self.assertEqual(event["revision"], old)
+        self.action("narrow", "owner01", omit=["note"])
+        self.wait()
+        self.run_job()
+        self.assertNotEqual(self.item["revision"], old)
+        self.assertEqual(self.board.detail(self.key, "biz")["coverage"]["loaded"], 0)
+        self.assertIn(event, self.item["events"])
+        with self.assertRaises(Conflict):
+            self.approve("biz")
+
     def test_scope_first_distinct_reviewers_actual_preview_archive_restart(self):
         plan = self.new()
         self.assertEqual(plan["state"], "SCOPE")
@@ -90,10 +182,12 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(rows["rows"][0][1], rows["rows"][1][1])
         with self.assertRaises(ValueError):
             self.preview(original=True)
+        self.finish_tables("biz")
         self.assertEqual(self.approve("biz")["state"], "COMPLIANCE")
         self.assertIn("19900000001", str(self.preview(original=True)["source"]))
         with self.assertRaises(ValueError):
             self.approve("biz")
+        self.finish_tables("legal")
         self.assertEqual(self.approve("legal")["state"], "REVIEWED")
         self.assertIn("original", [e["event"] for e in self.item["events"]])
         self.assertEqual(self.action("archive")["state"], "ARCHIVED")
@@ -104,6 +198,42 @@ class BoardTests(unittest.TestCase):
             self.preview(original=True)
         with self.assertRaises(ValueError):
             self.action("export")
+
+    def test_legacy_opened_markers_cannot_skip_the_current_review(self):
+        self.new()
+        self.run_job()
+        card = self.board.cards[self.key]
+        card.meta.update(opened_by="biz", opened=["orders", "vehicles", "faults"])
+        self.assertEqual(self.board.detail(self.key, "biz")["coverage"]["loaded"], 0)
+        with self.assertRaises(Conflict):
+            self.approve("biz")
+        self.assertEqual(self.preview()["opened"], ["orders"])
+        self.finish_tables("biz")
+        self.assertEqual(self.approve("biz")["state"], "COMPLIANCE")
+
+    def test_archives_without_historical_window_information_are_explicitly_labeled(self):
+        from vdc.workbench.review import plan_seal
+
+        self.new()
+        self.run_job()
+        for actor in ("biz", "legal"):
+            self.preview()
+            self.finish_tables(actor)
+            self.approve(actor)
+        self.action("archive")
+        card = self.board.cards[self.key]
+        legacy = card.meta
+        legacy["plan"].pop("preview_policy")
+        legacy["seal"] = plan_seal(legacy["stamp"], legacy["plan"])
+        for e in legacy["events"]:
+            if e["event"] == "decision":
+                e.pop("coverage")
+                e["opened"] = ["orders"]
+            if e["event"] == "confirmed":
+                e["seal"] = legacy["seal"]
+        md = self.action("report")["markdown"]
+        self.assertEqual(md.count("历史版本未记录逐段载入进度"), 2)
+        self.assertNotIn("7 / 7 行", md)
 
     def test_reject_and_resubmit_link_preserves_old_record(self):
         original = self.new()
@@ -120,6 +250,7 @@ class BoardTests(unittest.TestCase):
         plan = self.new()
         self.run_job()
         first = self.preview()
+        self.finish_tables("biz")
         self.approve("biz")
         self.action("review", "legal", decision="reject", reason="scope")
         with self.assertRaises(ValueError):
@@ -152,9 +283,11 @@ class BoardTests(unittest.TestCase):
         self.preview()
         self.action("preview", table="vehicles", start=0)
         self.assertEqual(self.board.detail(self.key, "biz")["opened"], ["orders", "vehicles"])
+        self.action("preview", table="faults")
         self.approve("biz")
         self.assertEqual(self.item["opened"], [])
         self.preview()
+        self.finish_tables("legal")
         self.approve("legal")
         with self.assertRaises(ValueError):
             self.action("narrow", "owner01", omit=["note"])
@@ -174,6 +307,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(sum(isinstance(t.exception(), Conflict) for t in results), 1)
         self.wait()
         self.preview()
+        self.finish_tables("biz")
         self.approve("biz")
         task = self.board.engine(self.key)
         target = task / self.item["revision"] / "candidate" / "orders.csv"
@@ -260,6 +394,7 @@ class BoardTests(unittest.TestCase):
         self.new()
         self.run_job()
         self.preview()
+        self.finish_tables("biz")
         self.approve("biz")
         note = self.preview(original=True)["source"][2]
         self.assertIn("冷启动", note["note"])
@@ -316,6 +451,43 @@ class BoardTests(unittest.TestCase):
         result = self.run_job()
         self.assertNotEqual(result["revision"], detail["revision"])
         self.assertEqual(result["state"], "BUSINESS")
+
+    @unittest.skipUnless(
+        os.getenv("VDC_MODEL_DIR") and find_spec("av") and find_spec("cv2"), "Media models required"
+    )
+    def test_video_middle_window_missing_then_review_tail_and_archive(self):
+        from fractions import Fraction
+
+        import numpy as np
+
+        from vdc.media.video import VideoInfo, write_video
+
+        path = self.root / "temporary.mp4"
+        info = VideoInfo(240, 120, Fraction(25), 1)
+        frames = (np.full((120, 240, 3), 3 * i, dtype=np.uint8) for i in range(49))
+        write_video(path, info, frames)
+        self.new(
+            service(kind="video", scene="product_test"),
+            [Upload("media", "private-name.mp4", io.BytesIO(path.read_bytes()))],
+        )
+        self.assertEqual(self.run_job()["state"], "BUSINESS")
+        for user in ("biz", "legal"):
+            for start in (48, 0, 0):
+                window = self.action("preview", user, asset="A001", start=start)
+            self.assertEqual(window["coverage"]["loaded"], 25)
+            self.assertEqual(window["coverage"]["next"], {"asset": "A001", "start": 24})
+            with self.assertRaises(Conflict):
+                self.approve(user)
+            middle = self.action("preview", user, asset="A001", start=24)
+            self.assertTrue(middle["coverage"]["complete"])
+            self.assertEqual(middle["frames"][-1]["index"], 47)
+            self.approve(user)
+        self.action("archive")
+        report = self.action("report")["markdown"]
+        self.assertEqual(report.count("49 / 49 帧"), 2)
+        self.assertIn("| A001 | 49 | 49 | 1 | 1 |", report)
+        self.assertNotIn("private-name", report)
+        self.assertNotIn("base64", report)
 
     @unittest.skipUnless(os.getenv("VDC_FIXTURES") and find_spec("av"), "Local fixtures required")
     def test_real_media_and_correction_both_modalities(self):

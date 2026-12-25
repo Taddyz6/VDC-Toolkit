@@ -1,0 +1,245 @@
+"""Standalone, internal Markdown receipt. Never serialize the whole card or a preview."""
+
+import re
+from datetime import UTC, datetime
+
+from .. import __version__
+from ..files import TABLES
+from ..report import field_rows
+from ..service.catalog import LABELS, TABLE_NAMES
+from .records import Conflict
+
+TITLES = {"service": "车机重启复现", "image": "路测图片脱敏", "video": "路测视频脱敏"}
+UNITS = {"rows": "行", "images": "张", "frames": "帧"}
+REASONS = {
+    "scope": "保留范围过宽或用途不符",
+    "data": "数据不完整或关联错误",
+    "residual": "疑似敏感残留",
+    "overmask": "误遮或过度处理",
+    "utility": "结果不满足复现要求",
+    "evidence": "缺少证明材料",
+    "authority": "处理权限待核对",
+}
+CHECKS = {
+    "linkage": "车辆、工单与故障关联",
+    "utility": "业务可用性",
+    "fields": "输出字段、行数与直接标识",
+    "residual": "备注和关联还原风险",
+    "internal": "仅限内部复核",
+    "continuity": "事件顺序与误遮",
+    "targets": "人脸、车牌与敏感残留",
+    "other": "文字、坐标与场景线索",
+    "channels": "音频、附加流与元数据",
+}
+STAGES = {
+    "submitted": "提交申请",
+    "scope_return": "范围退回",
+    "confirmed": "范围确认",
+    "processed": "处理与回读",
+    "correct": "补标重提",
+    "narrow": "收窄重提",
+    "supplement": "补证重提",
+    "archived": "内部归档",
+}
+ROLES = {"business": "业务复核人", "compliance": "合规复核人"}
+
+
+def _asset(key):
+    if not re.fullmatch(r"A[0-9]{3}", key):
+        raise Conflict("影像编号与任务格式不符。")
+    return key
+
+
+def _reason(event, kind):
+    text = REASONS[event["reason"]]
+    at = event.get("location")
+    if not at:
+        return text
+    if "table" in at:
+        return f"{text} · {TABLE_NAMES[at['table']]}第 {at['index'] + 1:d} 行"
+    asset = _asset(at["asset"])
+    return f"{text} · {asset}" + (f" 第 {at['index'] + 1:d} 帧" if kind == "video" else "")
+
+
+def _history(meta):
+    for e in meta["events"]:
+        action = e["event"]
+        if action not in STAGES and action != "decision":
+            continue
+        stage = STAGES.get(action)
+        outcome = "—"
+        if action == "decision":
+            stage = ROLES[e["role"]]
+            if e["decision"] == "approve":
+                outcome = "通过 · " + "、".join(CHECKS[k] for k in e["checks"])
+            else:
+                outcome = "退回 · " + _reason(e, meta["kind"])
+            if c := e.get("coverage"):
+                outcome += f" · 已载入 {c['loaded']:d} / {c['total']:d} {UNITS[c['unit']]}"
+            else:
+                outcome += " · 历史版本未记录逐段载入进度"
+        elif action == "scope_return":
+            outcome = _reason(e, meta["kind"])
+        elif action == "narrow":
+            outcome = "移除" + "、".join(LABELS[k] for k in e["removed"])
+        elif action == "correct":
+            if "row" in e:
+                outcome = f"工单表第 {e['row']:d} 行 · {LABELS[e['label']]}"
+            else:
+                outcome = f"{_asset(e['asset'])} · 新增 {e['edits']:d} 个补框"
+        elif action == "supplement":
+            outcome = f"补充 {len(e['fields'])} 项事实"
+        elif action == "processed":
+            outcome = "存在阻断项，需核查" if e["holds"] else "回读完成"
+        elif action == "confirmed":
+            outcome = "确认本轮内部处理范围"
+        elif action == "archived":
+            outcome = "已关闭页面预览"
+        else:
+            outcome = "申请人声明具备本机处理权限"
+        at = datetime.fromisoformat(e["at"]).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        yield f"| V{e['generation']:d} | {at} | {stage} | {outcome} |"
+
+
+def _service(plan, evidence):
+    tables = evidence["tables"]
+    yield "| 标准表 | 确认列数 | 实际列数 | 实际行数 | 输出字段 |"
+    yield "| --- | ---: | ---: | ---: | --- |"
+    for key in TABLES:
+        row = tables[key]
+        fields = "、".join(LABELS[k] for k in row["actual"])
+        yield (
+            f"| {TABLE_NAMES[key]} | {len(plan['outputs'][key])} | {len(row['actual'])} "
+            f"| {row['actual_rows']:d} | {fields} |"
+        )
+    utility = evidence["utility"]
+    yield ""
+    yield (
+        f"{utility['linked_orders']:d} 张工单关联到车辆，{utility['fault_events']:d} 条故障可回查工单。"
+        f"{utility['vehicles_with_multiple_orders']:d} 辆车有多张工单。车辆代号仍可通过受限映射回查。"
+    )
+    yield ""
+    yield "## 字段分类与处理依据"
+    yield ""
+    yield "列号按标准化后的三张表计算。合并工单的原始列序可能不同。"
+    yield ""
+    yield "| 表与列号 | 数据项 | 非空数 | 识别依据 | 计划动作 | 实际动作及次数 | 输出与用途 |"
+    yield "| --- | --- | ---: | --- | --- | --- | --- |"
+    yield from field_rows({"columns": plan["columns"], "tables": tables})
+    if evidence["replacements"]:
+        yield ""
+        yield (
+            "备注替换统计包括"
+            + "、".join(
+                f"{LABELS[k]} {n:d} 处" for k, n in sorted(evidence["replacements"].items())
+            )
+            + "。"
+        )
+
+
+def _media(plan, result):
+    summary = result["summary"]
+    c = summary["counts"]
+    channels = result["evidence"]["channels"]["assets"]
+    video = summary["kind"] == "video"
+    scene = {"product_test": "研发测试", "perception": "联网感知"}[plan["scene"]]
+    delivery = "无声 MP4，仅保留前视画面与相对时间" if video else "PNG，仅保留前视画面"
+    yield f"申报场景为{scene}，用于复核变道过程。输出为{delivery}。"
+    yield ""
+    yield (
+        f"共 {c['assets']:d} 份影像，回读 {c['frames']:d} 帧。检出人脸框 {c['face']:d} 个、"
+        f"车牌框 {c['plate']:d} 个，人工补框 {c['manual']:d} 次。图片按单帧计，同一目标跨帧重复计数。"
+    )
+    yield ""
+    yield "| 影像 | 输入帧数 | 回读帧数 | 输入通道数 | 输出通道数 |"
+    yield "| --- | ---: | ---: | ---: | ---: |"
+    for asset in plan["assets"]:
+        key = _asset(asset["id"])
+        info = channels[key]
+        yield (
+            f"| {key} | {asset['frames']:d} | {info['readback_frames']:d} | "
+            f"{sum(info['input']['channels'].values()):d} | {sum(info['output']['channels'].values()):d} |"
+        )
+    yield ""
+    yield "回读仍可能漏掉同一目标。路牌文字、地理位置及其他可关联线索需另行核实。"
+
+
+def internal_report(meta, result):
+    """Render a verified, archived revision. Omit names, comments, row values and paths."""
+    summary, plan = result["summary"], meta["plan"]
+    archived = [e for e in meta["events"] if e["event"] == "archived"]
+    if (
+        meta["state"] != "ARCHIVED"
+        or summary["state"] != "REVIEWED"
+        or not summary["review_only"]
+        or not result["evidence"]["matched"]
+        or summary["revision"] != meta["revision"]
+        or len(archived) != 1
+        or archived[0]["actor"] != meta["actor"]
+        or archived[0]["generation"] != meta["generation"]
+        or archived[0]["revision"] != meta["revision"]
+    ):
+        raise Conflict("仅可生成本轮已核验的内部归档报告。")
+    kind = summary["kind"]
+    details = _service(plan, result["evidence"]) if kind == "service" else _media(plan, result)
+    lines = [
+        f"# {TITLES[kind]} · 内部复核报告",
+        "",
+        f"任务 `{meta['id']}` · V{meta['generation']:d} · VDC Toolkit {__version__}",
+        "",
+        (
+            "**内部归档已完成。** 当前副本与确认范围一致，业务复核和合规复核均已通过。"
+            "本记录仅用于本机内审，不授予对外提供权限。"
+        ),
+        "",
+        "## 本轮范围与处理结果",
+        "",
+        *details,
+        "",
+        "## 规则核对",
+        "",
+    ]
+    for key, label in (("source", "原件"), ("candidate", "副本")):
+        rule = summary["rules"][key]
+        if rule is None:
+            finding = "未启用规则模拟"
+        elif rule["state"] == "clear_for_tested_rules":
+            finding = "本轮已执行的规则未命中"
+        else:
+            raise Conflict("规则仍有疑点，无法生成已归档报告。")
+        lines.append(f"- {label} · {finding}")
+    lines += [
+        "",
+        "规则仅核对已实现的条件。内部复核不能替代实际授权、匿名化认定或地理信息专项处理。",
+        "",
+        "## 复核与整改记录",
+        "",
+        "| 版本 | 时间（UTC） | 环节或角色 | 处理结果 |",
+        "| --- | --- | --- | --- |",
+        *_history(meta),
+        "",
+        (
+            "行号、帧号从 1 开始。载入量按系统向本轮复核人返回的副本范围去重，不能据此证明已逐项检查。"
+            "账号、原件访问记录及自由填写的意见仅在本机操作记录中查看。"
+        ),
+        "",
+        "## 本轮版本依据",
+        "",
+        f"- 确认范围 SHA-256 `{meta['seal']}`",
+        f"- 候选版本 SHA-256 `{meta['revision']}`",
+    ]
+    if plan.get("rule_hash"):
+        lines.append(f"- 规则文件 SHA-256 `{plan['rule_hash']}`")
+    for item in plan.get("receipt", []):
+        key = item["key"]
+        name = (
+            ("合并工单" if key == "sheet" else TABLE_NAMES[key])
+            if kind == "service"
+            else _asset(key)
+        )
+        lines.append(f"- 输入{name} SHA-256 `{item['sha256']}`")
+    lines += ["", "摘要用于与本机记录核对。下载的副本不会随工作台清理或后续状态变化自动更新。"]
+    return {
+        "filename": f"{meta['id']}-v{meta['generation']:d}-review.md",
+        "markdown": "\n".join(lines) + "\n",
+    }

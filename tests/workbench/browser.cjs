@@ -1,5 +1,6 @@
 // Called by python -m tests.workbench.browser. Only the runner's synthetic inputs.
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright-core");
@@ -30,7 +31,8 @@ async function test() {
         if (m.type() === "error") failures.push(m.text());
       });
       page.on("response", (r) => {
-        if (r.status() >= 400) failures.push("HTTP " + r.status());
+        if (r.status() >= 400)
+          failures.push("HTTP " + r.status() + " " + r.request().method() + " " + new URL(r.url()).pathname);
       });
     });
     const entry = await context.newPage();
@@ -44,7 +46,10 @@ async function test() {
     };
     const capture = async (name) => {
       if (process.env.VDC_BROWSER_CAPTURE)
-        await p.screenshot({ path: path.join(process.env.VDC_BROWSER_CAPTURE, name + ".png"), fullPage: true });
+        await p.screenshot({
+          path: path.join(process.env.VDC_BROWSER_CAPTURE, name + ".png"),
+          fullPage: true,
+        });
     };
     async function login(role, index = 0) {
       const [page] = await Promise.all([
@@ -114,6 +119,14 @@ async function test() {
       const biz = p === business;
       assert(biz || p === compliance);
       if (biz) assert.equal(await by("查看原件对照").count(), 0);
+      const confirm = by(biz ? "通过业务复核" : "通过合规复核");
+      for (let i = 0; i < 5 && (await confirm.isDisabled()); i++) {
+        await click("下一处未载入");
+        await $(".review:not([data-loading]) .coverage").waitFor();
+      }
+      assert(await confirm.isEnabled());
+      assert.equal(await by("下一处未载入").count(), 0);
+      assert.match(await $(".coverage").textContent(), /本轮已全部载入/);
       await check(".decisionbox");
       await $(".approvals input").fill(biz ? "确认结果可用" : "已核对处理边界");
       await click(biz ? "通过业务复核" : "通过合规复核");
@@ -122,9 +135,10 @@ async function test() {
       assert.equal(await by("脱敏结果").count(), 0);
       await inbox(biz ? compliance : applicant);
     }
-    async function reject(reason, comment) {
+    async function reject(reason, comment, position) {
       await click("退回整改");
-      await modal.locator("select").selectOption(reason);
+      await modal.locator("select").first().selectOption(reason);
+      if (position) await modal.getByLabel("问题位置").selectOption({ label: position });
       await modal.locator("input").fill(comment);
       await click("确认退回", modal);
       await see("已退回");
@@ -132,6 +146,7 @@ async function test() {
       await inbox(applicant);
       await see("已退回");
       assert((await desk.innerText()).includes(comment));
+      if (position) assert((await desk.innerText()).includes(position));
     }
     async function edit() {
       await click("提交补标", modal);
@@ -144,10 +159,66 @@ async function test() {
       await click("完成归档");
       await click("确认归档", modal);
       await see("已完成内部归档");
+      await click("下载内审报告");
+      const [download] = await Promise.all([p.waitForEvent("download"), click("下载 Markdown", modal)]);
+      assert(download.suggestedFilename().startsWith("vdc-" + id.toLowerCase() + "-v"));
+      const md = await fs.readFile(await download.path(), "utf8");
+      await modal.waitFor({ state: "hidden", timeout: 3500 });
+      assert.match(md, /· 内部复核报告/);
+      assert.match(md, /已载入/);
+      assert.doesNotMatch(
+        md,
+        /示例市|1990000|ZZZ900|确认结果可用|已核对处理边界|data:image|blob:|https?:\/\//,
+      );
       await click("操作记录");
       await see("本机操作记录");
+      assert.match(await desk.innerText(), /生成内审报告/);
       assert.match(await desk.innerText(), /确认结果可用/);
       assert.match(await desk.innerText(), /已核对处理边界/);
+    }
+    async function holdRefresh(page) {
+      // Let a task leave this account between the refresh click and the
+      // detail read. No error or stale data should appear in this tab.
+      let ready, release;
+      const settled = new Promise((resolve) => {
+        ready = resolve;
+      });
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const intercept = async (route) => {
+        const req = route.request(),
+          dst = new URL(req.url());
+        if (
+          req.method() !== "GET" ||
+          !(dst.pathname.startsWith("/api/tasks/vdc-") || dst.searchParams.has("current"))
+        )
+          return route.fallback();
+        ready(req);
+        await gate;
+        await route.fallback();
+      };
+      await page.route("**/api/tasks**", intercept);
+      await page.locator("#refresh").click();
+      let timer, held;
+      try {
+        held = await Promise.race([
+          settled,
+          new Promise((_, fail) => {
+            timer = setTimeout(() => fail(new Error("Refresh did not check this task")), 8000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      return async () => {
+        const response = page.waitForResponse((r) => r.request() === held, { timeout: 12000 });
+        release();
+        assert.equal((await response).status(), 200, "A polling read must handle changed access");
+        await page.unroute("**/api/tasks**", intercept);
+        await page.locator("#desk .meta").getByText(id, { exact: true }).waitFor({ state: "detached" });
+        assert(!failures.length, JSON.stringify(failures));
+      };
     }
     async function layout() {
       for (const width of [320, 390, 768, 920, 1410]) {
@@ -179,22 +250,29 @@ async function test() {
     await scope();
     await results();
     assert.doesNotMatch(await desk.innerText(), /19900000001/);
+    assert(await by("通过业务复核").isDisabled());
+    assert.match(await $(".coverage").textContent(), /3 \/ 7 行/);
+    await layout();
     await capture("business");
     await approve();
     await results();
     await original();
     assert.match(await desk.innerText(), /19900000001/);
     assert.equal(await $(".manual-note").count(), 0);
-    await reject("residual", "请核对备注的敏感片段");
+    assert(await by("通过合规复核").isDisabled());
+    await reject("residual", "请核对备注的敏感片段", "工单表第 3 行");
     await capture("return");
     await click("查看并补标");
     await original();
-    await $(".source-row").nth(2).locator("summary").click();
+    assert.match(await $(".records tr.review-target").innerText(), /^3/);
+    assert(await $(".note-source").nth(2).isVisible());
     await $(".note-source")
       .nth(2)
       .evaluate((n) => n.setSelectionRange(0, 3));
     await $(".manual-note").nth(2).locator("button").click();
     await edit();
+    assert(await by("通过业务复核").isDisabled());
+    assert.match(await $(".records tr.review-target").innerText(), /^3/);
     assert.doesNotMatch(await desk.innerText(), /冷启动/);
     await approve();
     await capture("compliance");
@@ -225,9 +303,12 @@ async function test() {
     await approve();
     await results();
     await reject("scope", "请移除备注");
+    const resume = await holdRefresh(compliance);
     await click("收窄范围并重提");
     await modal.getByText("移除备注", { exact: true }).click();
     await click("重新提交预检", modal);
+    await see("待确认范围");
+    await resume();
     await scope();
     await see("待业务复核");
     assert.match(await desk.innerText(), /工单表 4 → 3 列/);
@@ -258,7 +339,7 @@ async function test() {
     await see("脱敏副本");
     await click("故障表 9");
     await see("脱敏副本");
-    assert.match(await desk.innerText(), /已打开 3 \/ 3/);
+    assert.match(await $(".coverage").textContent(), /18 \/ 18 行/);
     await layout();
     await approve();
     await results();
@@ -281,19 +362,27 @@ async function test() {
         if (ext === "mp4") await $("#progress").waitFor();
         await results();
         if (ext === "png") {
+          assert(await by("通过业务复核").isDisabled());
           await click("下一张");
           await see("人脸 1");
           assert(await by("下一张").isDisabled());
-          assert.match(await desk.innerText(), /已打开 2 \/ 2 份影像/);
+          assert.match(await $(".coverage").textContent(), /2 \/ 2 张/);
           await click("上一张");
           await see("人脸 1");
         }
-        await reject("residual", "请核对影像边缘");
+        if (ext === "mp4") {
+          assert.equal(await $(".filmstrip button").count(), 12);
+          await $(".filmstrip button").nth(4).click();
+          assert.equal(await $(".playback input[type=number]").inputValue(), "5");
+        }
+        await reject("residual", "请核对影像边缘", ext === "png" ? "图片 A001" : "A001 第 5 帧");
         await click("查看并补标");
         await original();
         await $(".picture img").nth(1).waitFor();
         await layout();
         if (ext === "mp4") {
+          assert.equal(await $(".playback input[type=number]").inputValue(), "5");
+          await $(".filmstrip button").first().click();
           await click("下一帧");
           assert.equal(await $(".playback input[type=number]").inputValue(), "2");
           await click("播放");
@@ -403,6 +492,8 @@ async function test() {
         (await desk.innerText()).slice(0, 400),
         "notice",
         await p.locator("#toast").textContent(),
+        "dialog",
+        await p.locator("#dialog-error").textContent(),
         "errors",
         failures,
       );

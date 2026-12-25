@@ -6,7 +6,8 @@ from .service.catalog import ACTION_NAMES, LABELS, TABLE_NAMES, target
 from .service.schema import NECESSITY
 
 
-def _field_rows(stats):
+def field_rows(stats):
+    """Standardized columns only. Both internal reports share this action ledger."""
     for name in TABLES:
         table = stats["tables"][name]
         for c in stats["columns"][name]:
@@ -90,7 +91,7 @@ def _service(stats, digest):
         "",
         "| 源表及列号 | 数据项 | 非空数 | 识别依据 | 计划动作 | 实际动作及次数 | 输出与用途 |",
         "| --- | --- | ---: | --- | --- | --- | --- |",
-        *_field_rows(stats),
+        *field_rows(stats),
         "",
         "格式按整格统计。主表匹配表示值一致，仍需结合字段定义判断。故障表由工单关联车辆，随附车辆键只用于交叉核对。",
         "",

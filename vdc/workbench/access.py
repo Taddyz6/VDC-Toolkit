@@ -140,6 +140,8 @@ def permissions(m, who):
     s = m["state"]
     if m.get("superseded_by"):
         return {"purge"} if who["role"] == "applicant" else set()
+    if s == "ARCHIVED" and m.get("revision"):
+        return {"report", "purge"} if who["role"] == "applicant" else {"report"}
     if who["role"] != "applicant":
         if not route["mine"]:
             return set()

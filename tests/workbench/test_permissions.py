@@ -55,7 +55,11 @@ class AccessTests(unittest.TestCase):
         self.board.wait(self.key, 10)
 
     def preview(self, who, original=False):
-        return self.action(who, "preview", table="orders", start=0, original=original)
+        result = self.action(who, "preview", table="orders", start=0, original=original)
+        if "coverage" in result:
+            for table in ("vehicles", "faults"):
+                self.action(who, "preview", table=table)
+        return result
 
     def approve(self, who):
         return self.action(
@@ -126,6 +130,113 @@ class AccessTests(unittest.TestCase):
             self.preview("biz1")
         with self.assertRaises(Denied):
             self.action("law1", "correct")
+
+    def test_archived_report_uses_only_verified_internal_aggregates(self):
+        self.new()
+        self.scope()
+        with self.assertRaises(Denied):
+            self.action("jia", "report")
+        self.preview("biz1")
+        self.approve("biz1")
+        self.preview("law1", True)
+        private = "受限复核意见[链接](https://invalid.test)"
+        self.action(
+            "law1",
+            "review",
+            decision="reject",
+            reason="scope",
+            comment=private,
+            location={"table": "orders", "index": 1},
+        )
+        self.action("jia", "narrow", omit=["note"])
+        self.board.wait(self.key, 10)
+        self.scope()
+        for user in ("biz1", "law1"):
+            self.preview(user)
+            self.approve(user)
+        with self.assertRaises(Denied):
+            self.action("law1", "report")
+        closed = self.action("jia", "archive")
+        self.assertIn("report", closed["allowed"])
+        with self.assertRaises(ValueError):
+            self.action("jia", "report", original=True)
+        for user in ("yi", "biz2", "law2"):
+            with self.assertRaises(Hidden):
+                self.action(user, "report")
+        payload = self.action("jia", "report")
+        self.assertEqual(set(payload), {"markdown", "filename"})
+        self.assertEqual(payload["filename"], f"{self.key}-v2-review.md")
+        doc = payload["markdown"]
+        for text in (
+            "# 车机重启复现",
+            self.key,
+            closed["revision"],
+            closed["seal"],
+            "内部归档",
+            "工单表第 2 行",
+            "7 / 7 行",
+            "V1",
+            "V2",
+            "车辆代号",
+            "删除整列",
+            "未启用",
+            "不授予对外提供权限",
+            "业务复核",
+            "合规复核",
+            "复核人",
+            "范围确认",
+        ):
+            self.assertIn(text, doc)
+        for text in (
+            private,
+            "受限复核意见",
+            "https:",
+            "1990000",
+            "ZZZ9",
+            "WO-00",
+            "交车点",
+            "示例市",
+            str(self.board.root),
+            "V-",
+            "W-",
+            "law1",
+            "biz1",
+            "jia",
+            "](scope-check.json)",
+        ):
+            self.assertNotIn(text, doc)
+        for user in ("biz1", "law1"):
+            self.assertEqual(self.action(user, "report"), payload)
+        loaded = self.board.detail(self.key, "jia")
+        self.assertEqual(
+            [e["actor"] for e in loaded["events"] if e["event"] == "report"],
+            ["jia", "biz1", "law1"],
+        )
+        self.assertEqual(loaded["seq"], closed["seq"])
+        target = self.board.engine(self.key) / closed["revision"] / "candidate" / "orders.csv"
+        target.write_bytes(b"changed after archive")
+        with self.assertRaises(Conflict):
+            self.board.action(
+                self.key,
+                "report",
+                {"revision": closed["revision"], "seq": closed["seq"]},
+                user="jia",
+            )
+        self.assertEqual(self.board.detail(self.key, "jia")["state"], "INVALID")
+
+    def test_damaged_coverage_receipt_cannot_create_a_report(self):
+        self.new()
+        self.scope()
+        for user in ("biz1", "law1"):
+            self.preview(user)
+            self.approve(user)
+        self.action("jia", "archive")
+        meta = self.board.cards[self.key].meta
+        entry = next(e for e in meta["events"] if e["event"] == "decision")
+        entry["coverage"]["loaded"] -= 1
+        self.assertEqual(self.board.detail(self.key, "jia")["state"], "INVALID")
+        with self.assertRaises(Denied):
+            self.action("jia", "report")
 
     def test_return_note_goes_to_owner_and_only_owner_can_resubmit(self):
         self.new()

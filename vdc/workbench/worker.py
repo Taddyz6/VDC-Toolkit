@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .. import workflow
 from ..media.models import prepare
 from ..policy import rule_hash
+from .coverage import POLICY
 from .review import fingerprint, plan_seal, verified
 
 
@@ -95,6 +96,7 @@ class Worker:
                     prepare(self.models, fetch=False)
                 plan = inspector(path, progress)
                 plan["receipt"] = m.get("receipt", [])
+                plan["preview_policy"] = POLICY
                 plan["handlers"] = m["handlers"].copy()
                 plan["rule_hash"] = rule_hash() if m["rules"] else None
                 if fingerprint(path) != m["stamp"]:

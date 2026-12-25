@@ -21,8 +21,10 @@ import {
   table,
   tick,
   title,
+  toast,
 } from "./ui.js";
 import { viewer } from "./review.js";
+import { inspection, loadedText, positionText } from "./inspection.js";
 
 const phaseNames = {
   inspect: "校验原件",
@@ -57,6 +59,7 @@ const events = {
   viewed: "打开脱敏副本",
   scope_return: "范围退回",
   archived: "完成内部归档",
+  report: "生成内审报告",
   cancel: "申请停止",
   cancelled: "已取消",
   failed: "处理失败",
@@ -153,7 +156,7 @@ function facts(t) {
     ),
   );
 }
-function decision(t, ctx) {
+function decision(t, ctx, reader = null) {
   const scope = t.state === "SCOPE",
     archive = t.state === "REVIEWED",
     review = roles[t.state];
@@ -196,9 +199,11 @@ function decision(t, ctx) {
     "primary",
     "check",
   );
+  if (reader) reader.bind(approve);
   const reject = button(
     "退回整改",
     () => {
+      const location = reader?.locationPicker();
       const reason = select(reasons, scope ? "scope" : "residual"),
         revisionNote = input("请说明需要修改的内容，不填原始值", comment.value);
       revisionNote.maxLength = 200;
@@ -208,6 +213,7 @@ function decision(t, ctx) {
           "div",
           "stack",
           field("退回原因", reason),
+          location?.picker ? field("问题位置", location.picker) : null,
           field("整改意见", revisionNote),
           el("p", "muted", "将保留本次决定和原因。重新提交或补标后，需要重新核对范围和复核。"),
         ),
@@ -217,6 +223,7 @@ function decision(t, ctx) {
             comment: revisionNote.value.trim(),
             decision: "reject",
             reason: reason.value,
+            ...location?.value(),
           }),
         true,
       );
@@ -252,12 +259,12 @@ function narrow(t, ctx) {
             "沿用已提交的原件",
             "仅允许移除可选输出。新版本需要重新确认范围，处理完成后再由两位复核人分别核对。",
           ),
-          ...xs.map(([k, v]) => v.box),
+          ...xs.map(([, v]) => v.box),
           el("p", "muted", "原申请人 · " + ctx.status.me.id),
         ),
         "重新提交预检",
         () => {
-          const omit = xs.filter(([k, v]) => v.i.checked).map(([k]) => k);
+          const omit = xs.filter(([, v]) => v.i.checked).map(([k]) => k);
           if (!omit.length) throw Error("请至少移除一项可选输出。");
           return ctx.act(t, "narrow", { omit });
         },
@@ -600,7 +607,11 @@ function history(t, ctx) {
     if (e.reason) more.push(reasons[e.reason]);
     if (e.comment) more.push("意见 · " + e.comment);
     if (e.replacement) more.push("新任务 " + e.replacement.slice(4).toUpperCase());
-    if (e.opened) more.push("本轮已打开 " + e.opened.length + (t.kind === "service" ? " 张表" : " 份影像"));
+    if (e.location) more.push("退回位置 · " + positionText(t.kind, e.location));
+    if (e.coverage) more.push("本轮已载入 " + loadedText(e.coverage));
+    else if (e.opened)
+      more.push("历史版本已打开 " + e.opened.length + (t.kind === "service" ? " 张表" : " 份影像"));
+    if (e.checks) more.push("已核对 " + e.checks.map((k) => checkNames[k]).join("、"));
     if (e.row) more.push("工单第 " + e.row + " 行 · " + label(e.label));
     if (e.asset || e.table)
       more.push(
@@ -724,7 +735,13 @@ function failure(t, ctx) {
     CANCELLED: ["任务已取消", "本次处理已停止，可重新预检后再确认。"],
     RETURNED: [
       "已退回整改",
-      [reasons[e?.reason] || "请核对原件与处理范围。", e?.comment].filter(Boolean).join("。"),
+      [
+        e?.location ? positionText(t.kind, e.location) : null,
+        reasons[e?.reason] || "请核对原件与处理范围",
+        e?.comment,
+      ]
+        .filter(Boolean)
+        .join("。"),
     ],
   };
   const [head, body] = feedback[t.state];
@@ -778,13 +795,22 @@ function summary(t, ctx) {
               return el(
                 "div",
                 "",
-                el("div", "between", text, el("strong", "", s.cues[k] + (t.kind === "image" ? " 张" : " 帧"))),
+                el(
+                  "div",
+                  "between",
+                  text,
+                  el("strong", "", s.cues[k] + (t.kind === "image" ? " 张" : " 帧")),
+                ),
                 p,
               );
             })
           : [el("p", "muted", "未触发现有复检提示，仍需人工查看副本。")]),
       ),
-      el("p", "note", "检测框按帧计数，同一目标可能多次出现。自动检测不覆盖画面中的全部文字、位置和敏感场景。"),
+      el(
+        "p",
+        "note",
+        "检测框按帧计数，同一目标可能多次出现。自动检测不覆盖画面中的全部文字、位置和敏感场景。",
+      ),
     );
   }
   elms.append(
@@ -805,6 +831,37 @@ function summary(t, ctx) {
   const policy = rules(t, ctx);
   if (policy) elms.append(policy);
   return elms;
+}
+function downloadReport(t, ctx) {
+  modal(
+    "下载内审报告",
+    el(
+      "div",
+      "stack",
+      el("strong", "", title(t) + " · " + idLabel(t) + " · V" + t.generation),
+      el(
+        "p",
+        "",
+        "报告包含本轮范围、实际处理、规则核对、整改历史、双人复核进度和版本摘要。不会附带原件、副本、经办账号或自由填写的意见。",
+      ),
+      notice(
+        "仅限内部留存",
+        "下载的 Markdown 文件需单独保管。清理工作台任务时，已下载的文件不会一并删除。",
+        "amber",
+      ),
+    ),
+    "下载 Markdown",
+    async () => {
+      const report = await ctx.act(t, "report", {});
+      if (!report) return;
+      const a = el("a");
+      a.href = URL.createObjectURL(new Blob([report.markdown], { type: "text/markdown;charset=utf-8" }));
+      a.download = report.filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast("已生成内审报告，请在浏览器下载记录中查看。");
+    },
+  );
 }
 function noticeFor(t, ctx) {
   if (t.superseded_by)
@@ -856,6 +913,9 @@ function noticeFor(t, ctx) {
       "已完成内部归档",
       "保留当前版本的摘要和复核记录。原件及副本仍保存在本机，未进行对外传输。",
       "green",
+      t.allowed.includes("report")
+        ? button("下载内审报告", () => downloadReport(t, ctx), "outline", "file")
+        : null,
     );
   if (t.state === "REVIEWED")
     return notice("双人复核已完成", "当前范围和版本已经核对。归档前仍可查看副本。", "green");
@@ -905,12 +965,13 @@ export function workflow(t, ctx, choice = null) {
   }
   if (which === "viewer") {
     if (t.state === "HOLD") main.append(noticeFor(t, ctx));
-    const container = el("div", "review");
+    const container = el("div", "review"),
+      reader = inspection(t);
     main.append(container);
-    viewer(container, t, ctx).catch((e) => {
+    viewer(container, t, ctx, reader).catch((e) => {
       if (container.isConnected) container.replaceChildren(notice("预览未完成", e.message, "red"));
     });
-    if (t.allowed.includes("review")) main.append(decision(t, ctx));
+    if (t.allowed.includes("review")) main.append(decision(t, ctx, reader));
     return;
   }
   if (which === "scope") {

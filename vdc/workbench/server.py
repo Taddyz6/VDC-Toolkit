@@ -34,6 +34,7 @@ ASSETS = {
     "/static/intake.js": ("intake.js", "text/javascript"),
     "/static/workflow.js": ("workflow.js", "text/javascript"),
     "/static/review.js": ("review.js", "text/javascript"),
+    "/static/inspection.js": ("inspection.js", "text/javascript"),
 }
 ACTIONS = {
     "scope",
@@ -41,6 +42,7 @@ ACTIONS = {
     "cancel",
     "retry",
     "archive",
+    "report",
     "preview",
     "correct",
     "narrow",
@@ -137,6 +139,18 @@ class Web:
             if path == "/api/status":
                 return reply(self.status | self.board.roster.profile(user))
             if path == "/api/tasks":
+                if req.query_string:
+                    keys = req.args.getlist("current")
+                    after = req.args.getlist("after") or ["0"]
+                    if (
+                        set(req.args) - {"current", "after"}
+                        or len(keys) != 1
+                        or not KEY.fullmatch(keys[0])
+                        or len(after) != 1
+                        or not re.fullmatch("[0-9]{1,15}", after[0])
+                    ):
+                        return error(400, "请核对待办刷新参数。")
+                    return reply(self.board.updates(user, keys[0], int(after[0])))
                 return reply({"tasks": self.board.tasks(user)})
             if match := re.fullmatch(r"/api/sample/(service|image|video)", path):
                 self._require_applicant(user)
@@ -173,7 +187,11 @@ class Web:
         token = req.headers.get("X-VDC-Token", "")
         if not token.isascii() or not hmac.compare_digest(token, self.secret):
             return error(403, "本地会话已变化，请刷新页面。")
-        if req.path in ("/api/tasks", "/api/status") and req.method == "GET":
+        if (
+            req.path in ("/api/tasks", "/api/status")
+            and req.method == "GET"
+            and not req.query_string
+        ):
             return self._api(req)
         if not self.slots.acquire(timeout=10):
             return error(503, "本机正在处理其他文件，请稍后重试。")

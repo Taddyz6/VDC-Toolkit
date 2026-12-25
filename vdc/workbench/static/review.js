@@ -86,8 +86,16 @@ function manualNote(row, n, t, ctx) {
 }
 function tables(view, t, ctx, common) {
   const counts = t.summary.counts;
-  let name = "orders",
-    start = 0;
+  const reader = common.reader,
+    focus = reader.focus;
+  const resume = t.coverage?.next;
+  let name = focus?.table ?? resume?.table ?? "orders",
+    start = Math.floor((focus?.index ?? resume?.start ?? 0) / 20) * 20;
+  reader.go = (at) => {
+    name = at.table;
+    start = Math.floor(at.index / 20) * 20;
+    return draw();
+  };
   const tabs = el("div", "tabletabs"),
     note = el("p", "note", "相同车辆使用同一代号。原件对照只展示与副本行对应的标准化输入。"),
     page = el("div", ""),
@@ -112,9 +120,12 @@ function tables(view, t, ctx, common) {
     const result = await common.read({ table: name, start });
     if (!result) return;
     const rows = result.rows.map((r, i) => [start + i + 1, ...r]);
+    reader.choices = result.rows.map((_, i) => ({ table: name, index: start + i }));
     const out = rows.length
       ? table(["行", ...result.fields.map(label)], rows, "records")
-      : notice("本批无故障明细", "未生成任何模拟故障记录。");
+      : notice("本批无故障明细", "空表不计入载入进度。");
+    const here = focus?.table === name && focus.index >= start && focus.index < start + rows.length;
+    if (here) out.querySelectorAll("tbody tr")[focus.index - start].classList.add("review-target");
     page.replaceChildren(
       el(
         "div",
@@ -129,7 +140,7 @@ function tables(view, t, ctx, common) {
       result.source.forEach((row, i) => {
         const n = i + start + 1;
         const details = el("details", "source-row", el("summary", "", "第 " + n + " 行 · 标准化原件"));
-        details.open = i === 0;
+        details.open = here ? start + i === focus.index : i === 0;
         const cells = Object.entries(row).map(([key, value]) =>
           el("div", "source-field", el("span", "", label(key)), el("span", "", value || "—")),
         );
@@ -169,8 +180,11 @@ function tables(view, t, ctx, common) {
 function media(view, t, ctx, common) {
   const assets = t.plan.assets,
     video = t.kind === "video";
-  let asset = assets[0],
-    pos = 0,
+  const reader = common.reader,
+    focus = reader.focus,
+    resume = t.coverage?.next;
+  let asset = assets.find((a) => a.id === (focus?.asset ?? resume?.asset)) || assets[0],
+    pos = focus?.index ?? resume?.start ?? 0,
     batch = [],
     playing = false,
     timer = null,
@@ -185,12 +199,14 @@ function media(view, t, ctx, common) {
     ),
   );
   choose.setAttribute("aria-label", "影像编号");
+  choose.value = asset.id;
   const metric = el("span", "muted"),
     frames = el("div", "frames"),
     issues = el("div", "flags"),
     jump = el("div", "jumps"),
     editor = el("div", "edit-area"),
     legend = el("div", "legend"),
+    strip = el("div", "filmstrip"),
     bar = el("div", "playback"),
     pane = el("div", "viewpane");
   const overlay = tick("标出遮盖位置", false);
@@ -240,6 +256,7 @@ function media(view, t, ctx, common) {
     el("div", "between framehead", el("div", "row", choose, metric), overlay.box),
     frames,
     bar,
+    video ? strip : null,
     legend,
     issues,
     jump,
@@ -252,6 +269,22 @@ function media(view, t, ctx, common) {
     play.textContent = "播放";
   }
   common.pause = pause;
+  reader.pause = pause;
+  reader.go = (at) => (video ? seek(at.index) : change(at.asset));
+  function filmstrip() {
+    strip.replaceChildren(
+      ...batch.map((f) => {
+        const img = el("img");
+        img.alt = "";
+        img.src = "data:image/jpeg;base64," + f.candidate;
+        const b = button("", () => seek(f.index), f.reasons.length ? "flagged" : "");
+        b.replaceChildren(img, el("span", "", f.index + 1));
+        b.setAttribute("aria-label", "查看第 " + (f.index + 1) + " 帧");
+        b.title = f.reasons.map((k) => cues[k] || k).join("、");
+        return b;
+      }),
+    );
+  }
   async function advance() {
     if (!pane.isConnected || document.hidden || !playing) {
       pause();
@@ -388,7 +421,7 @@ function media(view, t, ctx, common) {
       update(e);
       from = null;
       if (selection[2] <= selection[0] || selection[3] <= selection[1]) selection = null;
-      editorUI(frame);
+      editorUI();
     };
     canvas.onpointercancel = () => {
       from = null;
@@ -399,7 +432,7 @@ function media(view, t, ctx, common) {
     layer.push(canvas);
     return canvas;
   }
-  function editorUI(frame) {
+  function editorUI() {
     editor.replaceChildren();
     if (!common.canEdit) return;
     const msg = el(
@@ -421,7 +454,12 @@ function media(view, t, ctx, common) {
       "暂存补框",
       () => {
         if (!selection || !end.checkValidity() || !end.value) throw Error("请先拖动框选区域并核对截止帧。");
-        pending.push({ kind: kind.value, box: selection, first_frame: pos, last_frame: Number(end.value) - 1 });
+        pending.push({
+          kind: kind.value,
+          box: selection,
+          first_frame: pos,
+          last_frame: Number(end.value) - 1,
+        });
         selection = null;
         return draw();
       },
@@ -493,6 +531,8 @@ function media(view, t, ctx, common) {
     metric.textContent = a.width + " × " + a.height;
     let frame = batch.find((x) => x.index === n);
     if (!frame) {
+      batch = [];
+      strip.replaceChildren();
       frames.replaceChildren(el("div", "loading", "正在核验并读取画面…"));
       issues.replaceChildren();
       editor.replaceChildren();
@@ -502,7 +542,13 @@ function media(view, t, ctx, common) {
       if (!r || pos !== n || a !== asset) return;
       batch = r.frames;
       frame = batch.find((f) => f.index === n);
+      if (video) filmstrip();
     }
+    reader.choices = [{ asset: a.id, index: n }];
+    if (video)
+      for (const [i, b] of Array.from(strip.children).entries()) {
+        b.setAttribute("aria-current", String(batch[i].index === n));
+      }
     const layer = [];
     frames.classList.toggle("two", !!frame.source);
     frames.replaceChildren(panel(frame, "candidate", drawing(layer, frame)));
@@ -526,10 +572,10 @@ function media(view, t, ctx, common) {
           );
       }
       jump.append(
-        el("p", "note", "显示帧号从 1 开始。点击提示可定位至已记录的片段起始帧。预览为分段抽取的逐帧画面。"),
+        el("p", "note", "帧号从 1 开始。缩略图只显示副本，橙点表示核查提示。点击缩略图可逐帧查看。"),
       );
     }
-    editorUI(frame);
+    editorUI();
   }
   return () => {
     pause();
@@ -539,50 +585,37 @@ function media(view, t, ctx, common) {
   };
 }
 
-export async function viewer(root, t, ctx) {
+export async function viewer(root, t, ctx, reader) {
   let stamp = 0;
-  const coverage = el("p", "note coverage");
-  const relevant =
-    t.kind === "service"
-      ? Object.keys(t.summary.counts).filter((k) => t.summary.counts[k])
-      : t.plan.assets.map((a) => a.id);
-  function mark(ids) {
-    const seen = relevant.filter((k) => ids.includes(k)).length;
-    coverage.textContent =
-      (t.allowed.includes("review") ? "本轮已打开 " : "本次已打开 ") +
-      seen +
-      " / " +
-      relevant.length +
-      (t.kind === "service" ? " 张非空表" : " 份影像") +
-      "，仅记录已载入的内容，仍需人工核对。";
-  }
   const zone = el("div", "viewzone"),
     toggle = button("查看原件对照", () => toggleOriginal(), "outline", "eye");
   const common = {
+    reader,
     original: false,
     pause: () => {},
     canEdit: t.allowed.includes("correct"),
     async read(body) {
       const current = ++stamp;
       root.dataset.loading = "true";
-      coverage.textContent = "";
+      reader.busy();
       let r;
       try {
         r = await ctx.act(t, "preview", { ...body, original: common.original });
       } catch (e) {
-        if (current === stamp) coverage.textContent = "本次读取未完成，请重新打开脱敏结果。";
+        if (current === stamp) reader.panel.textContent = "本次读取未完成，请重新打开脱敏结果。";
         throw e;
       }
       if (!root.isConnected || stamp !== current || r.revision !== t.revision) return null;
       delete root.dataset.loading;
-      mark(r.opened || []);
-      t.opened = r.opened || [];
+      reader.loaded(r);
       return r;
     },
   };
   const tag = el("span", "muted", "仅展示脱敏副本");
   const bar = el("div", "between viewerhead", tag, t.allowed.includes("original") ? toggle : null);
-  root.append(bar, zone, coverage);
+  root.append(bar);
+  if (reader.marker) root.append(reader.marker);
+  root.append(zone, reader.panel);
   const draw = t.kind === "service" ? tables(zone, t, ctx, common) : media(zone, t, ctx, common);
   async function change(show) {
     stamp++;

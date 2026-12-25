@@ -97,7 +97,8 @@ class Card:
         if self.removed:
             raise Conflict("任务已清理。")
         return deepcopy(
-            {k: v for k, v in m.items() if k not in ("stamp", "receipt")} | {"checks": check_for(m)}
+            {k: v for k, v in m.items() if k not in ("stamp", "receipt", "read_windows")}
+            | {"checks": check_for(m)}
         )
 
     def change(self, event, actor=None, *, info=None, advance=True, **fields):
@@ -106,6 +107,8 @@ class Card:
         data = {**previous, **fields}
         if advance:
             data.update(updated=updated, seq=previous.get("seq", 0) + 1)
+        if data.get("state") != previous.get("state"):
+            data.pop("read_windows", None)
         row = {
             "event": event,
             "at": updated,
@@ -115,6 +118,15 @@ class Card:
             **(info or {}),
         }
         data["events"] = [*previous.get("events", []), row]
+        self._save(data)
+
+    def remember_windows(self, windows):
+        # Persist pagination without appending thousands of timeline entries.
+        # Each access to originals still goes through change() and is logged.
+        if windows != self.meta.get("read_windows"):
+            self._save({**self.meta, "read_windows": windows})
+
+    def _save(self, data):
         with tempfile.NamedTemporaryFile(dir=self.folder, delete=False) as f:
             f.write(as_json(data))
             f.flush()

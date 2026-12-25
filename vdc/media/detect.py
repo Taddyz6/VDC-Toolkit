@@ -6,10 +6,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import faces
+from . import faces, plate_edges
 from .geometry import iou
 from .models import CATALOG, prepare
-from .occlusion import MAX_VIEWS, repeated_bars, views
+from .occlusion import MAX_VIEWS, repeated_bars, twin_grilles, views
 from .plates import (
     FINE_STRIDE,
     INPUT_SIZE,
@@ -119,6 +119,7 @@ def _enhance(crop, *, directional_only=False):
 
 class Detections(list):
     oversized = 0
+    edge_windows = 0
     face_windows = 0
     focus_windows = 0
     panel_windows = 0
@@ -126,13 +127,53 @@ class Detections(list):
     def __init__(self, rows=()):
         super().__init__(rows)
         self.patterns = []
+        self.pattern_hits = []
+        self.plate_edges = []
 
     def ambiguous(self, frame, box):
         if not repeated_bars(frame, box):
             return False
+        self._note_pattern(box)
+        return True
+
+    def _note_pattern(self, box):
         if not any(iou(box, earlier) > 0.3 for earlier in self.patterns):
             self.patterns.append(box)
-        return True
+
+    def review_grilles(self, frame):
+        h, w = frame.shape[:2]
+        checks = None
+        paired = []
+        for hit in [row for row in self if row["kind"] == "plate"]:
+            direct = hit["pass"] in ("full", "detail", "directional")
+            strong = hit["score"] >= (0.80 if direct else 0.95)
+            if strong and hit["pass"] != "detail":
+                continue
+            box = hit["box"]
+            if not strong and twin_grilles(frame, box):
+                self._flag_grille(hit)
+                continue
+            x, y, r, b = box
+            if max(w, h) <= 800 or not (b - y <= r - x <= 6 * (b - y)) or b - y < 16:
+                continue
+            if checks is None:
+                checks = [plate_edges.reduced(frame, side) for side in (640, 800)]
+            if all(twin_grilles(v, plate_edges.project(box, frame, v)) for v in checks):
+                paired.append((hit, strong))
+        for hit, strong in paired:
+            # A high-scoring tile alone is never enough. Require an independent
+            # detection of the neighbouring panel and both scale checks.
+            if not strong or any(
+                plate_edges.neighbours(hit["box"], other["box"])
+                for other, _ in paired
+                if other is not hit
+            ):
+                self._flag_grille(hit)
+
+    def _flag_grille(self, hit):
+        self._note_pattern(hit["box"])
+        self.pattern_hits.append(hit)
+        self.remove(hit)
 
 
 class Detector:
@@ -149,7 +190,7 @@ class Detector:
             "decoder": "lpd-corners-v5",
             "tiling": "adaptive-v4" if detail else None,
             "face_focus": {
-                "version": 1,
+                "version": 2,
                 "proposal_score": faces.PROPOSAL_SCORE,
                 "small_proposal_score": faces.SMALL_PROPOSAL_SCORE,
                 "tight_retry_score": faces.TIGHT_RETRY_SCORE,
@@ -158,6 +199,8 @@ class Detector:
                 "tight_side": faces.TIGHT_SIDE,
                 "wide_side": faces.WIDE_SIDE,
                 "max_windows": faces.MAX_WINDOWS,
+                "max_still_context": 1,
+                "max_still_margin_px": faces.STILL_EXTRA,
                 "max_regions": faces.MAX_REGIONS,
                 "mask_margin": "one-third-min-6",
             },
@@ -169,6 +212,14 @@ class Detector:
                 "max_panel_crops": MAX_VIEWS,
             },
             "plate_margin": "color-continuity-v1",
+            "plate_edge": {
+                "version": 1,
+                "check_below": plate_edges.CHECK_BELOW,
+                "spill_below": plate_edges.SPILL_BELOW,
+                "min_overlap": plate_edges.MIN_OVERLAP,
+                "local_size": [plate_edges.LOCAL_WIDTH, plate_edges.LOCAL_HEIGHT],
+            },
+            "plate_still_grilles": "twin-v1",
             "plate_directional_retry": not detail,
         }
         cv2.setNumThreads(2)
@@ -339,16 +390,20 @@ class Detector:
                     }
                 )
 
-    def _face_focus(self, frame, proposals, output):
+    def _face_focus(self, frame, proposals, output, *, still):
         if not proposals:
             return
         h, w = frame.shape[:2]
         confirmed = [hit["box"] for hit in output if hit["kind"] == "face"]
         threshold = self.settings["face_score"]
-        for region, seed, score in faces.windows(w, h, proposals, confirmed):
+        for region, seed, score, context in faces.windows(w, h, proposals, confirmed, still=still):
             x, y, r, b = region
             output.face_windows += 1
-            view, _ = _enhance(frame[y:b, x:r])
+            crop = frame[y:b, x:r]
+            if context:
+                size = (faces.CROP_SIDE, faces.CROP_SIDE)
+                crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+            view, _ = _enhance(crop)
             image = cv2.resize(view, (faces.INPUT_SIZE, faces.INPUT_SIZE))
             rows = faces.predictions(self.face_local, image, r - x, b - y)
             for row in sorted(rows, key=lambda item: -item[-1]):
@@ -363,6 +418,7 @@ class Detector:
                         "kind": "face",
                         "origin": "model",
                         "pass": "face_focus",
+                        **({"context": True} if context else {}),
                         "box": box,
                         "score": round(row[-1], 6),
                         "window": region,
@@ -371,7 +427,8 @@ class Detector:
                 )
                 break
 
-    def detect(self, frame, *, worker=None):
+    def detect(self, frame, *, worker=None, still=True, masked=False):
+        check_edges = still and not masked
         h, w = frame.shape[:2]
         if min(w, h) < 32:
             raise ValueError("图片或视频帧过小，无法可靠运行检测器。")
@@ -413,28 +470,56 @@ class Detector:
                     left, top = max(x, x + math.floor(x0)), max(y, y + math.floor(y0))
                     r, b = min(right, x + math.ceil(x1)), min(bottom, y + math.ceil(y1))
                     if r > left and b > top:
-                        candidates[kind].append(([left, top, r, b], score, source))
+                        # Preserve actual clipping before rounding. A tile boundary
+                        # or a real plate just touching the border is not evidence.
+                        edge = (
+                            check_edges
+                            and kind == "plate"
+                            and (right - x, bottom - y) == (w, h)
+                            and 0 <= y0 < y1 <= h
+                            and plate_edges.edge_candidate(source, w, x0, x1, score)
+                        )
+                        candidates[kind].append(([left, top, r, b], score, source, edge))
+            disputed = []
             for kind, rows in candidates.items():
                 if not rows:
                     continue
                 # OpenCV NMS uses x,y,width,height, not the first two corners.
-                sizes = [[x, y, r - x, b - y] for (x, y, r, b), _, _ in rows]
+                sizes = [[x, y, r - x, b - y] for (x, y, r, b), _, _, _ in rows]
                 # A truncated crop must not displace a full-frame detection.
                 # Only NMS ordering changes. Record the unmodified model score.
-                priority = [s + int(source == "full") for _, s, source in rows]
+                priority = [s + int(source == "full") for _, s, source, _ in rows]
                 for i in cv2.dnn.NMSBoxes(sizes, priority, 0.0, 0.3):
-                    box, score, source = rows[int(i)]
-                    output.append(
-                        {
-                            "kind": kind,
-                            "box": box,
-                            "score": round(score, 6),
-                            "origin": "model",
-                            "pass": source,
-                        }
-                    )
-            self._face_focus(frame, weak_faces, output)
+                    box, score, source, edge = rows[int(i)]
+                    hit = {
+                        "kind": kind,
+                        "box": box,
+                        "score": round(score, 6),
+                        "origin": "model",
+                        "pass": source,
+                    }
+                    # The full view has NMS priority even over a strong, valid
+                    # alternate. Do not throw that supporting vote away.
+                    if (
+                        edge
+                        and plate_edges.needs_check(frame, box, score, output)
+                        and not any(
+                            not clipped and iou(box, other) >= plate_edges.MIN_OVERLAP
+                            for other, _, _, clipped in rows
+                        )
+                    ):
+                        disputed.append(hit)
+                    output.append(hit)
+            self._face_focus(frame, weak_faces, output, still=still)
             self._focus(frame, weak_plates, output)
+            if check_edges:
+                plate_edges.review(
+                    frame, output, disputed, weak_plates, self.settings, self._plates, _enhance
+                )
+                plate_edges.confirm_mono(
+                    frame, output, weak_plates, self._plates, self.settings["plate_score"]
+                )
+                output.review_grilles(frame)
             return output
         except cv2.error:
             raise ValueError("影像推理中断，不能将失败帧当作无目标帧。") from None

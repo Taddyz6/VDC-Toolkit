@@ -70,6 +70,50 @@ class OfflineReviewTests(unittest.TestCase):
         match = re.search(r'<template id="payload">(.*?)</template>', html, re.DOTALL)
         return json.loads(match.group(1))
 
+    def test_unconfirmed_plate_is_a_review_overlay_not_a_mask(self):
+        from vdc.media.detect import Detections
+
+        self.detector.settings.update(detail=True, plate_edge={"version": 1})
+        hits = Detections()
+        box = [9, 12, 100, 51]
+        hits.edge_windows = 1
+        hits.plate_edges = [
+            {"kind": "plate", "pass": "detail", "box": box, "score": 0.51, "origin": "model"}
+        ]
+        self.detector.detect.return_value = hits
+        workflow.run(self.manifest, self.work, detail=True)
+        frame = self.page()["frames"][0]
+        self.assertIn("plate_edge_review", frame["reasons"])
+        self.assertEqual(frame["plateEdges"], [box])
+        self.assertFalse(frame["remaining"])
+        self.assertFalse(frame["masks"])
+
+    def test_face_edge_support_visible_in_report_and_preview_without_new_plate(self):
+        self.detector.settings.update(detail=True, face_focus={"version": 2})
+        self.detector.detect.side_effect = [
+            [
+                {
+                    "kind": "face",
+                    "pass": "detail",
+                    "box": [18, 20, 33, 40],
+                    "score": 0.79,
+                    "origin": "model",
+                }
+            ],
+            [],
+        ]
+        state = workflow.run(self.manifest, self.work, detail=True)
+        self.assertEqual(state["counts"]["plate_extensions"], 0)
+        self.assertEqual(state["counts"]["face_extensions"], 1)
+        frame = self.page()["frames"][0]
+        (mask,) = frame["masks"]
+        self.assertEqual(mask["face_margin"], "narrow")
+        self.assertEqual(mask["base_mask"], [14, 16, 37, 44])
+        self.assertEqual(mask["box"], [13, 16, 38, 44])
+        report = (self.task / state["digest"] / "report.md").read_text()
+        self.assertIn("1 个人脸框因偏窄", report)
+        self.assertEqual(workflow.verify(self.task)["digest"], state["digest"])
+
     def test_only_candidate_by_default_original_is_explicit_and_separate(self):
         data = self.page()
         self.assertEqual(data["revision"]["digest"], self.state["digest"])

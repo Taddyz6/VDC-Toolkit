@@ -5,6 +5,7 @@ import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 
 import av
@@ -18,6 +19,7 @@ from .channels import coverage
 from .contract import corrections
 from .detect import Detector
 from .diagnostics import ReviewIndex
+from .faces import still_margin
 from .geometry import covered, iou
 from .plates import RECHECK_PASSES, side_support
 from .temporal import sequence
@@ -80,11 +82,24 @@ def _frames(path, kind, *, output=False, inventory=None):
 
 
 def _observe(target, detections):
-    for hit in detections:
+    # A disputed plate can still be relevant to a policy threshold. Its
+    # dimensions must not disappear just because it was not painted black.
+    for hit in chain(
+        detections, getattr(detections, "plate_edges", ()), getattr(detections, "pattern_hits", ())
+    ):
         if hit["kind"] in ("face", "plate"):
             x, y, r, b = hit["box"]
             key = hit["kind"] + "_short_px"
             target[key] = max(target.get(key, 0), min(r - x, b - y))
+
+
+def _still_record(hits):
+    windows = getattr(hits, "edge_windows", 0)
+    edges = getattr(hits, "plate_edges", [])
+    record = {"plate_edge_windows": windows, "plate_edges": edges} if windows or edges else {}
+    if getattr(hits, "pattern_hits", None):
+        record["plate_pattern_hits"] = hits.pattern_hits
+    return record
 
 
 def scan(folder, job, sources, source_hashes, model, previous=None):
@@ -108,8 +123,14 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
             inventory = {}
             with _frames(path, kind, inventory=inventory) as (shape, info, timing, frames):
                 for index, frame in enumerate(frames):
-                    hits = model.detect(frame, worker=worker)
+                    hits = model.detect(frame, worker=worker, still=kind == "image")
                     _observe(observed, hits)
+                    still_record = _still_record(hits)
+                    if "plate_edges" in still_record:
+                        counts["plate_edge_windows"] += still_record["plate_edge_windows"]
+                        counts["plate_edge_reviews"] += len(still_record["plate_edges"])
+                    if "plate_pattern_hits" in still_record:
+                        counts["plate_grille_reviews"] += len(still_record["plate_pattern_hits"])
                     present = Counter(d["kind"] for d in hits)
                     counts.update(present)
                     counts["face_focus_windows"] += getattr(hits, "face_windows", 0)
@@ -137,6 +158,7 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
                             "plate_focus_windows": getattr(hits, "focus_windows", 0),
                             "plate_panel_windows": getattr(hits, "panel_windows", 0),
                             "plate_patterns": getattr(hits, "patterns", []),
+                            **still_record,
                             "relative_seconds": str(index / info.fps) if info else "0",
                             **{k: "hit" if present[k] else "no_hit" for k in ("face", "plate")},
                         },
@@ -192,6 +214,11 @@ def _expand(hit, asset):
         # A small or partially occluded face can yield a narrow confirmation.
         # Keep the detector geometry for scoring. Only enlarge its mask.
         dx, dy = max(6, (r - x + 2) // 3), max(6, (b - y + 2) // 3)
+    if hit.get("pass") == "edge_focus":
+        # Keep the entire compact support and a safety margin. Detection
+        # metrics continue to use the unexpanded model box.
+        left, top, right, bottom = hit["band"]
+        x, y, r, b = min(left, x), min(top, y), max(right, r), max(bottom, b)
     unit = 16 if asset["type"] == "video" else 1
     return [
         max(0, (x - dx) // unit * unit),
@@ -203,6 +230,8 @@ def _expand(hit, asset):
 
 def _mask_box(frame, hit, asset):
     bounds = _expand(hit, asset)
+    if hit["kind"] == "face" and hit["origin"] == "model" and asset["type"] == "image":
+        return still_margin(frame, hit, bounds)
     if hit["kind"] != "plate" or hit["origin"] == "manual":
         return bounds, {}
     stripe = hit["box"]
@@ -260,7 +289,9 @@ def _mask(frames, asset, edits, findings, actions, counts, bridge):
                     continue
                 assisted.append({"kind": hit["kind"], "box": hit["box"], "anchors": hit["anchors"]})
             bounds, extra = _mask_box(frame, hit, asset)
-            counts["plate_extensions"] += int(bool(extra))
+            counts["plate_extensions"] += int("side_support" in extra)
+            if "face_margin" in extra:
+                counts["face_extensions"] += 1
             masks.append(
                 {
                     "kind": hit["kind"],
@@ -336,7 +367,11 @@ def _readback(asset, target, actions, model, rechecks, *, worker=None):
                 # MPEG-4 is lossy. Inspect every decoded pixel, including edges.
                 if pixels[y:b, x:r].max() > (32 if info else 0):
                     raise ValueError(f"{key} 第 {i} 帧遮盖区回读异常。")
-            hits = model.detect(pixels, worker=worker)
+            # After any mask, keep the full residual check. A new detection
+            # on modified pixels must never be downgraded to a background hint.
+            hits = model.detect(
+                pixels, worker=worker, still=asset["type"] == "image", masked=bool(record["masks"])
+            )
             _observe(observed, hits)
             possible += len(hits)
             line(
@@ -350,6 +385,7 @@ def _readback(asset, target, actions, model, rechecks, *, worker=None):
                     "plate_focus_windows": getattr(hits, "focus_windows", 0),
                     "plate_panel_windows": getattr(hits, "panel_windows", 0),
                     "plate_patterns": getattr(hits, "patterns", []),
+                    **_still_record(hits),
                 },
             )
     return {
@@ -393,6 +429,15 @@ def _issues(folder, index):
                     patterns.append(box)
             if patterns:
                 reasons.append("repeated_pattern")
+            edges = []
+            for hit in chain(src.get("plate_edges", ()), check.get("plate_edges", ())):
+                box = hit["box"]
+                if box not in edges and not covered(
+                    box, [mask for mask in action["masks"] if mask["kind"] == "plate"]
+                ):
+                    edges.append(box)
+            if edges:
+                reasons.append("plate_edge_review")
             if reasons:
                 index.add(key, i, reasons)
                 yield {
@@ -403,6 +448,7 @@ def _issues(folder, index):
                     "reasons": reasons,
                     "count_drops": changes,
                     "plate_patterns": patterns,
+                    **({"plate_edges": edges} if edges else {}),
                     "gap_hints": action["gap_hints"],
                     "recheck_boxes": check["detections"],
                 }

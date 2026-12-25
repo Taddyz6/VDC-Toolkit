@@ -121,6 +121,7 @@ def _index_table(index):
         "no_mask": "本帧无遮盖",
         "oversized_proposal": "异常大框",
         "repeated_pattern": "车牌与重复条纹易混淆",
+        "plate_edge_review": "车牌贴边大框待核对",
     }
     lines = [
         "## 待核对的帧",
@@ -228,6 +229,25 @@ def _media(stats, digest):
             ),
             "",
         ]
+    if c.get("face_extensions"):
+        lines += [
+            (
+                f"静态图片中有 {c['face_extensions']} 个人脸框因偏窄或疑似局部受挡而补遮边缘。"
+                "请对照原件核实面部两侧与下缘。"
+            ),
+            "",
+        ]
+    if c.get("plate_edge_windows"):
+        lines += [
+            (
+                f"静态图片车牌大框复检 {c['plate_edge_windows']} 次，"
+                f"小车牌局部确认 {c.get('plate_edge_focus_hits', 0)} 个，"
+                f"换尺度补充检出 {c.get('plate_edge_scale_hits', 0)} 个。"
+                f"原图中有 {c['plate_edge_reviews']} 个贴边大框未直接用于遮盖。"
+                "请对照原件核查贴边大框提示，发现漏遮时补框。"
+            ),
+            "",
+        ]
     if model.get("plate_focus"):
         lines += [
             (
@@ -245,11 +265,15 @@ def _media(stats, digest):
             "",
         ]
         if c.get("plate_pattern_frames"):
+            # Earlier bundles pin the exact wording of their generated report.
+            summary = f"原件有 {c['plate_pattern_frames']} 帧的局部复检与重复条纹混淆。"
+            if model.get("plate_still_grilles"):
+                summary = (
+                    f"原件有 {c['plate_pattern_frames']} 帧存在车牌与重复条纹混淆的疑点，"
+                    f"其中成对格栅待核对框 {c.get('plate_grille_reviews', 0)} 个。"
+                )
             lines += [
-                (
-                    f"原件有 {c['plate_pattern_frames']} 帧的局部复检与重复条纹混淆。"
-                    "相关候选未自动遮盖，请对照原件检查，确认是车牌时补框。"
-                ),
+                summary + "相关候选未自动遮盖，请对照原件检查，确认是车牌时补框。",
                 "",
             ]
         if c.get("plate_split_hits") or c.get("plate_side_hits"):

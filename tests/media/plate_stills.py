@@ -103,9 +103,14 @@ def generate(directory, fixtures, *, challenge=False, jpeg_quality=None):
         raise ValueError("车牌测试素材摘要不一致。")
     with Image.open(source) as im:
         plate = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
+    inputs_and_labels = challenges(plate) if challenge else samples(plate)
+    write_batch(directory, inputs_and_labels, jpeg_quality=jpeg_quality)
+
+
+def write_batch(directory, inputs_and_labels, *, jpeg_quality=None):
+    """Keep pixel encoding identical across all still-image plate controls."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     inputs, truth = [], []
-    inputs_and_labels = challenges(plate) if challenge else samples(plate)
     for n, (ext, frame, labels) in enumerate(inputs_and_labels):
         asset = f"P{n:02d}"
         # Encode once from the same source pixels. Geometry and the RNG are unchanged.

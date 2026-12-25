@@ -5,6 +5,7 @@ import unittest
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from vdc.media.geometry import covered
@@ -120,6 +121,54 @@ class FaceFocusTests(unittest.TestCase):
         self.assertEqual(hits[0]["box"], [1784, 40, 1800, 56])
         self.assertEqual(hits[0]["window"], [1760, 16, 1824, 80])
 
+    def test_one_normalized_context_retry_only_for_unresolved_hd_stills(self):
+        frame = np.full((512, 1920, 3), 148, np.uint8)
+        self.model.face.detect.return_value = face_rows(
+            (72, 40, 16, 16, 0.45), (160, 40, 16, 16, 0.2)
+        )
+        for options in ({"still": False}, {}, {"masked": True}):
+            with self.subTest(options=options):
+                self.model.face_local.detect.side_effect = [face_rows()] * 3 + [
+                    face_rows((48, 48, 32, 32, 0.82))
+                ]
+                hits = self.model.detect(frame, **options)
+                if options.get("still") is False:
+                    self.assertEqual(hits.face_windows, 3)
+                    self.assertEqual(hits, [])
+                    continue
+                self.assertEqual(hits.face_windows, 4)
+                (hit,) = hits
+                self.assertTrue(hit["context"])
+                self.assertEqual(hit["box"], [140, 76, 180, 116])
+                self.assertEqual(hit["window"], [80, 16, 240, 176])
+
+    def test_hd_context_cannot_use_faint_hints_or_replace_a_face(self):
+        frame = np.full((512, 1920, 3), 148, np.uint8)
+        self.model.face_local.detect.return_value = face_rows()
+        for primary, hint in (((), 0.09), (((8, 9, 16, 16, 0.71),), 0.34)):
+            self.model.face.detect.return_value = face_rows(*primary, (72, 40, 16, 16, hint))
+            hits = self.model.detect(frame)
+            self.assertEqual(hits.face_windows, 2)
+            self.assertEqual([h["pass"] for h in hits], ["full"] * len(primary))
+
+    def test_conflicting_tile_must_not_discard_the_original_context(self):
+        frame = np.full((512, 1920, 3), 148, np.uint8)
+        self.model.settings["detail"] = True
+        self.model.face.detect.return_value = face_rows((72, 40, 16, 16, 0.11))
+        self.model.face_detail.detect.return_value = face_rows((26, 26, 50, 50, 0.38))
+        self.model.face_local.detect.side_effect = [
+            face_rows(),
+            face_rows(),
+            face_rows((48, 48, 32, 32, 0.81)),
+        ]
+        with patch("vdc.media.detect._supplements", return_value=[(128, 64, 288, 184)]):
+            hits = self.model.detect(frame)
+        self.assertEqual(hits.face_windows, 3)
+        (hit,) = hits
+        self.assertTrue(hit["context"])
+        self.assertEqual(hit["window"], [80, 16, 240, 176])
+        self.assertEqual(hit["proposal_score"], 0.11)
+
     def test_bad_local_output_aborts_the_frame(self):
         for invalid in (np.zeros((1, 14)), np.array([float("nan")] * 15), np.zeros((1, 15, 1))):
             self.model.face_local.detect.return_value = (1, invalid)
@@ -173,12 +222,64 @@ class FaceFocusTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "plate error"):
                 self.model.detect(self.frame, worker=worker)
 
+    def test_narrow_face_margin_is_bounded_and_excludes_video_and_manual_corrections(self):
+        image = {"type": "image", "width": 224, "height": 128}
+        hit = {"kind": "face", "origin": "model", "box": [36, 16, 85, 82], "pass": "full"}
+        box, extra = pipeline._mask_box(self.frame, hit, image)
+        self.assertEqual(box, [22, 2, 99, 96])
+        self.assertEqual(extra, {"face_margin": "narrow", "base_mask": [26, 2, 95, 96]})
+        for asset, other in (
+            ({**image, "type": "video"}, hit),
+            (image, {**hit, "origin": "manual"}),
+            (image, {**hit, "box": [36, 16, 92, 82]}),
+        ):
+            self.assertEqual(
+                pipeline._mask_box(self.frame, other, asset), (pipeline._expand(other, asset), {})
+            )
+
+    def test_vertical_band_protection_needs_local_contrast_and_keeps_image_bounds(self):
+        image = {"type": "image", "width": 224, "height": 128}
+        hit = {"kind": "face", "origin": "model", "box": [4, 3, 18, 21], "pass": "face_focus"}
+        self.assertEqual(pipeline._mask_box(self.frame, hit, image)[1], {})
+        self.frame[3:21:2, 4:18] = 25
+        self.assertEqual(pipeline._mask_box(self.frame, hit, image)[1], {})
+        self.frame[3:21, 13:18] = 90
+        before = self.frame.copy()
+        box, extra = pipeline._mask_box(self.frame, hit, image)
+        self.assertEqual(extra, {"base_mask": [0, 0, 24, 27], "face_margin": "vertical_band"})
+        self.assertEqual(box, [0, 0, 28, 31])
+        np.testing.assert_array_equal(before, self.frame)
+
 
 @unittest.skipUnless(
     MEDIA and os.getenv("VDC_MODEL_DIR") and os.getenv("VDC_FIXTURES"),
     "needs local model and fixture directories",
 )
 class FaceVideoTests(unittest.TestCase):
+    def test_decoded_snapshots_need_their_own_face_margin(self):
+        from .edge_stills import snapshots
+        from .test_plates import mask
+
+        fixtures = Path(os.environ["VDC_FIXTURES"])
+        portrait = pipeline._image(fixtures / "astro.png", output=False)[25:225, 125:325]
+        plate = pipeline._image(fixtures / "cplate.png", output=False)
+        models = [Detector(Path(os.environ["VDC_MODEL_DIR"]), detail=b) for b in (False, True)]
+        selected = {160, 221, 222, 264 + 6, 264 + 8, 264 + 67, 496 + 18, 496 + 19}
+        seen = set()
+        for i, (_, frame, objects) in enumerate(snapshots(plate, portrait)):
+            if i not in selected:
+                continue
+            seen.add(i)
+            for model in models:
+                with self.subTest(i=i, detail=model.settings["detail"]):
+                    pixels, masks = mask(frame, model.detect(frame))
+                    for obj in objects:
+                        x, y, r, b = obj["box"]
+                        same = [m for m in masks if m["kind"] == obj["kind"]]
+                        self.assertTrue(covered(obj["box"], same))
+                        self.assertFalse(pixels[y:b, x:r].any())
+        self.assertEqual(seen, selected)
+
     def test_occluded_faces_with_no_interpolation(self):
         from .clip_check import check_clip
 

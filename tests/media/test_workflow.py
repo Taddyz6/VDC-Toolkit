@@ -133,6 +133,8 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(comparison["still_missing"], 0)
         self.assertGreater(comparison["removed_mask_pixels"], 0)
         self.assertGreater(comparison["added_mask_pixels"], 0)
+        self.assertEqual(comparison["removed_target_pixels"], 25 * 8)
+        self.assertEqual(comparison["added_target_pixels"], 27 * 9)
         self.assertEqual(comparison["after"]["same_kind_masked"], 1)
         self.assertEqual(comparison["after"]["uncovered_target_pixels"], 25 * 8)
         candidate = versions[0] / "candidate/A.png"
@@ -170,7 +172,20 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(comparison["same_kind_regressed"], 0)
         self.assertEqual(comparison["removed_mask_pixels"], 0)
         self.assertEqual(comparison["added_mask_pixels"], comparison["after"]["mask_pixels"])
-        self.assertEqual(compare(*versions, truth, kind="plate")["added_mask_pixels"], 0)
+        self.assertEqual(comparison["added_target_pixels"], 16 * 19)
+        self.assertEqual(comparison["removed_target_pixels"], 0)
+        plate = compare(*versions, truth, kind="plate")
+        self.assertEqual(plate["added_mask_pixels"], 0)
+        self.assertGreater(plate["removed_mask_pixels"], 0)
+        self.assertEqual(plate["removed_target_pixels"], 0)
+        self.assertEqual(plate["before"]["frames_without_target"], 1)
+        self.assertEqual(plate["before"]["masked_frames_without_target"], 1)
+        self.assertEqual(plate["after"]["masked_frames_without_target"], 0)
+        self.assertEqual(plate["new_false_mask_frames"], 0)
+        self.assertEqual(plate["cleared_false_mask_frames"], 1)
+        self.assertEqual(
+            compare(*reversed(versions), truth, kind="plate")["new_false_mask_frames"], 1
+        )
         with self.assertRaises(ValueError):
             compare(*versions, truth, kind="other")
 

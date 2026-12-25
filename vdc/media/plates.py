@@ -15,7 +15,16 @@ SMALL_PROPOSAL_SCORE = 0.03
 FINE_STRIDE = 8
 MAX_CROPS = 3
 INPUT_SIZE = (320, 240)
-RECHECK_PASSES = ("focus", "lowlight", "directional", "side", "split", "contrast")
+RECHECK_PASSES = (
+    "focus",
+    "lowlight",
+    "directional",
+    "side",
+    "split",
+    "contrast",
+    "edge_focus",
+    "edge_scale",
+)
 
 
 def focus_windows(width, height, proposals, confirmed):

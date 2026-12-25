@@ -21,7 +21,8 @@
     uncovered: "#ff87c9",
   };
   const hasGap = (f) => f.hints.length > 0;
-  const flagged = (f) => hasGap(f) || f.remaining.length > 0 || f.patterns.length > 0;
+  const hasHint = (f) => hasGap(f) || f.patterns.length > 0 || f.plateEdges.length > 0;
+  const flagged = (f) => hasHint(f) || f.remaining.length > 0;
   const absent = (kind) => (f) => !f.masks.some((m) => m.kind === kind && m.origin === "model");
   const passNames = new Map([
     ["face_focus", "局部复检"],
@@ -31,6 +32,8 @@
     ["side", "单侧遮挡复检"],
     ["split", "中部遮挡复检"],
     ["contrast", "灰度对比复检"],
+    ["edge_focus", "小车牌局部确认"],
+    ["edge_scale", "贴边车牌换尺度确认"],
   ]);
   const faceRechecked = (m) => m.kind === "face" && m.pass === "face_focus";
   const rechecked = (m) => m.kind === "plate" && passNames.has(m.pass);
@@ -38,10 +41,11 @@
   const extended = (m) => Boolean(m.side_support);
   const maskLabel = (m) => {
     const source = passNames.get(m.pass) || labels[m.origin];
+    if (m.face_margin) return source + " · 人脸边缘补遮";
     return source + (extended(m) ? " · 侧边补遮" : "");
   };
   const filters = [
-    ["断检、疑似残留及条纹疑点", flagged],
+    ["断检、疑似残留及车牌疑点", flagged],
     ["断检或临时补框", hasGap],
     ["副本疑似残留", (f) => f.remaining.length],
     ["没有遮盖框", (f) => !f.masks.length],
@@ -53,7 +57,9 @@
     ["车牌遮挡复检", (f) => f.masks.some(occluded)],
     ["车牌侧边补遮", (f) => f.masks.some(extended)],
     ["车牌与重复条纹易混淆", (f) => f.patterns.length],
+    ["车牌贴边大框待核对", (f) => f.plateEdges.length],
     ["人脸补充检出", (f) => f.masks.some(faceRechecked)],
+    ["人脸边缘补遮", (f) => f.masks.some((m) => m.face_margin)],
     ["本页全部帧", () => true],
   ];
   const labelled = Boolean(data.assessment.truth_sha256);
@@ -67,7 +73,7 @@
   const tones = (f) => {
     if (missed(f)) return "uncovered";
     if (f.remaining.length) return "residual";
-    if (hasGap(f) || f.patterns.length) return "gap";
+    if (hasHint(f)) return "gap";
     if (!f.masks.length) return "blank";
     return f.drops.length ? "drop" : "";
   };
@@ -161,6 +167,7 @@
         if (!hint.anchors) mark(hint.box, colors.gap, "断检建议", true);
       }
       for (const box of frame.patterns) mark(box, colors.gap, "条纹疑点", true);
+      for (const box of frame.plateEdges) mark(box, colors.gap, "贴边大框待核对", true);
       for (const hit of frame.remaining)
         mark(hit.box, colors.residual, missed(frame) ? "" : "疑似残留", true);
       for (const hit of frame.uncovered) mark(hit.box, colors.uncovered, names[hit.kind] + " · 未遮全", true);
@@ -243,6 +250,8 @@
       );
     if (!f.masks.length) notices.push("本帧未遮盖，请检查是否漏检。");
     if (f.patterns.length) notices.push("虚线处有规则条纹，未据此自动遮盖。请对照原件确认是否需要补框。");
+    if (f.plateEdges.length)
+      notices.push("贴边大框未通过换尺度复检，未据此自动遮盖。请对照原件核对近景车牌，必要时补框。");
     if (f.masks.some(faceRechecked)) notices.push("本帧含局部复检的人脸，请核对边缘及相邻人脸。");
     if (f.masks.some(occluded)) notices.push("疑似遮挡车牌，请核对两端是否属于同一目标，是否遗漏邻车。");
     else if (f.masks.some(rechecked)) notices.push("本帧含补充检出的车牌，请核对位置及周边小目标。");

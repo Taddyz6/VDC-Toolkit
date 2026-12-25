@@ -66,6 +66,8 @@ def _score(folder, meta, truth, kind):
     group = metrics["classes"][kind]
     missing = set()
     same_missing = set()
+    false_frames = set()
+    without_target = 0
     left = outside = total = 0
     with (folder / "actions.jsonl").open("rb") as actions, truth.open("rb") as labels:
         for serial, (item, action, label) in enumerate(
@@ -93,6 +95,10 @@ def _score(folder, meta, truth, kind):
                 _region(actual, box)[:] = True
                 if mask["kind"] == kind:
                     _region(local, box)[:] = True
+            if not any(obj["kind"] == kind for obj in label["objects"]):
+                without_target += 1
+                if local.any():
+                    false_frames.add(serial)
             for pos, obj in enumerate(label["objects"]):
                 if obj["kind"] != kind:
                     continue
@@ -123,26 +129,37 @@ def _score(folder, meta, truth, kind):
             "frames": metrics["frames"],
             "masked_empty_frames": metrics["masked_empty_frames"],
             "empty_frames": metrics["empty_frames"],
+            "frames_without_target": without_target,
+            "masked_frames_without_target": len(false_frames),
             **group,
         },
         missing,
         same_missing,
+        false_frames,
     )
 
 
-def _joint_area(before, after, kind):
+def _joint_area(before, after, truth, kind):
     """Keep changes in one frame from cancelling losses in another."""
-    total = 0
+    total = inside = 0
     with (
         (before / "actions.jsonl").open("rb") as left,
         (after / "actions.jsonl").open("rb") as right,
+        truth.open("rb") as labels,
     ):
-        for a, b in zip(map(parse_json, left), map(parse_json, right), strict=True):
-            if (a["asset_id"], a["frame"]) != (b["asset_id"], b["frame"]):
+        for a, b, label in zip(
+            map(parse_json, left), map(parse_json, right), map(parse_json, labels), strict=True
+        ):
+            if len({(row["asset_id"], row["frame"]) for row in (a, b, label)}) != 1:
                 raise ValueError("两版遮盖记录未对齐。")
             boxes = [m["box"] for row in (a, b) for m in row["masks"] if m["kind"] == kind]
-            total += union_area(boxes)
-    return total
+            targets = [obj["box"] for obj in label["objects"] if obj["kind"] == kind]
+            area = union_area(boxes)
+            total += area
+            # Set intersection by inclusion/exclusion keeps overlapping labels
+            # and overlapping masks from charging the same pixel twice.
+            inside += area + union_area(targets) - union_area(boxes + targets)
+    return total, inside
 
 
 def compare(before, after, truth, *, kind="plate"):
@@ -152,9 +169,9 @@ def compare(before, after, truth, *, kind="plate"):
     if _settings(first) != _settings(second) or first["sources"] != second["sources"]:
         raise ValueError("两版需要相同原件、任务清单、权重和检测参数。")
     digest = file_digest(truth)
-    old, old_missing, old_same = _score(before, first, truth, kind)
-    new, new_missing, new_same = _score(after, second, truth, kind)
-    joint = _joint_area(before, after, kind)
+    old, old_missing, old_same, old_false = _score(before, first, truth, kind)
+    new, new_missing, new_same, new_false = _score(after, second, truth, kind)
+    joint, inside = _joint_area(before, after, truth, kind)
     if digest != file_digest(truth):
         raise ValueError("对比过程中标注发生变化。")
     return {
@@ -167,6 +184,10 @@ def compare(before, after, truth, *, kind="plate"):
         "same_kind_recovered": len(old_same - new_same),
         "same_kind_regressed": len(new_same - old_same),
         "same_kind_still_missing": len(old_same & new_same),
+        "cleared_false_mask_frames": len(old_false - new_false),
+        "new_false_mask_frames": len(new_false - old_false),
+        "added_target_pixels": inside - (old["mask_pixels"] - old["outside_target_pixels"]),
+        "removed_target_pixels": inside - (new["mask_pixels"] - new["outside_target_pixels"]),
         "added_mask_pixels": joint - old["mask_pixels"],
         "removed_mask_pixels": joint - new["mask_pixels"],
     }

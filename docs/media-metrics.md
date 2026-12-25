@@ -49,4 +49,6 @@
 
 `recovered`、`regressed` 和 `still_missing` 分别是原先漏遮而现已遮全、新增漏遮和两版都未遮全的目标帧数。加 `same_kind_` 前缀的三项只计算同类遮盖。比如车牌框碰巧遮住了人脸，人脸的完整遮盖会计入前一组，同类遮盖不计入。
 
-`added_mask_pixels` 和 `removed_mask_pixels` 逐帧对比同类遮盖的并集，分别累计新遮住的像素和旧版已遮而新版未遮的像素。这样可检查边缘是否缩小，即使目标帧完整遮盖总数相同，也能发现前后两版覆盖位置的变化。用法和结果见[人脸专项验证](face-regression.md)。
+`added_mask_pixels` 和 `removed_mask_pixels` 逐帧对比同类遮盖的并集，分别累计新遮住的像素和旧版已遮而新版未遮的像素。另用 `added_target_pixels` 和 `removed_target_pixels` 统计其中落在同类标注框内的面积。两项分别累计，别处新增的遮盖不能抵消原先遮住的目标像素损失。
+
+`frames_without_target` 只要求没有指定类别的标注。例如选 `--kind plate` 时，只有人脸的图片也计入分母。`masked_frames_without_target` 记录其中写入过该类遮盖的图片或帧数。`cleared_false_mask_frames` 和 `new_false_mask_frames` 分别统计已消除和新增的这类误遮。含真实车牌的图片还可能多遮背景，需另查未匹配框与标注外面积。参见[静态图片误遮验证](still-plate-regression.md)和[人脸专项验证](face-regression.md)。

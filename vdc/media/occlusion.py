@@ -182,3 +182,57 @@ def repeated_bars(frame, box):
         if np.mean(np.abs(series - center) <= max(1, 0.15 * center)) < 0.80:
             return False
     return True
+
+
+def _bars(block):
+    """Count only vertically uniform, evenly spaced bright strokes."""
+    levels = np.median(block, axis=0)
+    low, high = np.percentile(levels, (10, 90))
+    if high - low < 24 or np.std(block.mean(axis=0)) < 0.84 * np.std(block):
+        return 0
+    edges = np.diff(np.r_[False, levels > (low + high) / 2, False].astype(np.int8))
+    left, right = np.flatnonzero(edges > 0), np.flatnonzero(edges < 0)
+    if len(left) < 4 or np.ptp(right - left) > 2:
+        return 0
+    spacing = np.diff((left + right) / 2)
+    pitch = np.median(spacing)
+    if np.max(np.abs(spacing - pitch)) > max(1, 0.2 * pitch):
+        return 0
+    if right[-1] - left[0] < 0.75 * len(levels):
+        return 0
+    return len(left)
+
+
+def twin_grilles(frame, box):
+    """Require two aligned copies, not just one row of similar glyphs."""
+    x, y, r, b = box
+    w, h = r - x, b - y
+    if not (10 <= h <= 96 and h <= w <= 6 * h):
+        return False
+    # A small horizontal smoothing window bridges the gaps made by pale
+    # vertical strokes. Only use chroma to propose the two regions.
+    offset = max(0, x - 5 * h)
+    band = frame[y + h // 3 : b - h // 3, offset : r + 5 * h]
+    x, r = x - offset, r - offset
+    color = np.median(cv2.blur(band, (5, 1)), axis=0)
+    chroma = np.ptp(color, axis=1)
+    cutoff = max(18, 0.5 * np.percentile(chroma[x:r], 80))
+    edges = np.diff(np.r_[False, chroma >= cutoff, False].astype(np.int8))
+    panels = [
+        (l, end)
+        for l, end in zip(np.flatnonzero(edges > 0), np.flatnonzero(edges < 0), strict=True)
+        if h < end - l < 3 * h
+    ]
+    if len(panels) != 2:
+        return False
+    (a, c), (d, e) = panels
+    if not (0.3 * h <= d - c <= 2 * h and abs((c - a) - (e - d)) <= 0.15 * h):
+        return False
+    # One panel or their union must account for the detection itself.
+    if not any((min(r, end) - max(x, l)) >= 0.70 * max(w, end - l) for l, end in (*panels, (a, e))):
+        return False
+    if np.max(np.abs(color[a:c].mean(axis=0) - color[d:e].mean(axis=0))) > 12:
+        return False
+    gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    count = _bars(gray[:, a:c])
+    return count > 0 and count == _bars(gray[:, d:e])

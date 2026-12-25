@@ -145,6 +145,95 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(_rows(self.folder, "rechecks")[0]["face_focus_windows"], 0)
         self.assertIn("人脸局部复检 2 个窗口，补充检出 1 个框", "\n".join(_media(stats, "test")))
 
+    def test_plate_edge_review_is_counted_once_without_hiding_policy_evidence(self):
+        from vdc.media.detect import Detections
+        from vdc.report import _media
+
+        box = [0, 9, 85, 55]
+        hint = {**_hit("plate", box), "pass": "detail", "score": 0.52}
+        hits = Detections()
+        hits.edge_windows = 1
+        hits.plate_edges = [hint]
+        self.model.settings = {
+            "opencv": "test",
+            "detail": True,
+            "plate_edge": {"version": 1},
+            "face_score": 0.65,
+            "plate_score": 0.5,
+        }
+        asset = self.scan(hits, hits)
+        stats, checks = self.render()
+        self.assertEqual(asset["observed"], {"plate_short_px": 46})
+        self.assertEqual(checks["A"]["observed"], asset["observed"])
+        for call in self.model.detect.call_args_list:
+            self.assertTrue(call.kwargs["still"])
+            self.assertFalse(call.kwargs.get("masked"))
+        self.assertEqual(stats["counts"]["plate"], 0)
+        self.assertEqual(stats["counts"]["plate_edge_windows"], 1)
+        self.assertEqual(stats["counts"]["plate_edge_reviews"], 1)
+        self.assertEqual(stats["counts"]["possible_residuals"], 0)
+        self.assertEqual(_rows(self.folder, "actions")[0]["masks"], [])
+        self.assertEqual(_rows(self.folder, "findings")[0]["detections"], [])
+        for file in ("coverage", "rechecks"):
+            self.assertEqual(_rows(self.folder, file)[0]["plate_edges"], [hint])
+        (issue,) = _rows(self.folder, "issues")
+        self.assertEqual(issue["plate_edges"], [box])
+        self.assertIn("plate_edge_review", issue["reasons"])
+        self.assertEqual(stats["review_index"]["A"]["plate_edge_review"]["frames"], 1)
+        self.assertIn("车牌贴边大框待核对", "\n".join(_media(stats, "test")))
+
+    def test_edge_check_cannot_downgrade_a_residual_after_masking(self):
+        from vdc.media.detect import Detections
+
+        src = Detections([_hit("face", [10, 10, 30, 30])])
+        src.plate_edges = [_hit("plate", [0, 8, 78, 43])]
+        self.scan(src, [_hit("plate", [0, 8, 78, 43])])
+        stats, _ = self.render()
+        self.assertTrue(self.model.detect.call_args.kwargs["still"])
+        self.assertTrue(self.model.detect.call_args.kwargs["masked"])
+        self.assertEqual(stats["counts"]["possible_residuals"], 1)
+        (issue,) = _rows(self.folder, "issues")
+        self.assertIn("possible_residual", issue["reasons"])
+        self.assertIn("plate_edge_review", issue["reasons"])
+
+    def test_edge_check_is_never_enabled_for_video_frames(self):
+        self.clip()
+        self.scan(*([[]] * 6))
+        self.render()
+        self.assertEqual([c.kwargs["still"] for c in self.model.detect.call_args_list], [False] * 6)
+
+    def test_plate_edge_rescues_keep_band_margins_and_distinct_provenance(self):
+        from vdc.media.detect import Detections
+        from vdc.report import _media
+
+        tight = {**_hit("plate", [27, 35, 58, 46]), "pass": "edge_focus", "band": [8, 35, 74, 47]}
+        wide = {**_hit("plate", [0, 7, 83, 27]), "pass": "edge_scale"}
+        hits = Detections([tight, wide])
+        hits.edge_windows = 1
+        hits.focus_windows = 2
+        self.model.settings.update(opencv="test", detail=False, face_score=0.65, plate_score=0.5)
+        self.scan(hits, [])
+        stats, _ = self.render()
+        self.assertEqual(stats["counts"]["plate_edge_focus_hits"], 1)
+        self.assertEqual(stats["counts"]["plate_edge_scale_hits"], 1)
+        masks = _rows(self.folder, "actions")[0]["masks"]
+        self.assertEqual([m["pass"] for m in masks], ["edge_focus", "edge_scale"])
+        self.assertEqual(masks[0]["target"], tight["box"])
+        self.assertLessEqual(masks[0]["box"][0], 8)
+        self.assertGreaterEqual(masks[0]["box"][2], 74)
+        self.assertIn("小车牌局部确认 1 个", "\n".join(_media(stats, "digest")))
+
+    def test_still_face_margin_is_not_reported_as_a_plate_extension(self):
+        self.scan([{**_hit("face", [12, 9, 27, 29]), "pass": "detail"}], [])
+        stats, _ = self.render()
+        self.assertEqual(stats["counts"]["plate_extensions"], 0)
+        self.assertEqual(stats["counts"]["face_extensions"], 1)
+        (action,) = _rows(self.folder, "actions")
+        (mask,) = action["masks"]
+        self.assertEqual(mask["face_margin"], "narrow")
+        self.assertEqual(mask["base_mask"], [8, 5, 31, 33])
+        self.assertEqual(mask["box"], [7, 5, 32, 33])
+
     def test_plate_reinspection_provenance_survives_render_and_report(self):
         from vdc.media.detect import Detections
         from vdc.report import _media
@@ -183,7 +272,11 @@ class PipelineTests(unittest.TestCase):
 
     def test_bar_pattern_is_visible_for_review_without_becoming_a_detection(self):
         from vdc.media.detect import Detections
+        from vdc.report import _media
 
+        self.model.settings.update(
+            opencv="test", detail=True, plate_score=0.5, face_score=0.65, plate_focus={"version": 2}
+        )
         hits = Detections()
         hits.patterns = [[12, 15, 82, 32]]
         asset = self.scan(hits, hits)
@@ -197,6 +290,37 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("repeated_pattern", issue["reasons"])
         self.assertEqual(issue["plate_patterns"], hits.patterns)
         self.assertEqual(issue["recheck_boxes"], [])
+        # Integrity checks regenerate old reports byte for byte.
+        self.assertIn(
+            "原件有 1 帧的局部复检与重复条纹混淆。相关候选未自动遮盖，请对照原件检查，确认是车牌时补框。",
+            _media(stats, "digest"),
+        )
+
+    def test_twin_grille_review_preserves_model_evidence_and_policy_dimensions(self):
+        from vdc.media.detect import Detections
+        from vdc.report import _media
+
+        self.model.settings.update(
+            opencv="test",
+            detail=True,
+            plate_score=0.5,
+            face_score=0.65,
+            plate_focus={"version": 2},
+            plate_still_grilles="twin-v1",
+        )
+        hits = Detections()
+        row = {**_hit("plate", [12, 15, 82, 32]), "pass": "full"}
+        hits.patterns = [row["box"]]
+        hits.pattern_hits = [row]
+        asset = self.scan(hits, hits)
+        stats, _ = self.render()
+        self.assertEqual(asset["observed"], {"plate_short_px": 17})
+        self.assertEqual(stats["counts"]["plate"], 0)
+        self.assertEqual(stats["counts"]["masks"], 0)
+        self.assertEqual(_rows(self.folder, "coverage")[0]["plate_pattern_hits"], [row])
+        self.assertEqual(_rows(self.folder, "rechecks")[0]["plate_pattern_hits"], [row])
+        self.assertEqual(_rows(self.folder, "issues")[0]["plate_patterns"], hits.patterns)
+        self.assertIn("成对格栅待核对框 1 个", "\n".join(_media(stats, "digest")))
 
     def test_no_hit_still_flattens_hidden_pixels_and_removes_metadata(self):
         image = Image.new("RGBA", (96, 64), (200, 80, 10, 0))

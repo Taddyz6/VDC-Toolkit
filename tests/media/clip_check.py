@@ -45,7 +45,7 @@ def check_clip(case, suite, start, stop, *, kind, detail, expected_pass=None):
         actions, findings = io.StringIO(), io.StringIO()
         with ThreadPoolExecutor(max_workers=1) as worker:
             for i, frame in enumerate(pixels):
-                hits = detector.detect(frame, worker=worker)
+                hits = detector.detect(frame, worker=worker, still=False)
                 for hit in hits:
                     case.assertGreaterEqual(hit["score"], detector.settings[hit["kind"] + "_score"])
                 findings.write(json.dumps({"frame": i, "asset_id": "A", "detections": hits}) + "\n")

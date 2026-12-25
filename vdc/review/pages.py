@@ -31,6 +31,7 @@ def _records(folder, key, start, stop):
                         "reasons": [],
                         "drops": [],
                         "patterns": [],
+                        "plateEdges": [],
                         "uncovered": [],
                         "remaining": [],
                     }
@@ -40,6 +41,7 @@ def _records(folder, key, start, stop):
                         remaining=row["recheck_boxes"],
                         drops=row.get("count_drops", []),
                         patterns=row.get("plate_patterns", []),
+                        plateEdges=row.get("plate_edges", []),
                     )
     if list(frames) != list(range(start, stop)):
         raise ValueError("预览帧与处理记录无法对齐。")

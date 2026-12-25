@@ -139,7 +139,7 @@ def _columns(name, headers, rows, notes, data):
 
 
 def _analyze(
-    files: dict[str, bytes], comments: dict, layout: dict
+    files: dict[str, bytes], comments: dict, layout: dict, *, orders_only=False
 ) -> tuple[Inputs, list[str], dict[str, int]]:
     """Inspect every header. Don't use an invalid master to resolve foreign keys."""
     data = Inputs({}, {}, {}, {}, {}, layout)
@@ -148,7 +148,10 @@ def _analyze(
     for name in TABLES:
         before = len(issues)
         try:
-            headers, rows = csv_rows(files[name + ".csv"], name)
+            blank_events = name == "faults" and orders_only
+            headers, rows = csv_rows(files[name + ".csv"], name, allow_empty=blank_events)
+            if blank_events and (rows or headers != ["order_id", "fault_code", "elapsed_seconds"]):
+                raise ValueError("仅工单模式的故障表只能包含约定表头。")
         except ValueError as error:
             issues.append(str(error))
             continue
@@ -250,7 +253,12 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
     job, sources = read_job(job_path)
     if "inputs" in job:
         raise ValueError("inspect 只检查工单，影像请使用 run。")
-    data, issues, counts = _analyze(sources, job.get("comments", {}), layout_for(job))
+    data, issues, counts = _analyze(
+        sources,
+        job.get("comments", {}),
+        layout_for(job),
+        orders_only=job.get("internal", {}).get("orders_only", False),
+    )
     details = {}
     linked = len(set(data.order_vehicles.values())) if not issues else None
     assessment = assess(job, sources.get(RECORD), data if not issues else None)
@@ -270,8 +278,21 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
     }
 
 
-def load_tables(files: dict[str, bytes], comments: dict, *, layout=None) -> Inputs:
-    data, issues, _ = _analyze(files, comments, OUTPUT if layout is None else layout)
+def load_job_tables(sources: dict, job: dict) -> Inputs:
+    return load_tables(
+        sources,
+        job.get("comments", {}),
+        layout=layout_for(job),
+        orders_only=job.get("internal", {}).get("orders_only", False),
+    )
+
+
+def load_tables(
+    files: dict[str, bytes], comments: dict, *, layout=None, orders_only=False
+) -> Inputs:
+    data, issues, _ = _analyze(
+        files, comments, OUTPUT if layout is None else layout, orders_only=orders_only
+    )
     if issues:
         raise ValueError(issues[0])
     return data

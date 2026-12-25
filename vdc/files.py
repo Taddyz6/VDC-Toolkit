@@ -68,7 +68,7 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
             "retain",
         }
     optional = {"rule_facts", "corrections"} | (
-        set() if media else {"comments", "note_profile", "request"}
+        set() if media else {"comments", "note_profile", "request", "internal"}
     )
     if not required <= job.keys() or job.keys() - required - optional:
         raise ValueError("任务字段缺失或未支持，请对照示例清单。")
@@ -113,11 +113,13 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
     files = {name: read_file(path.parent / name) for name in FILENAMES}
     approval = path.parent / RECORD
     if approval.exists() or approval.is_symlink():
+        if "internal" in job:
+            raise ValueError("内部复核任务不可关联外发批准记录。")
         files[RECORD] = read_file(approval)
     return job, {"job.json": raw, **files}
 
 
-def csv_rows(raw: bytes, table: str) -> tuple[list[str], list[list[str]]]:
+def csv_rows(raw: bytes, table: str, *, allow_empty=False) -> tuple[list[str], list[list[str]]]:
     try:
         body = raw.decode("utf-8-sig")
         if "\x00" in body:
@@ -131,7 +133,7 @@ def csv_rows(raw: bytes, table: str) -> tuple[list[str], list[list[str]]]:
             if len(row) != len(headers):
                 raise ValueError(f"{table} 数据行 {i} 的列数与表头不符。")
             rows.append(row)
-        if not rows:
+        if not rows and not allow_empty:
             raise ValueError(f"{table} 没有数据行。")
         return headers, rows
     except (UnicodeError, csv.Error):

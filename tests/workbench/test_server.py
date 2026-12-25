@@ -1,0 +1,179 @@
+import io
+import json
+import re
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+
+from vdc.workbench.board import Board
+from vdc.workbench.samples import EXAMPLE
+
+
+def service():
+    return {"kind": "service", "authorized": True, "business": "biz01", "compliance": "audit01"}
+
+
+URL = "http://127.0.0.1:8765"
+
+
+@unittest.skipUnless(find_spec("werkzeug"), "Optional web dependencies required")
+class HttpTests(unittest.TestCase):
+    def setUp(self):
+        from werkzeug.test import Client
+
+        from vdc.workbench.server import Web
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.board = Board(Path(tmp.name) / "test")
+        self.addCleanup(self.board.close)
+
+        class LocalClient(Client):
+            def run_wsgi_app(self, environ, buffered=False):
+                environ.setdefault("REMOTE_ADDR", "127.0.0.1")
+                return super().run_wsgi_app(environ, buffered=buffered)
+
+        self.web = Web(self.board, Path(tmp.name))
+        self.client = LocalClient(self.web)
+        self.shell = self.client.get("/", base_url=URL)
+        self.token = re.search(r'name="vdc-token" content="([^"]+)"', self.shell.text)[1]
+        self.headers = {"X-VDC-Token": self.token}
+        self.signin("apply01")
+
+    def signin(self, user):
+        resp = self.post("/api/login", json={"code": self.web.logins.codes[user]})
+        self.assertEqual(resp.status_code, 200)
+        self.headers["X-VDC-Session"] = resp.json["session"]
+
+    def test_role_login_logout_and_static_separation(self):
+        self.assertEqual(self.get("/static/portal.html").status_code, 404)
+        self.assertEqual(self.get("/api/status").json["me"]["id"], "apply01")
+        for code in self.web.logins.codes.values():
+            self.assertNotIn(code, self.shell.text)
+        self.assertEqual(self.post("/api/logout").status_code, 200)
+        self.assertEqual(self.get("/api/tasks").status_code, 401)
+        self.headers.pop("X-VDC-Session")
+        self.assertEqual(self.get("/api/status").status_code, 401)
+        self.assertEqual(self.post("/api/login", json={"code": "biz01"}).status_code, 401)
+        self.assertEqual(
+            self.post(
+                "/api/login", json={"code": self.web.logins.codes["apply01"], "role": "business"}
+            ).status_code,
+            401,
+        )
+        self.signin("biz01")
+        self.assertEqual(self.get("/api/status").json["assignees"], {})
+        self.assertEqual(self.get("/api/sample/service").status_code, 403)
+        self.assertEqual(self.post("/api/tasks").status_code, 403)
+
+    def get(self, url, **extra):
+        return self.client.get(url, base_url=URL, headers=self.headers, **extra)
+
+    def post(self, url, **extra):
+        return self.client.post(url, base_url=URL, headers=self.headers, **extra)
+
+    def test_origin_token_host_and_static_boundaries(self):
+        self.assertEqual(self.shell.status_code, 200)
+        self.assertIn("no-store", self.shell.headers["Cache-Control"])
+        self.assertIn("frame-ancestors 'none'", self.shell.headers["Content-Security-Policy"])
+        self.assertEqual(self.client.get("/api/tasks", base_url=URL).status_code, 403)
+        self.assertEqual(
+            self.client.get("/", base_url="http://untrusted.test:8765").status_code, 403
+        )
+        self.assertEqual(
+            self.get("/api/tasks", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code, 403
+        )
+        self.assertEqual(
+            self.get(
+                "/api/tasks", environ_overrides={"HTTP_ORIGIN": "https://untrusted.test"}
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get("/api/tasks", base_url=URL, headers={"X-VDC-Token": "bad"}).status_code,
+            403,
+        )
+        for url in (
+            "/source",
+            "/../vdc/cli.py",
+            "/work/workbench",
+            "/static/../server.py",
+            "/api/export",
+            "/api/tasks/fake/../../source",
+        ):
+            self.assertEqual(self.get(url).status_code, 404)
+        for url in ("/static/app.js", "/static/style.css", "/static/review.js"):
+            r = self.get(url)
+            self.assertEqual(r.status_code, 200)
+            self.assertNotIn(self.token, r.text)
+        self.assertEqual(self.get("/api/tasks").json["tasks"], [])
+        self.assertEqual(self.get("/api/sample/service").data, EXAMPLE)
+        self.assertTrue(self.get("/api/status").json["local"])
+
+    def test_real_http_contract_and_safe_failures(self):
+        response = self.post(
+            "/api/tasks",
+            data={
+                "config": json.dumps(service()),
+                "sheet": (io.BytesIO(EXAMPLE), "../../sensitive.csv"),
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        key = response.json["id"]
+        url = "/api/tasks/" + key
+        self.board.wait(key, 10)
+        item = self.get(url).json
+        self.assertEqual(item["state"], "SCOPE")
+        payload = {
+            "seq": item["seq"],
+            "revision": None,
+            "decision": "approve",
+            "confirmed": True,
+        }
+        self.assertEqual(self.post(url + "/scope", json=payload).status_code, 403)
+        self.signin("audit01")
+        self.assertEqual(self.get(url).status_code, 404)
+        self.assertEqual(self.get("/api/tasks").json["tasks"], [])
+        self.signin("biz01")
+        self.assertTrue(self.get(url).json["mine"])
+        self.assertEqual(
+            self.post(url + "/scope", json=payload | {"actor": "apply01"}).status_code, 403
+        )
+        self.assertTrue(self.post(url + "/scope", json=payload).status_code < 300)
+        self.assertEqual(self.post(url + "/scope", json=payload).status_code, 409)
+        self.board.wait(key, 10)
+        item = self.get(url).json
+        self.assertEqual(item["state"], "BUSINESS")
+        self.assertNotIn("sensitive.csv", str(item))
+        self.assertNotIn("19900000001", str(item))
+        self.assertNotIn(str(self.board.root), str(item))
+        self.assertEqual(self.get(url + "/preview").status_code, 405)
+        self.assertEqual(
+            self.post(url + "/review", data=b"{}", content_type="text/plain").status_code, 415
+        )
+        self.assertEqual(
+            self.post(url + "/review", data=b"{}", content_type="application/json").status_code, 409
+        )
+        self.assertEqual(self.post(url + "/export", json=payload).status_code, 404)
+        self.assertEqual(self.get("/api/tasks").json["tasks"][0]["id"], key)
+
+    def test_reject_spoofed_uploads_duplicate_fields_and_invalid_json(self):
+        for data in (
+            {"config": json.dumps(service()), "sheet": (io.BytesIO(b"secret"), "secret.exe")},
+            {"config": [json.dumps(service())] * 2, "sheet": (io.BytesIO(EXAMPLE), "secret.csv")},
+            {
+                "config": json.dumps(service()),
+                "path": "secret",
+                "sheet": (io.BytesIO(EXAMPLE), "secret.csv"),
+            },
+            {"config": json.dumps(service()), "sheet": (io.BytesIO(b"secret"), "secret.csv")},
+            {
+                "config": '{"actor":"secret","actor":"dup"}',
+                "sheet": (io.BytesIO(EXAMPLE), "secret.csv"),
+            },
+        ):
+            res = self.post("/api/tasks", data=data)
+            self.assertEqual(res.status_code, 400)
+            self.assertNotIn("secret", res.text)
+        self.assertEqual(self.board.tasks("apply01"), [])

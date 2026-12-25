@@ -75,6 +75,21 @@ def _positive(n):
 
 def layout_for(job: dict) -> dict:
     """The request only narrows a fixed safe schema and retains required links."""
+    if "internal" in job:
+        options = job["internal"]
+        if (
+            "request" in job
+            or not isinstance(options, dict)
+            or options.keys() != {"orders_only", "omit"}
+            or type(options["orders_only"]) is not bool
+            or not isinstance(options["omit"], list)
+            or not all(k in OPTIONAL_OUTPUT.values() for k in options["omit"])
+            or len(set(options["omit"])) != len(options["omit"])
+        ):
+            raise ValueError("内部复核只允许收窄可选输出，不可同时提交外发申请。")
+        return {
+            name: [k for k in fields if k not in options["omit"]] for name, fields in OUTPUT.items()
+        }
     if "request" not in job:
         return OUTPUT
     request = job["request"]

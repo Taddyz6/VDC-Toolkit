@@ -1,0 +1,263 @@
+"""Loopback-only WSGI application. No debug endpoints, directory serving or cloud clients."""
+
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+from importlib.util import find_spec
+from pathlib import Path
+from threading import BoundedSemaphore
+
+from werkzeug.exceptions import HTTPException
+from werkzeug.serving import WSGIRequestHandler, make_server
+from werkzeug.wrappers import Request, Response
+
+from .. import __version__
+from ..files import parse_json
+from ..media.models import prepare
+from .access import Denied, Hidden, Roster
+from .board import Board
+from .intake import MAX_UPLOAD, MIB, Upload
+from .login import Logins, Unauthorized
+from .records import KEY, Conflict
+from .samples import example
+from .worker import safe_issue
+
+STATIC = Path(__file__).with_name("static")
+ASSETS = {
+    "/": ("index.html", "text/html"),
+    "/static/style.css": ("style.css", "text/css"),
+    "/static/app.js": ("app.js", "text/javascript"),
+    "/static/ui.js": ("ui.js", "text/javascript"),
+    "/static/intake.js": ("intake.js", "text/javascript"),
+    "/static/workflow.js": ("workflow.js", "text/javascript"),
+    "/static/review.js": ("review.js", "text/javascript"),
+}
+ACTIONS = {
+    "scope",
+    "review",
+    "cancel",
+    "retry",
+    "archive",
+    "preview",
+    "correct",
+    "narrow",
+    "supplement",
+    "purge",
+}
+SAMPLE_TYPES = {"csv": "text/csv", "png": "image/png", "mp4": "video/mp4"}
+ALLOWED = "127.0.0.1"
+
+
+def reply(data, status=200):
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return Response(body, status=status, mimetype="application/json")
+
+
+def error(status, detail):
+    return reply({"error": detail}, status)
+
+
+class LocalRequest(Request):
+    max_content_length = MAX_UPLOAD + 2 * MIB
+    max_form_memory_size = 256 * 1024
+    max_form_parts = 54
+
+
+class Web:
+    def __init__(self, board, fixtures):
+        self.board, self.fixtures = board, fixtures
+        self.logins = Logins(board.roster)
+        self.secret = secrets.token_hex(32)
+        self.slots = BoundedSemaphore(2)
+        self.status = self.capabilities()
+
+    def capabilities(self):
+        media = all(find_spec(name) is not None for name in ("numpy", "PIL", "cv2", "av"))
+        if media:
+            try:
+                prepare(self.board.worker.models, fetch=False)
+            except (OSError, ValueError):
+                media = False
+        return {
+            "local": True,
+            "version": __version__,
+            "media": media,
+            "examples": media
+            and all((self.fixtures / key).is_file() for key in ("astro.png", "cplate.png")),
+            "rules": bool(shutil.which(self.board.worker.opa)),
+        }
+
+    def _local(self, req):
+        host = req.environ.get("HTTP_HOST", "")
+        port = req.environ["SERVER_PORT"]
+        origin = req.headers.get("Origin")
+        return (
+            req.remote_addr == ALLOWED
+            and host in (f"{ALLOWED}:{port}", f"localhost:{port}")
+            and (origin is None or origin == f"http://{host}")
+        )
+
+    def _upload(self, req, user):
+        self._require_applicant(user)
+        if req.mimetype != "multipart/form-data":
+            return error(415, "请使用文件上传表单。")
+        options = req.form.getlist("config")
+        if len(options) != 1 or set(req.form) != {"config"} or len(options[0]) > 4096:
+            return error(400, "任务申请信息不完整或重复。")
+        config = parse_json(options[0].encode("utf-8"))
+        parent = config.pop("parent", None)
+        uploads = [Upload(k, f.filename or "", f.stream) for k, f in req.files.items(multi=True)]
+        if config.get("rules") and not self.status["rules"]:
+            return error(400, "未检测到本机 OPA，不能执行规则核对。")
+        if config.get("kind") in ("image", "video") and not self.status["media"]:
+            return error(400, "请核对本机影像组件和两份离线权重。")
+        return reply(self.board.submit(config, uploads, parent=parent, user=user), 202)
+
+    def _require_applicant(self, user):
+        if self.board.roster.identity(user)["role"] != "applicant":
+            raise Denied
+
+    def _api(self, req):
+        path, method = req.path, req.method
+        if path == "/api/login" and method == "POST":
+            if req.mimetype != "application/json":
+                return error(415, "请提交本机登录码。")
+            req.max_content_length = 4096
+            data = parse_json(req.get_data(cache=False))
+            return reply({"session": self.logins.enter(data)})
+        session = req.headers.get("X-VDC-Session", "")
+        user = self.logins.resolve(session)
+        if path == "/api/logout" and method == "POST":
+            self.logins.leave(session)
+            return reply({"signed_out": True})
+        if method == "GET":
+            if path == "/api/status":
+                return reply(self.status | self.board.roster.profile(user))
+            if path == "/api/tasks":
+                return reply({"tasks": self.board.tasks(user)})
+            if match := re.fullmatch(r"/api/sample/(service|image|video)", path):
+                self._require_applicant(user)
+                ext, blob = example(match[1], self.fixtures)
+                response = Response(blob, mimetype=SAMPLE_TYPES[ext])
+                response.headers["Content-Disposition"] = f'attachment; filename="example.{ext}"'
+                return response
+        if path == "/api/tasks" and method == "POST":
+            return self._upload(req, user)
+        match = re.fullmatch(r"/api/tasks/(" + KEY.pattern + r")(?:/([a-z]+))?", path)
+        if match:
+            key, action = match.groups()
+            if not action and method == "GET":
+                return reply(self.board.detail(key, user))
+            if action in ACTIONS:
+                if method != "POST":
+                    return error(405, "需要明确提交操作。")
+                if req.mimetype != "application/json":
+                    return error(415, "请使用 JSON 提交本次操作。")
+                req.max_content_length = 64 * 1024
+                data = parse_json(req.get_data(cache=False))
+                return reply(self.board.action(key, action, data, user=user))
+        return error(404, "没有这个本地接口。")
+
+    def dispatch(self, req):
+        if not self._local(req):
+            return error(403, "此工作台只接受同源本机请求。")
+        if req.path in ASSETS and req.method == "GET":
+            name, mime = ASSETS[req.path]
+            text = (STATIC / name).read_text("utf-8")
+            if name == "index.html":
+                text = text.replace("__VDC_TOKEN__", self.secret)
+            return Response(text, mimetype=mime)
+        token = req.headers.get("X-VDC-Token", "")
+        if not token.isascii() or not hmac.compare_digest(token, self.secret):
+            return error(403, "本地会话已变化，请刷新页面。")
+        if req.path in ("/api/tasks", "/api/status") and req.method == "GET":
+            return self._api(req)
+        if not self.slots.acquire(timeout=10):
+            return error(503, "本机正在处理其他文件，请稍后重试。")
+        try:
+            return self._api(req)
+        finally:
+            self.slots.release()
+
+    @LocalRequest.application
+    def __call__(self, req):
+        try:
+            response = self.dispatch(req)
+        except Conflict as exc:
+            response = error(409, str(exc))
+        except Unauthorized:
+            response = error(401, "登录码或会话已失效，请从本机角色入口重新登录。")
+        except Hidden as exc:
+            response = error(404, str(exc))
+        except Denied as exc:
+            response = error(403, str(exc))
+        except HTTPException as exc:
+            response = error(exc.code or 400, "上传内容过大或请求格式不正确。")
+        except ValueError as exc:
+            response = error(400, safe_issue(exc))
+        except Exception:  # noqa: BLE001 - don't serve SQL, file paths or raw input on error
+            response = error(500, "本机操作未完成，请检查可用空间、依赖和任务状态。")
+        response.headers.update(
+            {
+                "Cache-Control": "private, no-store, max-age=0",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Content-Security-Policy": (
+                    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                    "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+                ),
+            }
+        )
+        return response
+
+
+class QuietHandler(WSGIRequestHandler):
+    timeout = 90
+
+    def log(self, *args, **kwargs):
+        # Never log user-controlled names, actor codes or request paths.
+        pass
+
+
+def serve(args):
+    if not 1024 <= args.port <= 65535:
+        raise ValueError("本地端口需在 1024 至 65535 之间。")
+    os.umask(0o077)
+    board = Board(args.root, models=args.models, opa=args.opa, roster=Roster.load(args.roster))
+    try:
+        app = Web(board, args.fixtures)
+        with (
+            make_server(
+                ALLOWED,
+                args.port,
+                app,
+                threaded=True,
+                request_handler=QuietHandler,
+            ) as server,
+            app.logins.launcher(board.root, args.port) as page,
+        ):
+            print(f"本地复核工作台  http://{ALLOWED}:{args.port}/", flush=True)
+            print(f"本机角色入口（含登录码，请勿分享）  {page}", flush=True)
+            missing = board.missing_assignments()
+            if missing:
+                print(
+                    f"有 {missing} 项历史任务缺少人员指派或与名册不符。请核对原名册，未自动改派。",
+                    flush=True,
+                )
+            print("仅本机内审，按 Ctrl+C 停止。正在处理的任务将请求取消。", flush=True)
+            if args.open:
+                import webbrowser
+
+                webbrowser.open(page.resolve().as_uri())
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+    finally:
+        board.close()
+    return 0

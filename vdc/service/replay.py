@@ -70,7 +70,11 @@ def _read_output(path, data, tables, issues):
     for name in TABLES:
         table = tables[name]
         try:
-            fields, values = csv_rows(read_file(path / f"{name}.csv"), name)
+            fields, values = csv_rows(
+                read_file(path / f"{name}.csv"),
+                name,
+                allow_empty=name == "faults" and not data.tables[name],
+            )
         except (OSError, ValueError):
             issues.append(f"{name} 表缺失、表头或数据行无效")
             continue

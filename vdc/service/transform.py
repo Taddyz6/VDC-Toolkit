@@ -96,7 +96,9 @@ def check_originals(data: Inputs, outputs: dict[str, list[dict]]) -> None:
 def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data: Inputs) -> None:
     output = {}
     for name in TABLES:
-        fields, rows = csv_rows(files[name + ".csv"], name)
+        fields, rows = csv_rows(
+            files[name + ".csv"], name, allow_empty=name == "faults" and not data.tables[name]
+        )
         if fields != data.layout[name]:
             raise ValueError(f"{name} 输出列与允许清单不符。")
         records = [dict(zip(fields, r, strict=True)) for r in rows]

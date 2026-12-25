@@ -1,0 +1,330 @@
+// Render uploaded and returned data exclusively as text nodes.
+const token = document.querySelector('meta[name="vdc-token"]').content;
+export const $ = (id) => document.getElementById(id);
+export const kinds = { service: "售后工单", image: "路测图片", video: "路测视频" };
+export const names = {
+  vehicles: "车辆表",
+  orders: "工单表",
+  faults: "故障表",
+  vin: "车辆识别代号",
+  vehicle_id: "内部车辆编号",
+  phone: "电话",
+  email: "邮箱",
+  plate: "车牌",
+  address: "地址",
+  owner_name: "姓名",
+  id_card: "身份证号",
+  order_id: "工单号",
+  fault_id: "故障编号",
+  model: "车型",
+  version: "软件版本",
+  fault_code: "故障码",
+  elapsed_seconds: "相对秒数",
+  note: "备注",
+  vehicle_alias: "车辆代号",
+  order_alias: "工单代号",
+  fault_alias: "故障代号",
+  front_image: "前视画面",
+  front_video: "前视视频",
+  relative_time: "相对时间",
+  image: "图片",
+  video: "视频",
+  audio: "音频",
+  subtitle: "字幕",
+  data: "数据流",
+  attachment: "附件",
+  other: "其他",
+  face: "人脸",
+  text: "文字",
+  map: "一致假名化",
+  resolve: "关联匹配",
+  remove: "删除",
+  redact: "敏感片段替换",
+  retain: "原样保留",
+  review: "人工确认",
+  no_match: "未命中",
+  exclude: "不纳入",
+};
+export const label = (key) => names[key] || key || "待确认";
+export const status = {
+  PREFLIGHT: ["预检中", "busy", 0],
+  SCOPE: ["待确认范围", "blue", 1],
+  BLOCKED: ["预检待修正", "amber", 0],
+  QUEUED: ["排队中", "busy", 2],
+  RUNNING: ["脱敏中", "busy", 2],
+  CANCELLING: ["停止中", "busy", 2],
+  BUSINESS: ["待业务复核", "blue", 3],
+  COMPLIANCE: ["待合规复核", "blue", 4],
+  HOLD: ["待核查", "amber", 3],
+  RETURNED: ["已退回", "amber", 1],
+  REVIEWED: ["待归档", "blue", 5],
+  ARCHIVED: ["已归档", "green", 5],
+  FAILED: ["处理失败", "red", 2],
+  INVALID: ["核验异常", "red", 2],
+  INTERRUPTED: ["已中断", "amber", 2],
+  CANCELLED: ["已取消", "gray", 2],
+};
+export const active = (item) => status[item.state][1] === "busy";
+export const idLabel = (item) => item.id.slice(4).toUpperCase();
+export const title = (m) => ({ service: "车机重启复现", image: "路测图片脱敏", video: "路测视频脱敏" })[m.kind];
+export const stepTitles = ["申请预检", "范围确认", "脱敏处理", "业务复核", "合规复核", "内部归档"];
+export const reasons = {
+  scope: "保留范围过宽或用途不符",
+  data: "数据不完整或关联错误",
+  residual: "仍有疑似敏感残留",
+  overmask: "误遮或过度处理",
+  utility: "结果无法满足复现要求",
+  evidence: "缺少证明材料",
+  authority: "处理权限待核对",
+};
+export const cues = {
+  possible_residual: "疑似残留",
+  gap: "断检提示",
+  assisted_gap: "跨帧补框",
+  count_drop: "检出数下降",
+  plate_edge_review: "车牌贴边",
+  repeated_pattern: "重复图案",
+  no_mask: "无自动遮盖",
+  oversized_proposal: "异常大框",
+};
+export function el(tag, cls, ...children) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  for (const x of children.flat())
+    if (x !== null && x !== undefined) node.append(x instanceof Node ? x : document.createTextNode(String(x)));
+  return node;
+}
+export function icon(name) {
+  const ns = "http://www.w3.org/2000/svg",
+    svg = document.createElementNS(ns, "svg"),
+    use = document.createElementNS(ns, "use");
+  svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + name);
+  svg.append(use);
+  return svg;
+}
+export function button(text, callback, cls = "", symbol = null) {
+  const b = el("button", cls, symbol ? icon(symbol) : null, text);
+  b.type = "button";
+  b.addEventListener("click", async () => {
+    if (b.disabled || b.dataset.working) return;
+    b.dataset.working = "true";
+    b.setAttribute("aria-busy", "true");
+    try {
+      await callback(b);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      delete b.dataset.working;
+      b.removeAttribute("aria-busy");
+    }
+  });
+  return b;
+}
+export function input(placeholder = "", value = "", type = "text") {
+  const i = el("input");
+  i.type = type;
+  i.placeholder = placeholder;
+  i.value = value;
+  i.autocomplete = "off";
+  return i;
+}
+export function field(title, node, cls = "") {
+  return el("label", "field " + cls, el("span", "fieldname", title), node);
+}
+export function select(options, value) {
+  const s = el("select");
+  for (const [k, name] of Object.entries(options)) s.add(new Option(name, k));
+  if (value != null) s.value = value;
+  return s;
+}
+export function tick(text, on = false) {
+  const i = input("", "", "checkbox");
+  i.checked = on;
+  return { i, box: el("label", "tick", i, el("span", "", text)) };
+}
+export function notice(head, body, type = "blue", extra = null) {
+  return el(
+    "div",
+    "notice " + type,
+    icon(type === "green" ? "check" : "info"),
+    el("div", "grow", el("strong", "", head), body ? el("p", "", body) : null),
+    extra,
+  );
+}
+export function badge(m) {
+  const [caption, type] = status[m.state];
+  return el("span", "badge " + type, caption);
+}
+export function table(headers, rows, cls = "") {
+  const t = el(
+    "table",
+    cls,
+    el(
+      "thead",
+      "",
+      el(
+        "tr",
+        "",
+        headers.map((h) => el("th", "", h)),
+      ),
+    ),
+    el(
+      "tbody",
+      "",
+      rows.map((r) =>
+        el(
+          "tr",
+          "",
+          r.map((x) => el("td", "", x ?? "—")),
+        ),
+      ),
+    ),
+  );
+  const host = el("div", "scroll", t);
+  host.tabIndex = 0;
+  return host;
+}
+export function fmt(date, full = false) {
+  const d = new Date(date),
+    pad = (n) => String(n).padStart(2, "0");
+  return (
+    (full ? d.getFullYear() + "-" : "") +
+    pad(d.getMonth() + 1) +
+    "-" +
+    pad(d.getDate()) +
+    " " +
+    pad(d.getHours()) +
+    ":" +
+    pad(d.getMinutes()) +
+    (full ? ":" + pad(d.getSeconds()) : "")
+  );
+}
+export function steps(index, archived = false, warn = false) {
+  return el(
+    "ol",
+    "steps",
+    stepTitles.map((t, i) => {
+      const done = archived || index > i;
+      const li = el(
+        "li",
+        done ? "done" : i === index ? (warn ? "current warn" : "current") : "",
+        el("span", "stepno", done ? icon("check") : i + 1),
+        el("span", "", t),
+      );
+      if (index === i) li.setAttribute("aria-current", "step");
+      return li;
+    }),
+  );
+}
+export function errorText(e) {
+  return e instanceof TypeError ? "暂时无法连接本机服务，请检查启动窗口后再刷新。" : e.message;
+}
+let timer;
+export function toast(text, error = false) {
+  const node = $("toast");
+  clearTimeout(timer);
+  node.textContent = text;
+  node.className = error ? "bad" : "";
+  node.hidden = false;
+  timer = setTimeout(() => (node.hidden = true), error ? 6000 : 3000);
+}
+const sessionKey = "vdc.local.session";
+export const signedIn = () => Boolean(sessionStorage.getItem(sessionKey));
+export function signOut() {
+  sessionStorage.removeItem(sessionKey);
+  $("workspace").hidden = true;
+  $("modal").close();
+  location.replace("/");
+}
+export async function signIn(code) {
+  sessionStorage.removeItem(sessionKey);
+  const info = await request("login", { code });
+  sessionStorage.setItem(sessionKey, info.session);
+}
+function headers() {
+  const session = sessionStorage.getItem(sessionKey);
+  const result = { "X-VDC-Token": token };
+  if (session) result["X-VDC-Session"] = session;
+  return result;
+}
+function checkSession(status, message) {
+  if (signedIn() && (status === 401 || (status === 403 && message?.includes("本地会话已变化")))) signOut();
+}
+export async function request(path, body, binary = false) {
+  const opts = { headers: headers(), cache: "no-store", credentials: "omit", redirect: "error" };
+  if (body) {
+    opts.method = "POST";
+    opts.body = JSON.stringify(body);
+    opts.headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch("/api/" + path, opts);
+  if (!res.ok) {
+    const err = new Error((await res.json()).error || "请求未完成");
+    err.status = res.status;
+    checkSession(res.status, err.message);
+    throw err;
+  }
+  return binary ? res.blob() : res.json();
+}
+export function upload(data, progress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/tasks");
+    for (const [k, v] of Object.entries(headers())) xhr.setRequestHeader(k, v);
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) progress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      checkSession(xhr.status, xhr.response?.error);
+      xhr.status === 202
+        ? resolve(xhr.response)
+        : reject(Error(xhr.response?.error || "提交失败，请检查上传大小和文件格式。"));
+    };
+    xhr.onerror = () => reject(Error("上传中断，请检查本机服务。"));
+    xhr.send(data);
+  });
+}
+export function modal(title, body, submit = null, action = null, danger = false) {
+  const dialog = $("modal"),
+    buttons = $("dialog-actions"),
+    msg = $("dialog-error");
+  $("dialog-title").textContent = title;
+  $("dialog-body").replaceChildren(body);
+  msg.hidden = true;
+  const close = () => dialog.close(),
+    cancel = button(submit ? "取消" : "知道了", close, submit ? "outline" : "primary");
+  buttons.replaceChildren(cancel);
+  if (submit) {
+    const act = button(
+      submit,
+      async () => {
+        msg.hidden = true;
+        dialog.dataset.working = "true";
+        cancel.disabled = $("close").disabled = true;
+        try {
+          await action();
+          close();
+        } catch (e) {
+          msg.textContent = errorText(e);
+          msg.hidden = false;
+        } finally {
+          delete dialog.dataset.working;
+          cancel.disabled = $("close").disabled = false;
+        }
+      },
+      danger ? "danger" : "primary",
+    );
+    buttons.append(act);
+  }
+  dialog.oncancel = (e) => {
+    if (dialog.dataset.working) e.preventDefault();
+  };
+  dialog.onclose = () => {
+    $("dialog-body").replaceChildren();
+    buttons.replaceChildren();
+  };
+  $("close").onclick = close;
+  dialog.showModal();
+}

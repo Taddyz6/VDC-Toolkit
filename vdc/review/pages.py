@@ -48,10 +48,30 @@ def _records(folder, key, start, stop):
     return frames
 
 
+def thumbnail(image, size):
+    """Bound the combined, encoded preview size, including both comparison channels."""
+    import cv2
+
+    h, w = image.shape[:2]
+    factor = min(1, 1280 / max(w, h))
+    try:
+        if factor < 1:
+            dims = (max(1, round(w * factor)), max(1, round(h * factor)))
+            image = cv2.resize(image, dims, interpolation=cv2.INTER_AREA)
+        ok, binary = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    except cv2.error:
+        raise ValueError("预览图编码失败。") from None
+    if not ok:
+        raise ValueError("预览图编码失败。")
+    encoded = base64.b64encode(binary).decode("ascii")
+    size += len(encoded)
+    if size > _LIMIT:
+        raise ValueError("预览超过 64 MiB，请用 --start 与 --frames 分段。")
+    return encoded, size
+
+
 def _attach(path, asset, frames, channel, size):
     try:
-        import cv2
-
         from ..media.pipeline import _frames
     except ImportError:
         raise ValueError("请先安装影像可选依赖。") from None
@@ -63,22 +83,7 @@ def _attach(path, asset, frames, channel, size):
             count += 1
             if index not in frames:
                 continue
-            h, w = image.shape[:2]
-            factor = min(1, 1280 / max(w, h))
-            try:
-                if factor < 1:
-                    dims = (max(1, round(w * factor)), max(1, round(h * factor)))
-                    image = cv2.resize(image, dims, interpolation=cv2.INTER_AREA)
-                ok, binary = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
-            except cv2.error:
-                raise ValueError("预览图编码失败。") from None
-            if not ok:
-                raise ValueError("预览图编码失败。")
-            encoded = base64.b64encode(binary).decode("ascii")
-            size += len(encoded)
-            if size > _LIMIT:
-                raise ValueError("预览超过 64 MiB，请用 --start 与 --frames 分段。")
-            frames[index][channel] = encoded
+            frames[index][channel], size = thumbnail(image, size)
     if count != asset["frames"]:
         raise ValueError("预览文件帧数变化。")
     return size

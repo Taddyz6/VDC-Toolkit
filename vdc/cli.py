@@ -21,6 +21,15 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--version", action="version", version=__version__)
     commands = cmd.add_subparsers(dest="command", required=True)
 
+    local = commands.add_parser("local", help="启动仅限本机访问的内部复核工作台")
+    local.add_argument("--port", type=int, default=8765)
+    local.add_argument("--open", action="store_true", help="启动成功后打开本机浏览器")
+    local.add_argument("--root", type=Path, default=Path("work/workbench"))
+    local.add_argument("--roster", type=Path, help="本机账号名册 JSON 文件，按三个角色分组")
+    local.add_argument("--models", type=Path, default=DEFAULT_DIR)
+    local.add_argument("--fixtures", type=Path, default=Path(".tools/fixtures"))
+    local.add_argument("--opa", default="opa")
+
     demo = commands.add_parser("demo", help="生成三张合成表并运行，目录必须不存在")
     demo.add_argument("directory", type=Path)
     demo.add_argument("--vehicles", type=int, default=3)
@@ -222,6 +231,13 @@ def execute(args: argparse.Namespace) -> dict:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command == "local":
+            try:
+                from .workbench.server import serve
+            except ImportError:
+                print("本地工作台需要 vdc-toolkit[web] 可选组件。", file=sys.stderr)
+                return 2
+            return serve(args)
         result = execute(args)
     except (OSError, sqlite3.Error, UnicodeError, KeyError, TypeError):
         print("操作已暂停，请核对文件、权限、编码和本地状态库。", file=sys.stderr)

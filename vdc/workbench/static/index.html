@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="vdc-token" content="__VDC_TOKEN__" />
+    <title>数据处理与复核 · VDC Toolkit</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script type="module" src="/static/app.js"></script>
+  </head>
+  <body>
+    <svg aria-hidden="true" class="symbols" width="0" height="0">
+      <symbol id="i-mark" viewBox="0 0 24 24">
+        <path d="M3 6.5 12 2l9 4.5L12 11zM3 11l9 4.5 9-4.5M3 15.5l9 4.5 9-4.5" />
+      </symbol>
+      <symbol id="i-image" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="16" rx="3" />
+        <circle cx="9" cy="9" r="1.6" />
+        <path d="m4 17 4-4 3 3 5-5 5 5" />
+      </symbol>
+      <symbol id="i-video" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="13" height="14" rx="3" />
+        <path d="m16 10 5-3v10l-5-3z" />
+      </symbol>
+      <symbol id="i-service" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="16" rx="3" />
+        <path d="M3 10h18M9 10v10M3 15h18" />
+      </symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <path d="M7 10V7a5 5 0 0110 0v3M12 14v3" />
+        <rect x="4" y="10" width="16" height="11" rx="3" />
+      </symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18" /></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5M12 7.5V8" />
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24">
+        <rect x="4" y="3" width="16" height="18" rx="3" />
+        <path d="M8 8h8M8 12h8M8 16h5" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24">
+        <path d="M12 16V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5" />
+      </symbol>
+      <symbol id="i-file" viewBox="0 0 24 24">
+        <path d="M5 4a2 2 0 0 1 2-2h7l5 5v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM14 2v6h5M8 12h8M8 16h5" />
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M3 11a9 9 0 0 1 15-6l3 3M21 3v5h-5M21 13a9 9 0 0 1-15 6l-3-3M3 21v-5h5" />
+      </symbol>
+      <symbol id="i-time" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </symbol>
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="6.5" />
+        <path d="m15 15 6 6" />
+      </symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24">
+        <path d="M2 12q10-16 20 0-10 16-20 0Z" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="i-flow" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7" height="6" rx="1" />
+        <rect x="14" y="15" width="7" height="6" rx="1" />
+        <path d="M6 9v6q0 3 3 3h5M10 6h5q3 0 3 3v6" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4" /></symbol>
+    </svg>
+    <header>
+      <div class="wrap between">
+        <div class="brand row">
+          <span class="logo">
+            <svg aria-hidden="true"><use href="#i-mark" /></svg>
+          </span>
+          VDC Toolkit
+          <small>汽车数据合规</small>
+        </div>
+        <div class="row">
+          <span id="live" role="status">本机登录</span>
+          <span id="identity" hidden></span>
+          <button id="help" hidden>
+            <svg aria-hidden="true"><use href="#i-info" /></svg>
+            使用说明
+          </button>
+          <button id="logout" hidden>退出</button>
+        </div>
+      </div>
+    </header>
+    <section id="signin" class="wrap" hidden>
+      <form class="card" id="login-form" autocomplete="off">
+        <span class="scope-tag"
+          ><svg aria-hidden="true"><use href="#i-lock" /></svg>仅限本机访问</span
+        >
+        <h1>登录复核工作台</h1>
+        <p class="muted">在启动窗口提示的“本机角色入口.html”中点击对应账号，或在这里输入该账号的登录码。</p>
+        <label class="field"
+          ><span class="fieldname">本机登录码</span>
+          <input
+            id="local-code"
+            type="password"
+            placeholder="输入本次启动生成的登录码"
+            autocomplete="off"
+            required
+            maxlength="128"
+          />
+        </label>
+        <p id="login-error" role="alert" hidden></p>
+        <button id="login" class="primary" type="submit">进入我的工作台</button>
+        <p class="note">服务重启后请重新打开入口文件。请勿分享登录码。</p>
+      </form>
+    </section>
+    <main id="workspace" class="wrap" hidden>
+      <div class="page-title between">
+        <div>
+          <h1>数据处理与复核</h1>
+          <p class="muted" id="subheading">本地工作台 · 仅供内部复核</p>
+        </div>
+        <button class="primary" id="new" disabled>
+          <svg aria-hidden="true"><use href="#i-plus" /></svg>
+          新建任务
+        </button>
+      </div>
+      <div id="connection" hidden role="alert"></div>
+      <div class="layout">
+        <aside class="card">
+          <div class="between sidebar-title">
+            <h2>
+              我的任务
+              <span id="count"></span>
+            </h2>
+            <button id="refresh" class="icon" title="刷新任务列表" aria-label="刷新任务列表">
+              <svg aria-hidden="true"><use href="#i-refresh" /></svg>
+            </button>
+          </div>
+          <div id="filters" aria-label="按流程筛选"></div>
+          <label class="search">
+            <svg aria-hidden="true"><use href="#i-search" /></svg>
+            <input type="search" id="search" aria-label="搜索任务" placeholder="搜索编号、类型或经办账号" />
+          </label>
+          <div id="tasks" aria-label="任务"></div>
+          <section id="examples" hidden>
+            <h3>用样例体验流程</h3>
+            <p class="muted">载入后可检查申请内容，再提交预检。</p>
+            <div id="sample-cards"></div>
+          </section>
+          <div class="footnote row">
+            <svg aria-hidden="true"><use href="#i-lock" /></svg>
+            <span>文件保存在本机，不提供外发。</span>
+          </div>
+        </aside>
+        <article id="desk" class="card" aria-label="当前任务" tabindex="-1">
+          <div class="loading">正在读取本机任务…</div>
+        </article>
+      </div>
+    </main>
+    <footer class="wrap between">
+      <span id="version">VDC Toolkit</span>
+      <span>内部复核记录仅用于本地验证</span>
+    </footer>
+    <dialog id="modal" aria-labelledby="dialog-title">
+      <div class="between">
+        <h2 id="dialog-title"></h2>
+        <button id="close" class="icon" aria-label="关闭">
+          <svg aria-hidden="true"><use href="#i-x" /></svg>
+        </button>
+      </div>
+      <div id="dialog-body"></div>
+      <p id="dialog-error" role="alert" hidden></p>
+      <div id="dialog-actions" class="row"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <noscript>本机工作台需要浏览器启用 JavaScript。</noscript>
+  </body>
+</html>

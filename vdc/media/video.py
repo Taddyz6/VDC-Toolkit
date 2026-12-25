@@ -92,10 +92,8 @@ def _decode(container, stream, info: VideoInfo, timing=None) -> Iterator[np.ndar
 
 
 @contextmanager
-def open_video(
-    path: Path, *, timing=None, output=False, inventory=None
-) -> Iterator[tuple[VideoInfo, Iterator[np.ndarray]]]:
-    """Read one local track. Exhaust the iterator to check the final frame count."""
+def local_stream(path: Path, *, output=False, inventory=None):
+    """Validate the local container and track before decoding, including preview seeks."""
     fmt = _FORMATS.get(path.suffix.lower())
     if not fmt or path.is_symlink() or not path.is_file():
         raise ValueError("需要本地 MP4、MOV、AVI 或 MKV 普通文件。")
@@ -137,6 +135,15 @@ def open_video(
         if not stream.average_rate or not stream.time_base:
             raise ValueError("无法确认视频帧率或时间基准。")
         info = VideoInfo(stream.width, stream.height, stream.average_rate, len(container.streams))
+        yield container, stream, info
+
+
+@contextmanager
+def open_video(
+    path: Path, *, timing=None, output=False, inventory=None
+) -> Iterator[tuple[VideoInfo, Iterator[np.ndarray]]]:
+    """Read one local track. Exhaust the iterator to check the final frame count."""
+    with local_stream(path, output=output, inventory=inventory) as (container, stream, info):
         yield info, _decode(container, stream, info, timing)
 
 

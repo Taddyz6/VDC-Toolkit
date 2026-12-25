@@ -1,0 +1,400 @@
+"""Application workflow. The VDC engine remains authoritative for all results and reviews."""
+
+import secrets
+import shutil
+import tempfile
+from pathlib import Path
+from threading import RLock
+
+from .. import workflow
+from ..media.models import DEFAULT_DIR
+from ..service.redact import residuals
+from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
+from .intake import create, preflight
+from .records import ACTIVE, KEY, REASONS, VISIBLE, Card, Conflict, check_for, lease, now
+from .review import amend, fingerprint, preview, verified
+from .worker import Changed, Worker, check_scope, next_state
+
+
+def _decision(args, extras):
+    comment = args.pop("comment", "")
+    if not isinstance(comment, str) or len(comment) > 200 or not (comment or " ").isprintable():
+        raise ValueError("审批意见限 200 字，请使用单行文本。")
+    comment = comment.strip()
+    if comment and residuals(comment, {}):
+        raise ValueError("审批意见请填写问题和处置要求，不要粘贴原始敏感值。")
+    decision = args.get("decision")
+    if decision == "reject":
+        if (
+            args.keys() != {"decision", "reason"}
+            or not isinstance(args["reason"], str)
+            or args["reason"] not in REASONS
+        ):
+            raise ValueError("请指定退回原因。")
+    elif decision != "approve" or args.keys() != {"decision", *extras}:
+        raise ValueError("请核对决定和逐项确认内容。")
+    return decision, comment
+
+
+class Board:
+    """Serialize mutations per card. A single worker bounds local CPU use."""
+
+    def __init__(self, root: Path, *, models=DEFAULT_DIR, opa="opa", roster=None):
+        self.roster = roster or Roster()
+        self.root = root.absolute()
+        self.owner = lease(self.root)
+        self.closed = False
+        self.lock = RLock()
+        self.worker = Worker(models, opa)
+        self.cards = {}
+        try:
+            for folder in self.root.iterdir():
+                if KEY.fullmatch(folder.name):
+                    self.cards[folder.name] = Card(folder)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            for card in self.cards.values():
+                card.stop.set()
+        self.worker.pool.shutdown(wait=True)
+        self.owner.close()
+
+    def source(self, key):
+        if not isinstance(key, str) or not KEY.fullmatch(key):
+            raise ValueError("任务编号不符。")
+        return self.root / key / "source"
+
+    def engine(self, key):
+        return self._lookup(key).engine
+
+    def _lookup(self, key):
+        with self.lock:
+            if self.closed or not isinstance(key, str) or key not in self.cards:
+                raise Hidden
+            return self.cards[key]
+
+    def wait(self, key, timeout):
+        future = self._lookup(key).future
+        if future is not None and not future.cancelled():
+            future.result(timeout=timeout)
+
+    def missing_assignments(self):
+        """Do not silently hand old tasks to a new or incomplete local roster."""
+        with self.lock:
+            return sum(
+                any(
+                    c.meta.get("handlers", {}).get(role) not in names
+                    for role, names in self.roster.groups.items()
+                )
+                for c in self.cards.values()
+            )
+
+    def tasks(self, user):
+        who = self.roster.identity(user)
+        with self.lock:
+            # Routing and state must refer to the same immutable card snapshot.
+            snapshots = [c.meta for c in self.cards.values()]
+        rows = [Card.brief(m) | routing(m, who) for m in snapshots if visible(m, who)]
+        return sorted(rows, key=lambda x: (x["updated"], x["id"]), reverse=True)
+
+    def submit(self, config, files, *, user, parent=None):
+        if not isinstance(config, dict):
+            raise Denied
+        config = config.copy()
+        handlers = self.roster.route(user, config)
+        config["actor"] = user
+        if parent is not None:
+            previous = self._lookup(parent)
+            with previous.lock:
+                if previous.removed or previous.meta["actor"] != user:
+                    raise Hidden
+                if (
+                    "replace" not in permissions(previous.meta, self.roster.identity(user))
+                    or config.get("kind") != previous.meta["kind"]
+                ):
+                    raise Conflict("只可关联同类型的待整改任务。")
+                new = self._submit(config, files, handlers, parent)
+                previous.change(
+                    "replaced", user, superseded_by=new["id"], info={"replacement": new["id"]}
+                )
+                return new
+        return self._submit(config, files, handlers, None)
+
+    def _submit(self, config, files, handlers, parent):
+        key = "vdc-" + secrets.token_hex(6)
+        dest = self.root / key
+        with tempfile.TemporaryDirectory(dir=self.root, prefix=".intake-") as tmp:
+            folder = Path(tmp) / key
+            source = folder / "source"
+            source.mkdir(mode=0o700, parents=True)
+            job = create(source, key, config, files)
+            actor = handlers["applicant"]
+            initial = {
+                "id": key,
+                "kind": config["kind"],
+                "actor": actor,
+                "handlers": handlers,
+                "created": now(),
+                "rules": config.get("rules", False),
+                "parent": parent,
+                "generation": 1,
+                "plan": {},
+                "revision": None,
+                "stamp": fingerprint(job),
+                "receipt": [file.receipt for file in files],
+                "opened": [],
+                "progress": None,
+                "committing": False,
+            }
+            card = Card(folder, initial)
+            card.change(
+                "submitted",
+                actor,
+                state="PREFLIGHT",
+                info={"parent": parent, "assigned": handlers.copy()},
+            )
+            with self.lock:
+                if self.closed:
+                    raise Conflict("工作台正在关闭。")
+                folder.rename(dest)
+                card.folder, card.path = dest, dest / "card.json"
+                self.cards[key] = card
+                self.worker.schedule(card, preflight)
+                return Card.brief(card.meta)
+
+    def _result(self, card):
+        m = card.meta
+        if m["state"] not in VISIBLE or not m["revision"]:
+            return {}
+        try:
+            result = verified(card.engine, m)
+            observed = next_state(result["summary"])
+            if observed != ("REVIEWED" if m["state"] == "ARCHIVED" else m["state"]):
+                raise Changed
+            return result
+        except Exception:  # noqa: BLE001 - never show cached results if verification fails
+            card.change(
+                "invalidated",
+                state="INVALID",
+                revision=None,
+                opened=[],
+                info={"previous": m["revision"]},
+            )
+            return {}
+
+    def detail(self, key, user):
+        card = self._lookup(key)
+        who = self.roster.identity(user)
+        with card.lock:
+            if not visible(card.meta, who):
+                raise Hidden
+            result = self._result(card)
+            data = card.detail() | result | routing(card.meta, who)
+            data["allowed"] = sorted(permissions(card.meta, who))
+            # Never offer a link to an unrelated reviewer's task, or to a
+            # linked record already removed by the applicant.
+            if who["role"] == "applicant":
+                with self.lock:
+                    for field in ("parent", "superseded_by"):
+                        linked = self.cards.get(data.get(field))
+                        data[field + "_available"] = bool(linked and visible(linked.meta, who))
+            if card.meta.get("opened_by") != user:
+                data["opened"] = []
+            return data
+
+    def action(self, key, action, payload, *, user):
+        card = self._lookup(key)
+        who = self.roster.identity(user)
+        with card.lock:
+            if not visible(card.meta, who):
+                raise Hidden
+            if not isinstance(payload, dict):
+                raise ValueError("操作需要 JSON 对象。")  # noqa: TRY004 - invalid request
+            args = payload.copy()
+            card.expect(args)
+            m, state = card.meta, card.meta["state"]
+            authorize(m, who, action, args)
+            actor = who["id"]
+            if action == "preview":
+                if state not in VISIBLE - {"ARCHIVED"} or not m["revision"]:
+                    raise Conflict("当前没有可查看的副本。")
+                return self._preview(card, actor, args)
+            if action == "cancel" and state in ACTIVE - {"CANCELLING"} and not args:
+                if m["committing"]:
+                    raise Conflict("已进入最终核验，请等待结果。")
+                card.stop.set()
+                card.change("cancel", actor, state="CANCELLING")
+                if card.future.cancel():
+                    card.change("cancelled", state="CANCELLED", progress=None, committing=False)
+            elif action == "retry" and state in ("INTERRUPTED", "CANCELLED", "FAILED") and not args:
+                if fingerprint(card.job) != m["stamp"]:
+                    raise Conflict("输入已变化，请重新提交。")
+                card.change(
+                    "retry",
+                    actor,
+                    state="PREFLIGHT",
+                    error=None,
+                    plan={},
+                    opened=[],
+                    committing=False,
+                )
+                self.worker.schedule(card, preflight)
+            elif action == "scope" and state == "SCOPE":
+                self._scope(card, actor, args)
+            elif action == "review" and state in ("BUSINESS", "COMPLIANCE"):
+                self._review(card, actor, args)
+            elif action == "archive" and state == "REVIEWED" and not args:
+                if not self._result(card):
+                    raise Conflict("复核版本已变化，无法归档。")
+                card.change("archived", actor, state="ARCHIVED")
+            elif action in ("correct", "supplement", "narrow"):
+                self._revise(card, actor, action, args)
+            elif action == "purge" and state not in ACTIVE and args == {"confirm": key}:
+                return self._purge(card)
+            else:
+                raise Conflict("当前步骤不允许这项操作。")
+            return self.detail(key, user)
+
+    def _scope(self, card, actor, args):
+        if actor == card.meta["actor"]:
+            raise Conflict("请由申请人之外的人员确认使用范围。")
+        decision, comment = _decision(args, {"confirmed"})
+        if decision == "reject":
+            card.change(
+                "scope_return",
+                actor,
+                state="RETURNED",
+                info={"reason": args["reason"], "comment": comment},
+            )
+            return
+        if args["confirmed"] is not True:
+            raise ValueError("请逐项核对保留范围和处理方式。")
+        try:
+            check_scope(card)
+        except (ValueError, OSError):
+            card.change("invalidated", state="INVALID")
+            raise Conflict("预检后的输入有变动，请重新提交。") from None
+        card.change(
+            "confirmed",
+            actor,
+            state="QUEUED",
+            info={
+                "seal": card.meta["seal"],
+                "comment": comment,
+                "outputs": card.meta["plan"]["outputs"],
+                "input_counts": card.meta["plan"]["counts"],
+            },
+        )
+        self.worker.schedule(card)
+
+    def _preview(self, card, actor, args):
+        result = preview(card.engine, card.job, card.meta, args)
+        info = {k: args[k] for k in ("asset", "table", "start") if k in args}
+        key = args.get("table", args.get("asset"))
+        designated = routing(card.meta, self.roster.identity(actor))["mine"]
+        opened = card.meta.get("opened", []) if card.meta.get("opened_by") == actor else []
+        if args.get("original") or key not in opened:
+            opened = sorted(set(opened) | {key})
+            info["step"] = card.meta["state"]
+            card.change(
+                "original" if args.get("original") else "viewed",
+                actor,
+                info=info,
+                advance=False,
+                **({"opened": opened, "opened_by": actor} if designated else {}),
+            )
+        return {**result, "opened": opened}
+
+    def _review(self, card, actor, args):
+        state = card.meta["state"]
+        role = state.lower()
+        decision, comment = _decision(args, {"checks"})
+        if decision == "approve" and (
+            not card.meta.get("opened")
+            or card.meta.get("opened_by") != actor
+            or args["checks"] != check_for(card.meta)
+        ):
+            raise Conflict("请打开本轮副本并逐项核对，再提交复核。")
+        if not self._result(card):
+            raise Conflict("版本核验未通过，已阻止复核。")
+        result = workflow.review(card.engine, card.meta["revision"], role, actor, decision)
+        card.change(
+            "decision",
+            actor,
+            state=next_state(result),
+            opened=[],
+            info={"role": role, "comment": comment, "opened": card.meta.get("opened", []), **args},
+        )
+
+    def _revise(self, card, actor, action, args):
+        m = card.meta
+        if action == "narrow":
+            if (
+                m["kind"] != "service"
+                or actor != m["actor"]
+                or m["state"]
+                not in ("SCOPE", "RETURNED", "BLOCKED", "BUSINESS", "COMPLIANCE", "HOLD")
+            ):
+                raise Conflict("仅申请人可在完成复核前收窄工单保留范围。")
+            check_scope(card)
+        elif m["state"] not in ("BUSINESS", "COMPLIANCE", "RETURNED", "HOLD") or not m["revision"]:
+            raise Conflict("当前步骤不允许修改副本。")
+        if action == "supplement" and m["state"] != "HOLD":
+            raise Conflict("只有需补证的结果可补充事实。")
+        result = self._result(card)
+        if not result and m["revision"]:
+            raise Conflict("版本核验未通过。")
+        generation = m["generation"] + 1
+        dest = card.job.parent / f"job-{generation}.json"
+        amend(card.engine, m, card.job, dest, action, args, result.get("questions", []))
+        info = {"previous": m["revision"]}
+        prior = {
+            "generation": m["generation"],
+            "outputs": m["plan"]["outputs"],
+            "counts": result.get("summary", {}).get("counts"),
+            "state": m["state"],
+        }
+        if action == "narrow":
+            info["removed"] = sorted(args["omit"])
+        elif action == "supplement":
+            info["fields"] = sorted(args["facts"])
+        elif m["kind"] == "service":
+            info.update(row=args["row"], label=args["label"])
+        else:
+            info.update(asset=args["asset"], edits=len(args["edits"]))
+        card.change(
+            action,
+            actor,
+            info=info,
+            state="PREFLIGHT",
+            plan={},
+            stamp=fingerprint(dest),
+            generation=generation,
+            revision=None,
+            opened=[],
+            prior=prior,
+            seal=None,
+        )
+        self.worker.schedule(card, preflight)
+
+    def _purge(self, card):
+        key = card.meta["id"]
+        if (
+            card.folder != self.root / key
+            or not KEY.fullmatch(key)
+            or card.folder.is_symlink()
+            or card.removed
+        ):
+            raise Conflict("无法确认任务目录。")
+        with self.lock:
+            # Never interpret the confirmation string as a path.
+            shutil.rmtree(card.folder)
+            card.removed = True
+            del self.cards[key]
+        return {"deleted": key}

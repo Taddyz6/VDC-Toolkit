@@ -1,5 +1,6 @@
 # Local business files, samples, aliases and audit trails never belong in git.
 /work/
+本机角色入口.html
 /data/
 /runs/
 /demo/

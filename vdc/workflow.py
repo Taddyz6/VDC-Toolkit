@@ -37,9 +37,9 @@ from .revisions import (
 )
 from .service import approvals
 from .service.catalog import trace
-from .service.preflight import load_tables
+from .service.preflight import load_job_tables
 from .service.reconcile import compare
-from .service.scope import RECORD, assess, layout_for, require_match
+from .service.scope import RECORD, assess, require_match
 from .service.transform import transform
 from .storage import publish, retire_reviews, transaction
 
@@ -100,11 +100,13 @@ def _reuse(previous, task, model, sums, job):
     return None
 
 
-def _process(db, folder, job, sources, sums, opa, data, model, previous, initial, bridge):
+def _process(db, folder, job, sources, sums, opa, data, model, previous, initial, bridge, progress):
     out = folder / "candidate"
     out.mkdir(mode=0o700)
     plan = {"purpose": job["purpose"], "sources": sums, "corrections": job.get("corrections", [])}
     if model is None:
+        if progress:
+            progress("transform", 0)
         initial = _assessment(folder, job, opa, decision=initial)
         plan["note_profile"] = job.get("note_profile", "standard")
         document(
@@ -129,6 +131,8 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
                 raise ValueError("候选表写入后回读失败。")
         service_records(folder, sums, data, evidence, stats)
         del evidence
+        if progress:
+            progress("reconcile", 0)
         comparison = compare(db, folder, job, sums, data, sources.get(RECORD))
         require_match(comparison)
         document(folder, "scope-check", comparison)
@@ -138,7 +142,7 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
     else:
         from .media.pipeline import observations, render, scan
 
-        assets = scan(folder, job, sources, sums, model, previous)
+        assets = scan(folder, job, sources, sums, model, previous, progress=progress)
         planned = {
             a["asset_id"] + (".mp4" if a["type"] == "video" else ".png") for a in job["inputs"]
         }
@@ -158,7 +162,9 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
                 "outputs": [a["output"] for a in assets],
             },
         )
-        stats, checks = render(folder, job, sources, assets, model, bridge=bridge)
+        stats, checks = render(
+            folder, job, sources, assets, model, bridge=bridge, progress=progress
+        )
         if {p.name for p in out.iterdir()} != planned:
             raise ValueError("影像候选文件与任务范围不符。")
         final = _assessment(folder, job, opa, candidate=True, observations=checks.values())
@@ -210,7 +216,11 @@ def run(
     plate_score=0.5,
     detail=False,
     bridge=0,
+    progress=None,
 ):
+    """Optionally emit (stage, completed_frames) during processing, never after commit."""
+    if progress:
+        progress("prepare", 0)
     job, sources = read_job(job_path)
     from .media.temporal import MAX_BRIDGE
 
@@ -230,7 +240,7 @@ def run(
             raise ValueError("缺少本地影像依赖，请先安装 vdc-toolkit[media]。") from None
         model = detector(models, face_score=face_score, plate_score=plate_score, detail=detail)
     else:
-        data = load_tables(sources, job.get("comments", {}), layout=layout_for(job))
+        data = load_job_tables(sources, job)
         if (task / "state.sqlite3").exists():
             with transaction(task) as db:
                 observe_scope(task, db)
@@ -285,8 +295,21 @@ def run(
                 staging = Path(scratch) / "revision"
                 staging.mkdir(mode=0o700)
                 manifest = _process(
-                    db, staging, job, sources, sums, opa, data, model, reuse, initial, bridge
+                    db,
+                    staging,
+                    job,
+                    sources,
+                    sums,
+                    opa,
+                    data,
+                    model,
+                    reuse,
+                    initial,
+                    bridge,
+                    progress,
                 )
+                if progress:
+                    progress("verify", 0)
                 if rules and rule_hash != _rule_hash():
                     raise ValueError("规则文件已发生变化，请重新核对。")
                 if hashes(read_job(job_path)[1]) != sums:
@@ -364,7 +387,7 @@ def reconcile(
             sums.get(k) != manifest["sources"].get(k) for k in ("job.json", *FILENAMES)
         ):
             raise RevisionChanged("任务或原表已变化，请先重新处理。")
-        data = load_tables(sources, job.get("comments", {}), layout=layout_for(job))
+        data = load_job_tables(sources, job)
         approval = read_file(scope) if scope is not None else sources.get(RECORD)
         result = compare(db, folder, job, manifest["sources"], data, approval, release=release)
         issues = result["issues"]

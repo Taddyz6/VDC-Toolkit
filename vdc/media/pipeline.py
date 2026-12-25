@@ -102,13 +102,17 @@ def _still_record(hits):
     return record
 
 
-def scan(folder, job, sources, source_hashes, model, previous=None):
+def scan(folder, job, sources, source_hashes, model, previous=None, *, progress=None):
     """Only a full, digest-verified source scan can be reused for new corrections."""
     if previous:
         for name in SCAN_FILES:
             shutil.copyfile(previous / name, folder / name)
         with (folder / "inventory.jsonl").open("rb") as handle:
-            return [parse_json(row) for row in handle]
+            assets = [parse_json(row) for row in handle]
+        if progress:
+            progress("scan", sum(a["frames"] for a in assets))
+        return assets
+    scanned = 0
     assets = []
     with (
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="vdc-face") as worker,
@@ -164,6 +168,9 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
                         },
                     )
                     line(findings, {**ref, "detections": hits})
+                    if progress:
+                        scanned += 1
+                        progress("scan", scanned)
                 assets.append(
                     {
                         "asset_id": key,
@@ -329,13 +336,21 @@ def _mask(frames, asset, edits, findings, actions, counts, bridge):
         yield frame
 
 
-def _write(asset, job, source, target, findings, actions, bridge):
+def _count_written(images, progress, offset):
+    for number, pixels in enumerate(images, offset + 1):
+        yield pixels
+        progress("mask", number)
+
+
+def _write(asset, job, source, target, findings, actions, bridge, *, progress=None, offset=0):
     counts = Counter(asset["counts"])
     edits = list(corrections(job, asset))
     with _frames(source, asset["type"]) as (shape, info, _, frames):
         if any(asset[k] != v for k, v in shape.items()):
             raise ValueError("原件通道、方向或时间基准变化。")
         masked = _mask(frames, asset, edits, findings, actions, counts, bridge)
+        if progress:
+            masked = _count_written(masked, progress, offset)
         if info:
             if write_video(target, info, masked) != asset["frames"]:
                 raise ValueError("视频输出帧数发生变化。")
@@ -345,7 +360,7 @@ def _write(asset, job, source, target, findings, actions, bridge):
     return dict(counts)
 
 
-def _readback(asset, target, actions, model, rechecks, *, worker=None):
+def _readback(asset, target, actions, model, rechecks, *, worker=None, progress=None, offset=0):
     key = asset["asset_id"]
     observed = {}
     possible = 0
@@ -388,6 +403,8 @@ def _readback(asset, target, actions, model, rechecks, *, worker=None):
                     **_still_record(hits),
                 },
             )
+            if progress:
+                progress("readback", offset + i + 1)
     return {
         "observed": observed,
         "inventory": inventory,
@@ -456,7 +473,8 @@ def _issues(folder, index):
             raise ValueError("回读记录与扫描范围不符。")
 
 
-def render(folder: Path, job, sources, assets, model, *, bridge=0):
+def render(folder: Path, job, sources, assets, model, *, bridge=0, progress=None):
+    written = 0
     results = {}
     out = folder / "candidate"
     with (
@@ -466,11 +484,21 @@ def render(folder: Path, job, sources, assets, model, *, bridge=0):
         for asset in assets:
             key = asset["asset_id"]
             results[key] = _write(
-                asset, job, sources[key], out / asset["output"], findings, actions, bridge
+                asset,
+                job,
+                sources[key],
+                out / asset["output"],
+                findings,
+                actions,
+                bridge,
+                progress=progress,
+                offset=written,
             )
+            written += asset["frames"]
         if findings.read(1):
             raise ValueError("检测结果包含多余帧。")
     checks = {}
+    verified = 0
     with (
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="vdc-face") as worker,
         (folder / "actions.jsonl").open("rb") as actions,
@@ -479,7 +507,17 @@ def render(folder: Path, job, sources, assets, model, *, bridge=0):
         for asset in assets:
             key = asset["asset_id"]
             target = out / asset["output"]
-            checks[key] = _readback(asset, target, actions, model, rechecks, worker=worker)
+            checks[key] = _readback(
+                asset,
+                target,
+                actions,
+                model,
+                rechecks,
+                worker=worker,
+                progress=progress,
+                offset=verified,
+            )
+            verified += asset["frames"]
             checks[key]["output_sha256"] = file_digest(target)
             results[key]["possible_residuals"] = checks[key]["possible_residuals"]
         if actions.read(1):

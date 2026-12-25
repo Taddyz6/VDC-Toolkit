@@ -1,0 +1,417 @@
+// Called by python -m tests.workbench.browser. Only the runner's synthetic inputs.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright-core");
+const [port, root, media, rules] = process.argv.slice(2);
+assert.match(port, /^\d{1,5}$/);
+const base = "http://127.0.0.1:" + port + "/";
+const portal = pathToFileURL(path.join(root, "tasks", "本机角色入口.html")).href;
+async function test() {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN,
+    headless: true,
+    args: ["--disable-background-networking", "--disable-component-update", "--disable-sync"],
+  });
+  const failures = [];
+  let p, desk, modal, id;
+  try {
+    const context = await browser.newContext({ viewport: { width: 1410, height: 950 }, locale: "zh-CN" });
+    context.setDefaultTimeout(15000);
+    await context.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url.startsWith(base) || url === portal) return route.continue();
+      failures.push("Non-local request");
+      return route.abort();
+    });
+    context.on("page", (page) => {
+      page.on("pageerror", (e) => failures.push(e.message));
+      page.on("console", (m) => {
+        if (m.type() === "error") failures.push(m.text());
+      });
+      page.on("response", (r) => {
+        if (r.status() >= 400) failures.push("HTTP " + r.status());
+      });
+    });
+    const entry = await context.newPage();
+    await entry.goto(portal);
+    const $ = (s) => p.locator(s);
+    const by = (name, area = desk) => area.getByRole("button", { name, exact: true });
+    const click = (name, area) => by(name, area).click();
+    const see = (name) => desk.getByText(name, { exact: true }).first().waitFor({ timeout: 45000 });
+    const check = async (selector) => {
+      for (const i of await $(selector + " input[type=checkbox]").all()) await i.check();
+    };
+    const capture = async (name) => {
+      if (process.env.VDC_BROWSER_CAPTURE)
+        await p.screenshot({ path: path.join(process.env.VDC_BROWSER_CAPTURE, name + ".png"), fullPage: true });
+    };
+    async function login(role, index = 0) {
+      const [page] = await Promise.all([
+        context.waitForEvent("page"),
+        entry
+          .locator("." + role + " a")
+          .nth(index)
+          .click(),
+      ]);
+      await page.locator("#workspace").waitFor();
+      assert.equal(page.url(), base, "Invitation must disappear from URL");
+      assert.equal(await page.locator("#identity").getAttribute("data-role"), role);
+      return page;
+    }
+    const applicant = await login("applicant");
+    let business = await login("business"),
+      compliance = await login("compliance");
+    function use(page) {
+      p = page;
+      desk = $("#desk");
+      modal = $("#modal");
+    }
+    async function inbox(page, current = id) {
+      use(page);
+      await $("#filters button").first().click();
+      const card = $("#tasks .task").filter({ hasText: current });
+      await card.waitFor({ timeout: 25000 });
+      await card.click();
+      await desk.locator(".meta").getByText(current, { exact: true }).waitFor();
+      assert.match(await desk.locator(".owner").textContent(), /待我办理/);
+    }
+    async function create(kind) {
+      use(applicant);
+      await click("新建任务", p);
+      await see("新建处理任务");
+      if (kind !== "售后工单") await click(kind);
+    }
+    async function submit(pair = "01") {
+      await desk.getByRole("combobox", { name: "业务复核人", exact: true }).selectOption("biz" + pair);
+      await desk.getByRole("combobox", { name: "合规复核人", exact: true }).selectOption("audit" + pair);
+      await check(".submitline");
+      await click("提交预检");
+      await see("待确认范围");
+      id = await $(".meta span").first().textContent();
+      assert.equal(await by("确认并处理").count(), 0);
+      assert.equal(await $(".formgrid input").count(), 0);
+    }
+    async function scope() {
+      await inbox(business);
+      await see("确认并处理");
+      await check(".decisionbox");
+      await $(".approvals input").fill("仅保留本次复现所需数据");
+      await click("确认并处理");
+      await by("确认并处理").waitFor({ state: "hidden" });
+    }
+    async function results() {
+      await see("查看脱敏结果");
+      await click("查看脱敏结果");
+      await $(".review:not([data-loading]) .coverage").waitFor();
+    }
+    async function original() {
+      await click("查看原件对照");
+      await click("确认查看", modal);
+      await modal.waitFor({ state: "hidden" });
+    }
+    async function approve() {
+      const biz = p === business;
+      assert(biz || p === compliance);
+      if (biz) assert.equal(await by("查看原件对照").count(), 0);
+      await check(".decisionbox");
+      await $(".approvals input").fill(biz ? "确认结果可用" : "已核对处理边界");
+      await click(biz ? "通过业务复核" : "通过合规复核");
+      await see(biz ? "待合规复核" : "待归档");
+      assert.equal(await by("完成归档").count(), 0);
+      assert.equal(await by("脱敏结果").count(), 0);
+      await inbox(biz ? compliance : applicant);
+    }
+    async function reject(reason, comment) {
+      await click("退回整改");
+      await modal.locator("select").selectOption(reason);
+      await modal.locator("input").fill(comment);
+      await click("确认退回", modal);
+      await see("已退回");
+      assert.equal(await by("关联新申请").count(), 0);
+      await inbox(applicant);
+      await see("已退回");
+      assert((await desk.innerText()).includes(comment));
+    }
+    async function edit() {
+      await click("提交补标", modal);
+      await modal.waitFor({ state: "hidden" });
+      await scope();
+      await results();
+    }
+    async function archive() {
+      await see("完成归档");
+      await click("完成归档");
+      await click("确认归档", modal);
+      await see("已完成内部归档");
+      await click("操作记录");
+      await see("本机操作记录");
+      assert.match(await desk.innerText(), /确认结果可用/);
+      assert.match(await desk.innerText(), /已核对处理边界/);
+    }
+    async function layout() {
+      for (const width of [320, 390, 768, 920, 1410]) {
+        await p.setViewportSize({ width, height: 900 });
+        assert(
+          await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+          "Page overflow at " + width,
+        );
+      }
+    }
+    for (const page of [business, compliance]) {
+      use(page);
+      await see("暂无待办任务");
+      assert(!(await $("#new").isVisible()));
+      assert(!(await $("#examples").isVisible()));
+      await layout();
+    }
+    await capture("waiting");
+    use(applicant);
+    await see("新建处理任务");
+    await layout();
+    await capture("intake");
+    await click("载入样例");
+    await see("example.csv");
+    await click("提交预检");
+    await p.getByText("请分别指定业务复核人和合规复核人。", { exact: true }).waitFor();
+    await submit();
+    assert.equal(await compliance.locator("#tasks .task").count(), 0);
+    await scope();
+    await results();
+    assert.doesNotMatch(await desk.innerText(), /19900000001/);
+    await capture("business");
+    await approve();
+    await results();
+    await original();
+    assert.match(await desk.innerText(), /19900000001/);
+    assert.equal(await $(".manual-note").count(), 0);
+    await reject("residual", "请核对备注的敏感片段");
+    await capture("return");
+    await click("查看并补标");
+    await original();
+    await $(".source-row").nth(2).locator("summary").click();
+    await $(".note-source")
+      .nth(2)
+      .evaluate((n) => n.setSelectionRange(0, 3));
+    await $(".manual-note").nth(2).locator("button").click();
+    await edit();
+    assert.doesNotMatch(await desk.innerText(), /冷启动/);
+    await approve();
+    await capture("compliance");
+    await results();
+    await approve();
+    await archive();
+    assert.match(await desk.innerText(), /查看原件对照/);
+    await capture("archive");
+    await p.reload();
+    await see("已完成内部归档");
+    assert.equal(await by("脱敏结果").count(), 0);
+
+    await create("售后工单");
+    await $("#file-sheet").setInputFiles(path.join(root, "sample.csv"));
+    if (rules === "yes") await check(".ruleopt");
+    await submit();
+    await scope();
+    if (rules === "yes") {
+      await inbox(applicant);
+      await see("待核查");
+      assert.equal(await by("通过业务复核").count(), 0);
+      await $(".question select").first().selectOption("false");
+      await click("补充已核实事实");
+      await click("提交并重新预检", modal);
+      await scope();
+    }
+    await results();
+    await approve();
+    await results();
+    await reject("scope", "请移除备注");
+    await click("收窄范围并重提");
+    await modal.getByText("移除备注", { exact: true }).click();
+    await click("重新提交预检", modal);
+    await scope();
+    await see("待业务复核");
+    assert.match(await desk.innerText(), /工单表 4 → 3 列/);
+    await results();
+    assert.equal(await $("table.records thead th").count(), 4);
+    await click("操作记录");
+    await see("本机操作记录");
+    assert.match(await desk.innerText(), /申请人收窄保留范围/);
+    await resultsFromTab();
+    async function resultsFromTab() {
+      await click("脱敏结果");
+      await $(".review:not([data-loading]) .coverage").waitFor();
+    }
+    await approve();
+    await results();
+    await approve();
+    await archive();
+
+    await create("售后工单");
+    await $(".formgrid select").first().selectOption("tables");
+    for (const k of ["vehicles", "orders", "faults"])
+      await $("#file-" + k).setInputFiles(path.join(root, "tables", k + ".csv"));
+    await check(".file-zone");
+    await submit();
+    await scope();
+    await results();
+    await click("车辆表 3");
+    await see("脱敏副本");
+    await click("故障表 9");
+    await see("脱敏副本");
+    assert.match(await desk.innerText(), /已打开 3 \/ 3/);
+    await layout();
+    await approve();
+    await results();
+    await approve();
+    await archive();
+    console.log(
+      "PASS service · separate roles, inboxes, review, return, revision, archive, tables · OPA " + rules,
+    );
+
+    if (media === "yes") {
+      for (const [kind, ext] of [
+        ["路测图片", "png"],
+        ["路测视频", "mp4"],
+      ]) {
+        await create(kind);
+        const source = path.join(root, "sample." + ext);
+        await $("#file-media").setInputFiles(ext === "png" ? [source, source] : source);
+        await submit();
+        await scope();
+        if (ext === "mp4") await $("#progress").waitFor();
+        await results();
+        if (ext === "png") {
+          await click("下一张");
+          await see("人脸 1");
+          assert(await by("下一张").isDisabled());
+          assert.match(await desk.innerText(), /已打开 2 \/ 2 份影像/);
+          await click("上一张");
+          await see("人脸 1");
+        }
+        await reject("residual", "请核对影像边缘");
+        await click("查看并补标");
+        await original();
+        await $(".picture img").nth(1).waitFor();
+        await layout();
+        if (ext === "mp4") {
+          await click("下一帧");
+          assert.equal(await $(".playback input[type=number]").inputValue(), "2");
+          await click("播放");
+          await by("播放").waitFor();
+          assert.equal(await $(".playback input[type=number]").inputValue(), "12");
+        }
+        await desk.getByText("手动补框", { exact: true }).click();
+        const layer = $("canvas.drawing").last();
+        await layer.scrollIntoViewIfNeeded();
+        const pos = await layer.boundingBox();
+        await p.mouse.move(pos.x + 15, pos.y + 10);
+        await p.mouse.down();
+        await p.mouse.move(pos.x + 53, pos.y + 50, { steps: 6 });
+        await p.mouse.up();
+        await click("暂存补框");
+        await click("提交补框");
+        await edit();
+        if (ext === "mp4") {
+          const frame = $(".playback input[type=number]");
+          await frame.fill("12");
+          await frame.press("Tab");
+        }
+        await see("人工补框 1");
+        await approve();
+        await results();
+        await approve();
+        await archive();
+        await click("清理本机任务");
+        await modal.locator("input").fill(id);
+        await click("确认清理", modal);
+        await see("新建处理任务");
+        await p.waitForFunction((id) => !document.getElementById("tasks").innerText.includes(id), id);
+        console.log("PASS", ext, "· CPU processing, viewing, correction, reviews, removal");
+      }
+    } else console.log("SKIP media · local models and pinned fixtures required");
+    // A scope return stops before processing. A linked application has its
+    // own designated reviewers. The first pair cannot read its candidate.
+    await create("售后工单");
+    await click("载入样例");
+    await see("example.csv");
+    await submit();
+    const old = id;
+    await inbox(business);
+    await reject("data", "请重新核对输入文件");
+    assert.equal(await by("脱敏结果").count(), 0);
+    await click("关联新申请");
+    await see("整改重提");
+    await $("#file-sheet").setInputFiles(path.join(root, "sample.csv"));
+    await submit("02");
+    assert.notEqual(id, old);
+    const earlier = [business, compliance, await login("applicant", 1)];
+    business = await login("business", 1);
+    compliance = await login("compliance", 1);
+    await scope();
+    await results();
+    await approve();
+    await results();
+    for (const page of earlier) {
+      await page.reload();
+      await page.locator("#filters button").last().click();
+      assert.equal(await page.locator("#tasks .task").filter({ hasText: id }).count(), 0);
+    }
+    await approve();
+    await archive();
+    await click("查看原任务 " + old);
+    await see("已关联新申请");
+    assert.equal(await by("关联新申请").count(), 0);
+    await click("查看新申请");
+    await see("已完成内部归档");
+    await click("操作记录");
+    await click("查看原任务 " + old);
+    await click("操作记录");
+    await click("清理本机任务");
+    await modal.locator("input").fill(old);
+    await click("确认清理", modal);
+    await see("新建处理任务");
+    await $("#filters button").last().click();
+    await $("#tasks .task").filter({ hasText: old }).waitFor({ state: "detached" });
+    await $("#tasks .task").filter({ hasText: id }).click();
+    await see("已完成内部归档");
+    await click("操作记录");
+    await see("本机操作记录");
+    assert.equal(await by("查看原任务 " + old).count(), 0);
+    assert.match(await desk.innerText(), /已核对处理边界/);
+    console.log("PASS six accounts · scope return, linked reapplication and new assignees");
+    use(business);
+    await click("退出", p);
+    await $("#login-form").waitFor();
+    assert.equal(await $("#workspace").isVisible(), false);
+    assert(await applicant.locator("#workspace").isVisible());
+    assert(await compliance.locator("#workspace").isVisible());
+    await $("#local-code").fill(await entry.locator(".business code").last().textContent());
+    await click("进入我的工作台", p);
+    await $("#identity").waitFor();
+    assert.match(await $("#identity").textContent(), /biz02/);
+    await p.reload();
+    await $("#identity").waitFor();
+    assert.match(await $("#identity").textContent(), /biz02/);
+    assert.deepEqual(failures, []);
+    console.log("PASS logout · other two sessions unchanged");
+  } catch (e) {
+    if (p)
+      console.error(
+        "Page",
+        await p.locator("#identity").textContent(),
+        "desk",
+        (await desk.innerText()).slice(0, 400),
+        "notice",
+        await p.locator("#toast").textContent(),
+        "errors",
+        failures,
+      );
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+test().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

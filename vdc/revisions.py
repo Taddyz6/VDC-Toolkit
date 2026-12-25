@@ -11,9 +11,9 @@ from .files import as_json, file_digest, hashes, parse_json, read_file, read_job
 from .policy import rule_hash
 from .report import report
 from .service import approvals
-from .service.preflight import load_tables
+from .service.preflight import load_job_tables
 from .service.reconcile import compare
-from .service.scope import RECORD, assess, layout_for, require_match
+from .service.scope import RECORD, assess, require_match
 from .storage import retire_reviews, transaction
 
 ROLES = ("business", "compliance")
@@ -160,7 +160,7 @@ def verify_current(task, db, *, recipient=None, repeat=False):
         check_bundle(task / digest, raw, manifest)
         if service:
             if not repeat:
-                data = load_tables(sources, job.get("comments", {}), layout=layout_for(job))
+                data = load_job_tables(sources, job)
                 result = compare(
                     db, task / digest, job, manifest["sources"], data, sources.get(RECORD)
                 )

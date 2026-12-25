@@ -1,0 +1,260 @@
+"""Narrow web intake. Only server-generated job paths can reach the VDC engine."""
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, read_job
+from ..media.contract import FORMATS
+from ..service.classify import classify
+from ..service.preflight import inspect_job
+from ..service.schema import ALLOW, NECESSITY, OPTIONAL_INPUT, OPTIONAL_OUTPUT, PRIVATE
+from ..service.scope import layout_for
+
+MIB = 1024 * 1024
+MAX_UPLOAD = 512 * MIB
+MAX_ROWS = 10000
+MAX_FRAMES = 18000
+MAX_IMAGES = 50
+ITEMS = {
+    "product_test": {"image": "test_picture", "video": "test_video"},
+    "perception": {"image": "camera_picture", "video": "camera_video"},
+}
+
+
+@dataclass
+class Upload:
+    field: str
+    name: str
+    stream: BinaryIO
+    receipt: dict | None = None
+
+    @property
+    def extension(self):
+        return Path(self.name).suffix.lower()
+
+
+def actor_id(value):
+    if not isinstance(value, str) or not SAFE_ID.fullmatch(value) or len(value) > 32:
+        raise ValueError("人员代号限 1 至 32 位字母、数字、短横线或下划线，以字母或数字开头。")
+    return value.casefold()
+
+
+def _table(file: Upload):
+    body = file.stream.read(8 * MIB + 1)
+    if file.extension != ".csv" or not body or len(body) > 8 * MIB:
+        raise ValueError("每份工单文件需要是非空、8 MiB 以内的 UTF-8 CSV。")
+    headers, rows = csv_rows(body, file.field)
+    if len(headers) > 64 or len(rows) > MAX_ROWS:
+        raise ValueError("每张表最多 64 列、10,000 条记录，请分批核对。")
+    if any(len(value) > 8192 for row in rows for value in row):
+        raise ValueError("单个字段超过 8,192 字符，请检查原表。")
+    file.receipt = {
+        "key": file.field,
+        "bytes": len(body),
+        "rows": len(rows),
+        "sha256": hashlib.sha256(body).hexdigest(),
+    }
+    return body, headers, rows
+
+
+def _split(headers, rows):
+    labels = []
+    for index, h in enumerate(headers):
+        found = classify(h, "", [r[index] for r in rows], kind="vehicles")
+        label = found["label"]
+        if label is None or label in labels:
+            why = found["reason"] if label is None else "多个字段对应同一类别"
+            raise ValueError(f"工单第 {index + 1} 列需确认。{why}。请对照模板调整列名或样例值。")
+        labels.append(label)
+    if not {"vin", "order_id", "version"} <= set(labels):
+        raise ValueError("单张工单至少需要工单号、车架号（VIN）和软件版本。")
+    event = {"fault_code", "elapsed_seconds"}
+    if (event | {"fault_id"}) & set(labels) and not event <= set(labels):
+        raise ValueError("故障码和相对秒数两列应同时提供，或全部移除故障明细列。")
+    fields = {
+        "vehicles": [k for k in ("vin", "vehicle_id", "model") if k in labels],
+        "orders": [k for k in labels if k in PRIVATE | {"vin", "order_id", "version", "note"}],
+        "faults": ["order_id", "fault_code", "elapsed_seconds"],
+    }
+    if not set(labels) <= set.union(*ALLOW.values()):
+        raise ValueError("工单含当前用途不支持的字段。")
+    if "fault_id" in labels:
+        fields["faults"].append("fault_id")
+    vehicles, orders, faults = {}, {}, []
+    for n, row in enumerate(rows, 1):
+        values = dict(zip(labels, row, strict=True))
+        vin, key = values["vin"].strip().upper(), values["order_id"].strip()
+        if not vin or not key:
+            raise ValueError(f"工单数据行 {n} 缺少车辆或工单标识。")
+        values.update(vin=vin, order_id=key)
+        vehicle = {k: values[k] for k in fields["vehicles"]}
+        order = {k: values[k] for k in fields["orders"]}
+        if vehicles.setdefault(vin, vehicle) != vehicle:
+            raise ValueError(f"工单数据行 {n} 的车型或内部车辆编号与同一 VIN 不一致。")
+        fault = {k: values.get(k, "") for k in fields["faults"]}
+        has_event = any(v.strip() for k, v in fault.items() if k != "order_id")
+        if key in orders and (orders[key] != order or not has_event):
+            raise ValueError(f"工单数据行 {n} 重复或工单内容不一致，请核对故障明细。")
+        orders[key] = order
+        if has_event:
+            if any(not fault[k].strip() for k in event):
+                raise ValueError(f"工单数据行 {n} 缺少故障码或相对秒数。")
+            faults.append(fault)
+    if not faults:
+        fields["faults"] = ["order_id", "fault_code", "elapsed_seconds"]
+    records = {
+        "vehicles": list(vehicles.values()),
+        "orders": list(orders.values()),
+        "faults": faults,
+    }
+    return {k: csv_bytes(fields[k], records[k]) for k in TABLES}, not faults
+
+
+def _service(source, config, files):
+    omit = config.get("omit", [])
+    if not isinstance(omit, list) or not all(k in OPTIONAL_OUTPUT.values() for k in omit):
+        raise ValueError("仅可取消保留车型、备注和故障代号。")
+    if len(set(omit)) != len(omit) or type(config.get("contact", False)) is not bool:
+        raise ValueError("可选字段重复或字段说明无效。")
+    comments, empty = {}, False
+    if len(files) == 1 and files[0].field == "sheet" and not config.get("contact"):
+        _, fields, rows = _table(files[0])
+        tables, empty = _split(fields, rows)
+    elif len(files) == 3 and {f.field for f in files} == set(TABLES):
+        tables = {f.field: _table(f)[0] for f in files}
+        if config.get("contact"):
+            comments = {"orders": {"contact_col": "回访电话"}}
+    else:
+        raise ValueError("请上传单张合并工单，或分别提供车辆、工单和故障三张表。")
+    # Never request an optional field absent from the supplied sheet.
+    excluded = set(omit)
+    for table, body in tables.items():
+        headers, rows = csv_rows(body, table, allow_empty=empty and table == "faults")
+        labels = {
+            classify(h, "", [r[i] for r in rows], kind=table)["label"]
+            for i, h in enumerate(headers)
+        }
+        if OPTIONAL_INPUT[table] not in labels:
+            excluded.add(OPTIONAL_OUTPUT[table])
+        (source / (table + ".csv")).write_bytes(body)
+    job = {
+        "purpose": "restart_reproduction",
+        "internal": {"orders_only": empty, "omit": sorted(excluded)},
+        "comments": comments,
+        "note_profile": "cn_extended",
+    }
+    if config.get("rules"):
+        job["rule_facts"] = {"scene": "vehicle", "item": "raw_vin"}
+    return job
+
+
+def _media(source, key, config, files):
+    kind, scene = config["kind"], config.get("scene")
+    if scene not in ("product_test", "perception"):
+        raise ValueError("请指定研发测试或联网感知场景。")
+    if not 1 <= len(files) <= (MAX_IMAGES if kind == "image" else 1):
+        raise ValueError("每次可提交不超过 50 张图片，或一份视频。")
+    assets, total = [], 0
+    for i, file in enumerate(files, 1):
+        if file.field != "media" or file.extension not in FORMATS[kind]:
+            raise ValueError("文件类型不符。支持 JPG、JPEG、PNG 图片与 MP4、MOV、AVI、MKV 视频。")
+        asset = f"A{i:03d}"
+        signature = hashlib.sha256()
+        name = asset + file.extension
+        with (source / name).open("xb") as out:
+            while chunk := file.stream.read(MIB):
+                total += len(chunk)
+                if total > MAX_UPLOAD or (kind == "image" and out.tell() + len(chunk) > 32 * MIB):
+                    raise ValueError("每张图片最多 32 MiB，单次上传合计最多 512 MiB。")
+                out.write(chunk)
+                signature.update(chunk)
+            if not out.tell():
+                raise ValueError("影像文件为空。")
+        file.receipt = {
+            "key": asset,
+            "bytes": (source / name).stat().st_size,
+            "sha256": signature.hexdigest(),
+        }
+        assets.append({"asset_id": asset, "path": name, "type": kind})
+    return {
+        "purpose": "lane_change_review",
+        "source_batch": key,
+        "jurisdictions": ["CN"],
+        "assessment_mode": "outbound_simulation" if config.get("rules") else "internal_review",
+        "scene": scene,
+        "item": ITEMS[scene][kind],
+        "inputs": assets,
+        "retain": ["front_video", "relative_time"] if kind == "video" else ["front_image"],
+    }
+
+
+def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
+    if not isinstance(config, dict) or config.get("authorized") is not True:
+        raise ValueError("提交前请确认有权在本机处理这批数据。")
+    actor_id(config.get("actor"))
+    kind = config.get("kind")
+    allowed = {"kind", "actor", "authorized", "rules"}
+    allowed |= {"contact", "omit"} if kind == "service" else {"scene"}
+    if (
+        kind not in ("service", "image", "video")
+        or config.keys() - allowed
+        or type(config.get("rules", False)) is not bool
+    ):
+        raise ValueError("任务类型或处理范围无效。")
+    job = (
+        _service(source, config, files) if kind == "service" else _media(source, key, config, files)
+    )
+    job.update(
+        job_id=key,
+        processing_authorized=True,
+        recipient="internal-review",
+        authorization_ref=f"local-declaration-{key}",
+    )
+    path = source / "job.json"
+    path.write_bytes(as_json(job))
+    read_job(path)
+    return path
+
+
+def preflight(path, progress=None):
+    job, files = read_job(path)
+    if "inputs" not in job:
+        report = inspect_job(path, notes=True)
+        layout = layout_for(job)
+        preview = report.get("notes", {})
+        return {
+            "counts": report["counts"],
+            "linked": report["linked_vehicles"],
+            "columns": report["columns"],
+            "outputs": layout,
+            "necessity": {k: NECESSITY[k][1] for fields in layout.values() for k in fields},
+            "issues": report["issues"][:30],
+            "note_rows": preview.get("review_rows", [])[:100],
+            "note_matches": len(preview.get("matches", [])),
+            "rules": "rule_facts" in job,
+        }
+    from ..media.pipeline import _frames
+
+    assets, count = [], 0
+    for item in job["inputs"]:
+        key, info = item["asset_id"], {}
+        n = 0
+        with _frames(files[key], item["type"], inventory=info) as (shape, _, _, frames):
+            for _ in frames:
+                n += 1
+                count += 1
+                if count > MAX_FRAMES:
+                    raise ValueError("单批视频超过 18,000 帧，请拆分后重试。")
+                if progress:
+                    progress("inspect", count)
+        assets.append({"id": key, "frames": n, **shape, "inventory": info})
+    return {
+        "counts": {"frames": count, "assets": len(assets)},
+        "assets": assets,
+        "outputs": job["retain"],
+        "scene": job["scene"],
+        "rules": job["assessment_mode"] == "outbound_simulation",
+        "issues": [],
+    }

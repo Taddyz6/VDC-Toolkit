@@ -1,0 +1,282 @@
+"""Materialize a small verified review window. No browser-supplied filenames."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ..assessment import follow_up
+from ..files import TABLES, as_json, csv_rows, hashes, read_file, read_job, sha
+from ..policy import encode_facts
+from ..review.pages import _attach, _records
+from ..review.revision import identity, publish_file, revise, snapshot
+from ..revisions import review_log, session, verify_current
+from ..service.preflight import load_job_tables, note_corrections
+from ..service.schema import OPTIONAL_OUTPUT
+from .summary import project
+
+# Manual supplement may not replace measurements or reinterpret the scenario.
+TYPES = {
+    **dict.fromkeys(
+        (
+            "area",
+            "area_inferred",
+            "geo_inferred",
+            "traffic",
+            "prefecture_economy",
+            "law",
+            "law_inferred",
+            "linked_person",
+        ),
+        "bool",
+    ),
+    **dict.fromkeys(
+        ("days", "domestic_vehicles", "source_images", "outbound_ytd_people", "domestic_people"),
+        "int",
+    ),
+    "source_real_hours": "number",
+}
+
+
+def fingerprint(path):
+    return sha(as_json(hashes(read_job(path)[1])))
+
+
+def plan_seal(stamp, plan):
+    return sha(as_json({"sources": stamp, "plan": plan}))
+
+
+def questions(summary):
+    fields = {}
+    for channel, rule in summary["rules"].items():
+        for q in follow_up(rule):
+            field = q["field"]
+            item = fields.setdefault(field, {**q, "channels": [], "type": TYPES.get(field)})
+            item["channels"].append(channel)
+    return list(fields.values())
+
+
+def _comparison(stats, kind, plan):
+    if kind == "service":
+        tables = stats["tables"]
+        matched = all(
+            tables[t]["actual"] == plan["outputs"][t]
+            and tables[t]["actual_rows"]
+            == tables[t]["planned_rows"]
+            == (plan["linked"] if t == "vehicles" else plan["counts"][t])
+            for t in TABLES
+        )
+        matched &= all(stats["utility"][k] == "passed" for k in ("projection", "known_residuals"))
+        return {
+            "matched": matched,
+            "tables": tables,
+            "utility": stats["utility"],
+            "replacements": stats["replacements"],
+        }
+    channels = stats["channel_review"]
+    assets = channels["assets"]
+    matched = (
+        plan["outputs"] == channels["retain"]
+        and len(assets) == len(plan["assets"])
+        and stats["counts"]["frames"] == plan["counts"]["frames"]
+        and all(
+            assets[item["id"]]["input"] == item["inventory"]
+            and assets[item["id"]]["output"]["channels"] == {kind: 1}
+            and assets[item["id"]]["readback_frames"] == item["frames"]
+            for item in plan["assets"]
+        )
+    )
+    return {
+        "matched": matched,
+        "channels": channels,
+        "flags": stats["review_index"],
+        "bridge": stats.get("bridge", 0),
+    }
+
+
+def _check_receipts(db, state, meta):
+    """Reject out-of-band decisions, even if the engine state label still matches."""
+    assigned = meta["handlers"]
+    current = meta["generation"]
+    decisions = [
+        e for e in meta["events"] if e["generation"] == current and e["event"] == "decision"
+    ]
+    ledger = review_log(db, state["digest"])
+    if (
+        state["digest"] != meta["revision"]
+        or assigned != meta["events"][0].get("assigned")
+        or assigned != meta["plan"].get("handlers")
+        or meta["actor"] != assigned["applicant"]
+        or meta["seal"] != plan_seal(meta["stamp"], meta["plan"])
+        or not any(
+            e["event"] == "confirmed"
+            and e["generation"] == current
+            and e.get("seal") == meta["seal"]
+            and e["actor"] == assigned["business"]
+            for e in meta["events"]
+        )
+        or [e["role"] for e in decisions] != ["business", "compliance"][: len(decisions)]
+        or any(
+            e["actor"] != assigned[e["role"]] or e["revision"] != meta["revision"]
+            for e in decisions
+        )
+        or sorted((e["role"], e["actor"], e["decision"]) for e in decisions)
+        != sorted((e["role"], e["by"], e["decision"]) for e in ledger)
+    ):
+        raise ValueError("本轮经办人、确认范围或审批记录与当前版本不一致。")
+
+
+def verified(task, meta):
+    with session(task) as db:
+        state, manifest = verify_current(task, db)
+        _check_receipts(db, state, meta)
+        summary = project(state, manifest)
+        if (
+            not summary["review_only"]
+            or summary["kind"] != meta["kind"]
+            or sha(as_json(manifest["sources"])) != meta["stamp"]
+            or manifest["rule_hash"] != meta["plan"].get("rule_hash")
+        ):
+            raise ValueError("任务与已确认的输入或候选版本不一致。")
+        evidence = _comparison(manifest["stats"], summary["kind"], meta["plan"])
+        if not evidence["matched"]:
+            raise ValueError("范围与回读结果不一致，已暂停复核。")
+        return {"summary": summary, "evidence": evidence, "questions": questions(summary)}
+
+
+def _rows(folder, path, table, start, original):
+    if table not in TABLES:
+        raise ValueError("请选择工单、故障或车辆表。")
+    fields, rows = csv_rows(
+        read_file(folder / "candidate" / (table + ".csv")), table, allow_empty=table == "faults"
+    )
+    if start and start >= len(rows):
+        raise ValueError("行号超出当前表。")
+    stop = min(start + 20, len(rows))
+    result = {"fields": fields, "rows": rows[start:stop], "start": start, "total": len(rows)}
+    if original:
+        job, sources = read_job(path)
+        data = load_job_tables(sources, job)
+        source = data.tables[table]
+        if table == "vehicles":
+            used = set(data.order_vehicles.values())
+            source = [r for r in source if r["vin"] in used]
+        if len(source) != len(rows):
+            raise ValueError("原表与副本行数不匹配。")
+        result["source"] = source[start:stop]
+    return result
+
+
+def preview(task, path, meta, args):
+    kind, rev = meta["kind"], meta["revision"]
+    start, original = args.get("start", 0), args.get("original", False)
+    field = "table" if kind == "service" else "asset"
+    if (
+        type(start) is not int
+        or start < 0
+        or type(original) is not bool
+        or args.keys() - {field, "start", "original"}
+    ):
+        raise ValueError("预览参数不正确。")
+    with session(task) as db:
+        if kind == "service":
+            state, _ = verify_current(task, db)
+        else:
+            state, _, path, assets = snapshot(task, db)
+        _check_receipts(db, state, meta)
+        if state["digest"] != rev or not state["review_only"]:
+            raise ValueError("候选已更新，请刷新后重新查看。")
+        folder = task / rev
+        if kind == "service":
+            result = _rows(folder, path, args.get(field), start, original)
+        else:
+            key = args.get(field)
+            if not isinstance(key, str) or key not in assets or start >= assets[key]["frames"]:
+                raise ValueError("影像编号或帧序号超出范围。")
+            asset = assets[key]
+            frames = _records(folder, key, start, min(start + 24, asset["frames"]))
+            source = read_job(path)[1][key] if original else None
+            if kind == "video":
+                from .video import attach_video
+
+                attach_video(folder, asset, frames, source)
+            else:
+                size = _attach(
+                    folder / "candidate" / asset["output"], asset, frames, "candidate", 0
+                )
+                if original:
+                    _attach(source, asset, frames, "source", size)
+            result = {"frames": list(frames.values()), "total": asset["frames"], "start": start}
+        verify_current(task, db, repeat=True)
+        return {**result, "revision": rev}
+
+
+def supplement(job, facts, prompts):
+    allowed = {q["field"] for q in prompts if q["type"]}
+    if (
+        not isinstance(facts, dict)
+        or not facts
+        or facts.keys() - allowed
+        or any(v is None or (type(v) in (float, int) and v >= 2**53) for v in facts.values())
+    ):
+        raise ValueError("仅可补充当前缺失的台账事实，不能覆盖实测结果。")
+    encode_facts(facts)
+    job.setdefault("rule_facts", {}).update(facts)
+
+
+def correct_note(job, sources, args):
+    if args.keys() != {"row", "start", "end", "label"}:
+        raise ValueError("请指定工单行号、区间和类别。")
+    orders = load_job_tables(sources, job).tables["orders"]
+    n = args["row"]
+    if type(n) is not int or not 1 <= n <= len(orders) or "note" in job["internal"]["omit"]:
+        raise ValueError("该记录不含可补标的备注。")
+    note = orders[n - 1]["note"]
+    edits = job.setdefault("corrections", [])
+    edits.append({**args, "source_sha256": sha(note.encode())})
+    note_corrections(orders, edits)
+
+
+def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts):
+    if fingerprint(path) != meta["stamp"]:
+        raise ValueError("输入已变化，不能沿用当前版本。")
+    job, sources = read_job(path)
+    if action == "narrow":
+        omit = args.get("omit")
+        old = set(job["internal"]["omit"])
+        if (
+            args.keys() != {"omit"}
+            or not isinstance(omit, list)
+            or not omit
+            or not all(k in OPTIONAL_OUTPUT.values() for k in omit)
+            or len(set(omit)) != len(omit)
+            or old.intersection(omit)
+        ):
+            raise ValueError("只能移除本版仍保留的车型、备注或故障代号。")
+        job["internal"]["omit"] = sorted(old.union(omit))
+        if "note" in omit:
+            job.pop("corrections", None)
+    elif action == "supplement":
+        if args.keys() != {"facts"}:
+            raise ValueError("请核对补充事实。")
+        supplement(job, args["facts"], prompts)
+    elif meta["kind"] == "service":
+        correct_note(job, sources, args)
+    else:
+        key, edits = args.get("asset"), args.get("edits")
+        if (
+            args.keys() != {"asset", "edits"}
+            or not isinstance(key, str)
+            or not isinstance(edits, list)
+            or not 1 <= len(edits) <= 100
+        ):
+            raise ValueError("每次请提交一个影像的 1 至 100 个补框。")
+        with session(task) as db:
+            state, _, _, assets = snapshot(task, db)
+            if state["digest"] != meta["revision"] or key not in assets:
+                raise ValueError("影像或版本不匹配。")
+            payload = {**identity(task, state, assets[key]), "corrections": edits}
+        with TemporaryDirectory(dir=dest.parent) as tmp:
+            change = Path(tmp) / "edits.json"
+            change.write_bytes(as_json(payload))
+            revise(task, [change], dest)
+        return
+    publish_file(dest, as_json(job))

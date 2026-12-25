@@ -14,6 +14,7 @@ dependencies = []
 vdc = "vdc.cli:main"
 
 [project.optional-dependencies]
+web = ["Werkzeug>=3.1.9,<4"]
 media = [
     "numpy>=1.26,<3",
     "opencv-python-headless==4.11.0.86",
@@ -26,6 +27,7 @@ include = ["vdc*"]
 
 [tool.setuptools.package-data]
 vdc = ["policy.rego"]
+"vdc.workbench" = ["static/*.html", "static/*.css", "static/*.js"]
 "vdc.review" = ["*.html", "*.css", "*.js"]
 
 [tool.ruff]

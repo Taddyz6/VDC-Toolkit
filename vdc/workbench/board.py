@@ -141,6 +141,8 @@ class Board:
                     or config.get("kind") != previous.meta["kind"]
                 ):
                     raise Conflict("只可关联同类型的待整改任务。")
+                if previous.meta["rules"] and config.get("rules") is not True:
+                    raise Conflict("原任务启用了分级，关联重提时须重新核对分级范围和事实。")
                 new = self._submit(config, files, handlers, parent)
                 previous.change(
                     "replaced", user, superseded_by=new["id"], info={"replacement": new["id"]}

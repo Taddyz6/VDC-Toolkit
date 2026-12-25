@@ -67,11 +67,13 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
             "inputs",
             "retain",
         }
-    optional = {"rule_facts", "corrections"} | (
+    optional = {"rule_facts", "rule_evidence", "copy_review", "corrections"} | (
         set() if media else {"comments", "note_profile", "request", "internal"}
     )
     if not required <= job.keys() or job.keys() - required - optional:
         raise ValueError("任务字段缺失或未支持，请对照示例清单。")
+    if ("rule_evidence" in job or "copy_review" in job) and "rule_facts" not in job:
+        raise ValueError("提供台账或副本补证时须声明规则核对范围。")
     if not isinstance(job["job_id"], str) or not SAFE_ID.fullmatch(job["job_id"]):
         raise ValueError(
             "任务编号应为 1 到 64 个英文字母、数字、短横线或下划线，以字母或数字开头。"

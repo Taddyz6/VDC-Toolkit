@@ -16,10 +16,12 @@ from werkzeug.wrappers import Request, Response
 
 from .. import __version__
 from ..files import parse_json
+from ..grading import cases
+from ..grading.task import SERVICE_ITEMS
 from ..media.models import prepare
 from .access import Denied, Hidden, Roster
 from .board import Board
-from .intake import MAX_UPLOAD, MIB, Upload, inspect_fields
+from .intake import ITEMS, MAX_UPLOAD, MIB, Upload, inspect_fields
 from .login import Logins, Unauthorized
 from .records import KEY, Conflict
 from .samples import example
@@ -33,6 +35,8 @@ ASSETS = {
     "/static/ui.js": ("ui.js", "text/javascript"),
     "/static/intake.js": ("intake.js", "text/javascript"),
     "/static/fields.js": ("fields.js", "text/javascript"),
+    "/static/grading.js": ("grading.js", "text/javascript"),
+    "/static/facts.js": ("facts.js", "text/javascript"),
     "/static/workflow.js": ("workflow.js", "text/javascript"),
     "/static/review.js": ("review.js", "text/javascript"),
     "/static/inspection.js": ("inspection.js", "text/javascript"),
@@ -112,7 +116,11 @@ class Web:
         if req.mimetype != "multipart/form-data":
             return error(415, "请使用文件上传表单。")
         options = req.form.getlist("config")
-        if len(options) != 1 or set(req.form) != {"config"} or len(options[0]) > 4096:
+        if (
+            len(options) != 1
+            or set(req.form) != {"config"}
+            or len(options[0]) > (4096 if fields_only else 128 * 1024)
+        ):
             return error(400, "任务申请信息不完整或重复。")
         config = parse_json(options[0].encode("utf-8"))
         uploads = [Upload(k, f.filename or "", f.stream) for k, f in req.files.items(multi=True)]
@@ -139,6 +147,26 @@ class Web:
             return reply({"session": self.logins.enter(data)})
         session = req.headers.get("X-VDC-Session", "")
         user = self.logins.resolve(session)
+        if path == "/api/grading":
+            if method == "GET":
+                return reply(
+                    {
+                        **cases.catalog(),
+                        "example": cases.example()["cases"],
+                        "service_items": SERVICE_ITEMS,
+                        "media_items": ITEMS,
+                    }
+                )
+            if method != "POST":
+                return error(405, "请选择查看条件或提交汇总核对。")
+            if req.mimetype != "application/json":
+                return error(415, "请使用 JSON 提交汇总事实。")
+            if not self.status["rules"]:
+                return error(503, "未检测到本机 OPA，不能执行自动分级。")
+            req.max_content_length = 128 * 1024
+            data = parse_json(req.get_data(cache=False))
+            result = cases.grade(data, opa=self.board.worker.opa)
+            return reply({**result, "markdown": cases.export(result)})
         if path == "/api/logout" and method == "POST":
             self.logins.leave(session)
             return reply({"signed_out": True})

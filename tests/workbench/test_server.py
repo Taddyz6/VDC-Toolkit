@@ -73,6 +73,66 @@ class HttpTests(unittest.TestCase):
     def post(self, url, **extra):
         return self.client.post(url, base_url=URL, headers=self.headers, **extra)
 
+    def test_read_only_grading_requires_a_session_and_a_local_engine(self):
+        self.assertEqual(self.get("/static/grading.js").status_code, 200)
+        self.web.status["rules"] = False
+        self.assertEqual(self.post("/api/grading", json={"cases": [{}]}).status_code, 503)
+        self.post("/api/logout")
+        self.assertEqual(self.get("/api/grading").status_code, 401)
+        self.assertEqual(self.post("/api/grading", json={"cases": [{}]}).status_code, 401)
+
+    def test_grading_scope_reasons_and_export_are_read_only_across_roles(self):
+        if not self.web.status["rules"]:
+            self.skipTest("OPA required")
+        root = self.board.root
+        before = list(root.iterdir())
+        request = {
+            "cases": [
+                {
+                    "scene": "road_analysis",
+                    "item": "traffic_metrics",
+                    "facts": {"full_intersection": True, "over_one_month": True},
+                },
+                {"scene": "vehicle", "item": "raw_vin", "facts": {"linked_person": True}},
+            ]
+        }
+        for account in ("apply01", "biz01", "audit01"):
+            self.signin(account)
+            cat = self.get("/api/grading")
+            self.assertEqual(cat.status_code, 200)
+            self.assertIn("linked_person", cat.json["fields"])
+            self.assertEqual(cat.json["derivations"]["domestic_vehicles"], "union")
+            response = self.post("/api/grading", json=request)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            data = response.json
+            self.assertEqual(data["hit_cases"], [1])
+            self.assertEqual(data["pending_cases"], [1, 2])
+            self.assertEqual(data["results"][0]["hits"], ["T3"])
+            self.assertEqual(data["edition"], cat.json["edition"])
+            for token in (
+                "完整路口",
+                "出境台账负责人",
+                "1,000,000",
+                data["rule_hash"],
+                "待补证",
+                "不能据此",
+            ):
+                self.assertIn(token, data["markdown"])
+            self.assertEqual(self.get("/api/tasks").json["tasks"], [])
+        self.assertEqual(self.post("/api/grading", data="{}").status_code, 415)
+        bad = self.post("/api/grading", json={"cases": [{"private": "secret.log"}]})
+        self.assertEqual(bad.status_code, 400)
+        self.assertNotIn("secret", bad.text)
+        self.assertEqual(
+            self.post(
+                "/api/grading", data='{"cases":[],"cases":[{}]}', content_type="application/json"
+            ).status_code,
+            400,
+        )
+        self.assertEqual(self.post("/api/grading", json={"cases": ["x" * 135000]}).status_code, 413)
+        self.assertEqual(before, list(root.iterdir()))
+
     def test_field_check_is_applicant_only_authorized_and_creates_no_receipt_or_task(self):
         raw = EXAMPLE.replace("车架号".encode(), b"vehicle_id")
         root = self.board.root

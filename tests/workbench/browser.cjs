@@ -171,6 +171,11 @@ async function test() {
       assert.match(md, /· 内部复核报告/);
       assert.match(md, /已载入/);
       if (expectVin) assert.match(md, /合并工单第 2 列.*3 \/ 3.*业务复核人已单独确认/);
+      if (expectVin && rules === "yes") {
+        assert.match(md, /原始 VIN/);
+        assert.match(md, /去标识化 VIN/);
+        assert.match(md, /副本单独核实/);
+      }
       assert.doesNotMatch(
         md,
         /示例市|1990000|ZZZ900|确认结果可用|已核对处理边界|data:image|blob:|https?:\/\//,
@@ -246,6 +251,63 @@ async function test() {
     await see("新建处理任务");
     await layout();
     await capture("intake");
+    await click("数据分级", p);
+    await see("数据自动分级");
+    if (rules === "yes") {
+      await click("载入分级示例");
+      await layout();
+      await click("开始分级");
+      await see("下载分级记录");
+      const output = $(".grade-output");
+      assert.match(await output.innerText(), /R6、R7、R8/);
+      assert.match(await output.innerText(), /20,000.*100,000 台/);
+      assert.match(await output.innerText(), /待补证/);
+      assert.match(await output.innerText(), /第 5—6 页/);
+      await layout();
+      await capture("grading");
+      const [report] = await Promise.all([p.waitForEvent("download"), click("下载分级记录")]);
+      const md = await fs.readFile(await report.path(), "utf8");
+      assert.match(md, /原始影像/);
+      assert.match(md, /待补证.*合规复核人/);
+      assert.match(md, /1,000,000/);
+      assert.doesNotMatch(md, /示例市|1990000|ZZZ900/);
+      await click("添加场景");
+      assert.equal(await by("下载分级记录").count(), 0);
+      const row = $(".grade-case").last();
+      await row.getByLabel("业务场景").selectOption("road_analysis");
+      await row.getByRole("combobox", { name: "数据项", exact: true }).selectOption("traffic_metrics");
+      await row.getByLabel("覆盖至少一个完整路口").selectOption("true");
+      await click("按起止日期核算", row);
+      await row.getByLabel("开始日期").fill("2026-01-01");
+      await row.getByLabel("结束日期").fill("2026-02-02");
+      await row.getByLabel("已核实统计范围完整").check();
+      await click("开始分级");
+      await see("下载分级记录");
+      assert.match(await output.innerText(), /命中 T3/);
+      await row.locator("summary").first().click();
+      await row.getByLabel("业务场景").selectOption("driving_automation");
+      assert.equal(await by("下载分级记录").count(), 0);
+      await row.getByRole("combobox", { name: "数据项", exact: true }).selectOption("operation_set");
+      assert.equal(await row.getByLabel("开始日期").count(), 0);
+      await click("逐批核对融合关系", row);
+      await row.getByLabel("有适用的车外数据源").selectOption("true");
+      await row.getByLabel("已实际融合关联").selectOption("true");
+      await row.getByLabel("已核实统计范围完整").check();
+      await row.getByLabel("境内采集车累计去重数").fill("100000");
+      const area = row.locator(".grade-fact").filter({ hasText: "汇聚可推断重要敏感区域" });
+      await click("按关联组核对", area);
+      await area.getByLabel("有已确认的关联关系").selectOption("true");
+      await area.getByLabel("可据此推断所述信息").selectOption("true");
+      await layout();
+      await capture("fusion");
+      await click("开始分级");
+      await see("下载分级记录");
+      assert.match(await output.innerText(), /命中 F1、F5/);
+      assert.doesNotMatch(await output.innerText(), /命中 T3/);
+      assert.equal(await $("#tasks .task").count(), 0);
+      console.log("PASS isolated multi-scene grading, threshold, evidence and download");
+    } else await see("本机未检测到 OPA");
+    await create("售后工单");
     await click("载入样例");
     await see("example.csv");
     await click("提交预检");
@@ -332,8 +394,27 @@ async function test() {
     await click("检查字段");
     await see("字段与关联检查通过");
     assert(await $(".field-check input").isChecked());
-    if (rules === "yes") await check(".ruleopt");
+    if (rules === "yes") {
+      await check(".ruleopt");
+      const scope = desk.getByLabel("工单分级范围");
+      assert.equal(await scope.inputValue(), "pending");
+      await scope.selectOption("vehicle");
+      const form = $(".task-grading");
+      await form.locator("summary").first().click();
+      await click("按批次去重", form);
+      await form.getByLabel("年度统计截止日").fill("2026-12-01");
+      await form.getByLabel("批次日期").fill("2026-01-15");
+      await form.getByLabel("本批去重数").fill("600000");
+      await click("增加批次", form);
+      await form.getByLabel("批次日期").last().fill("2026-11-12");
+      await form.getByLabel("本批去重数").last().fill("600000");
+      await form.getByLabel("与前序并集重叠").fill("200000");
+      await form.getByLabel("已核实统计范围完整").check();
+      await layout();
+      await capture("annual");
+    }
     await submit();
+    if (rules === "yes") assert.match(await desk.innerText(), /200,000.*1,000,000 人/);
     await desk.locator("summary").filter({ hasText: "字段识别与处理动作" }).click();
     assert.match(await desk.innerText(), /2（原表 2）/);
     await scope(true);
@@ -341,7 +422,14 @@ async function test() {
       await inbox(applicant);
       await see("待核查");
       assert.equal(await by("通过业务复核").count(), 0);
-      await $(".question select").first().selectOption("false");
+      assert.match(await desk.innerText(), /原件待补证 1 项.*副本待补证 1 项/);
+      assert.equal(await $(".question select").count(), 2);
+      assert.match(await desk.innerText(), /合规复核人.*原件/);
+      await $(".grade-basis summary").first().click();
+      assert.match(await desk.innerText(), /1,000,000/);
+      await layout();
+      await capture("supplement");
+      for (const control of await $(".question select").all()) await control.selectOption("false");
       await click("补充已核实事实");
       await click("提交并重新预检", modal);
       await scope(true);
@@ -357,8 +445,19 @@ async function test() {
     await see("待确认范围");
     await resume();
     await scope(true);
+    if (rules === "yes") {
+      await inbox(applicant);
+      await see("待核查");
+      assert.match(await desk.innerText(), /工单表 4 → 3 列/);
+      assert.equal(await $(".question select").count(), 1);
+      assert.match(await $(".question select").getAttribute("aria-label"), /副本/);
+      await $(".question select").selectOption("false");
+      await click("补充已核实事实");
+      await click("提交并重新预检", modal);
+      await scope(true);
+    }
     await see("待业务复核");
-    assert.match(await desk.innerText(), /工单表 4 → 3 列/);
+    if (rules !== "yes") assert.match(await desk.innerText(), /工单表 4 → 3 列/);
     await results();
     assert.equal(await $("table.records thead th").count(), 4);
     await click("操作记录");
@@ -419,6 +518,9 @@ async function test() {
         await create(kind);
         const source = path.join(root, "sample." + ext);
         await $("#file-media").setInputFiles(ext === "png" ? [source, source] : source);
+        const scene = desk.getByRole("combobox", { name: "采集场景", exact: true });
+        assert.equal(await scene.inputValue(), "");
+        await scene.selectOption("product_test");
         await submit();
         await scope();
         if (ext === "mp4") await $("#progress").waitFor();

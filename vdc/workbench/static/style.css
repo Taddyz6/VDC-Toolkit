@@ -1688,6 +1688,206 @@ pre {
 .staged .row {
   flex-wrap: wrap;
 }
+/* Scoped facts and evidence are shared by the standalone worksheet and task review. */
+.grade-page > p,
+.task-grading p {
+  margin-top: 6px;
+}
+.grade-page,
+.grade-case,
+.grade-basis,
+.grade-fact,
+.task-grading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.grade-tools,
+.grade-commands,
+.grade-detail > .between,
+.grade-fact > .between {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.grade-tools {
+  margin: 18px 0 10px;
+}
+.grade-commands {
+  margin-top: 15px;
+}
+.grade-output:not(:empty) {
+  margin-top: 22px;
+  outline: none;
+  scroll-margin-top: 14px;
+}
+.grade-case,
+.task-grading {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  margin-top: 10px;
+  padding: 0 16px;
+  background: #f8faff;
+}
+.grade-case > summary {
+  color: #204984;
+  font-weight: 600;
+  padding: 13px 0;
+}
+.grade-case[open],
+.task-grading {
+  padding-bottom: 16px;
+}
+.grade-case > button {
+  margin-top: 14px;
+}
+.task-grading {
+  padding-top: 14px;
+}
+.task-grading .fold {
+  margin-top: 10px;
+}
+.task-grading .fold:not([open]) {
+  margin-bottom: -10px;
+}
+.grade-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.grade-citation,
+.grade-editor > .muted {
+  font-size: 12.5px;
+  margin: 12px 0;
+  color: var(--soft);
+}
+.grade-basis .grade-citation {
+  margin-top: 0;
+}
+.grade-fact {
+  padding: 12px 14px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+}
+.grade-fact > .between {
+  margin-bottom: 8px;
+}
+.grade-fact.expanded {
+  grid-column: 1/-1;
+}
+.grade-fact .link,
+.grade-hint,
+.grade-ledger {
+  font-size: 12.5px;
+}
+.grade-hint {
+  margin-top: 8px;
+  color: var(--soft);
+}
+.grade-hint summary {
+  color: #456292;
+}
+.grade-hint p {
+  margin-top: 4px;
+}
+.grade-ledger {
+  display: grid;
+  gap: 9px;
+}
+.grade-ledger > .link {
+  justify-self: start;
+}
+.grade-batch {
+  background: #f6f9fd;
+  padding: 10px;
+  border-radius: 8px;
+}
+.grade-batch > .between {
+  margin-bottom: 6px;
+}
+.grade-batch + .grade-batch {
+  margin-top: 8px;
+}
+.grade-evidence {
+  background: #f1f8f9;
+  border-left: 3px solid var(--teal);
+  color: #295662;
+  border-radius: 4px;
+  margin: 10px 0 14px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.grade-evidence p + p {
+  margin-top: 4px;
+}
+.grade-detail {
+  margin-top: 22px;
+}
+.grade-detail > .between {
+  margin-bottom: 10px;
+}
+.grade-table td {
+  white-space: normal;
+  min-width: 145px;
+  vertical-align: top;
+}
+.grade-table td:first-child {
+  width: 27%;
+}
+.grade-table td:nth-child(2) {
+  width: 33%;
+}
+.grade-result {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.grade-result .badge {
+  white-space: nowrap;
+}
+.grade-questions summary {
+  color: var(--amber);
+}
+.grade-questions .link {
+  flex: none;
+}
+.question.scope-question select {
+  width: min(100%, 246px);
+}
+@media (max-width: 640px) {
+  .page-title {
+    flex-wrap: wrap;
+  }
+  .page-actions {
+    gap: 8px;
+  }
+  #grade {
+    padding: 8px 11px;
+    font-size: 12.5px;
+  }
+  .grade-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .grade-case,
+  .task-grading,
+  .grade-fact {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .grade-case > summary,
+  .grade-commands .outline,
+  .grade-commands .primary {
+    font-size: 12.5px;
+  }
+  .grade-commands .outline,
+  .grade-commands .primary {
+    padding: 8px 12px;
+  }
+  .grade-detail .badge {
+    white-space: normal;
+  }
+}
 @media (max-width: 1130px) {
   .wrap {
     width: 95%;

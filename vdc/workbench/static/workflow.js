@@ -24,6 +24,8 @@ import {
   toast,
 } from "./ui.js";
 import { viewer } from "./review.js";
+import { basisView } from "./grading.js";
+import { control, read } from "./facts.js";
 import { declaredVin, fieldEvidence } from "./fields.js";
 import { inspection, loadedText, positionText } from "./inspection.js";
 
@@ -75,7 +77,7 @@ const roles = { BUSINESS: "业务复核", COMPLIANCE: "合规复核" };
 const automatic = ["PREFLIGHT", "QUEUED", "RUNNING", "CANCELLING"];
 const problems = ["FAILED", "CANCELLED", "INTERRUPTED", "INVALID", "BLOCKED", "RETURNED"];
 const decisionText = { pending: "待复核", reject: "已退回", approve: "已通过" };
-const ruleText = { unknown: "待补证", hit: "命中规则", clear_for_tested_rules: "本次规则未命中" };
+const ruleText = { unknown: "待补证", hit: "命中重要数据条件", clear_for_tested_rules: "所查条件未命中" };
 const contents = { source: "原件", candidate: "副本" };
 const stage = (t) => {
   const reject = t.events.findLast(
@@ -330,7 +332,7 @@ function planned(t, ctx) {
         el("span", "", name + " ", el("strong", "", t.handlers[role])),
       ),
       el("span", "", "用途 ", el("strong", "", service ? "车机重启复现" : "变道过程复核")),
-      el("span", "", "规则模拟 ", el("strong", "", t.rules ? "已启用" : "未启用")),
+      el("span", "", "自动分级 ", el("strong", "", t.rules ? "已启用" : "未启用")),
       !service
         ? el(
             "span",
@@ -341,6 +343,26 @@ function planned(t, ctx) {
         : null,
     ),
   );
+  if (p.grading_scope) {
+    const info = p.grading_scope,
+      labels = [];
+    for (const [key, title] of [
+      ["direct", "申报事实"],
+      ["derived", "汇总台账"],
+      ["copy", "副本单独核实"],
+    ]) {
+      if (info[key]?.length) labels.push(el("p", "", title + " · " + info[key].join("、")));
+    }
+    box.append(
+      el(
+        "div",
+        "grade-evidence",
+        el("strong", "", "分级范围 · " + info.scene + " · " + info.item),
+        el("p", "", info.reference),
+        ...labels,
+      ),
+    );
+  }
   if (service) {
     const file = declaredVin(p);
     if (file) {
@@ -488,65 +510,83 @@ function rules(t, ctx) {
   const box = el(
     "section",
     "section",
-    rowHead("规则模拟", "仅限本地规则覆盖项"),
+    rowHead("数据自动分级", "原件和副本分别判断"),
     table(["对象", "状态", "命中", "缺项"], rows),
   );
-  if (t.questions.length) {
-    const inputs = [];
-    for (const q of t.questions) {
-      const n =
-        q.type === "bool"
-          ? select({ "": "未核实", true: "是", false: "否" })
-          : q.type
-            ? input("待核实", "", "number")
-            : null;
-      if (n && !t.allowed.includes("supplement")) n.disabled = true;
-      if (n && n.type === "number") {
-        n.min = 0;
-        n.step = q.type === "int" ? 1 : "any";
-      }
-      const owner = q.owner + " · " + q.channels.map((c) => contents[c]).join(" / ");
-      box.append(
+  if (t.grading?.source) {
+    box.append(el("p", "note", t.grading.source.limits));
+    for (const k of ["source", "candidate"])
+      if (t.grading[k]) box.append(basisView(t.grading[k], contents[k] + "分级依据"));
+  }
+  if (rows.some((r) => r[2] !== "—"))
+    box.append(
+      notice(
+        "本轮已命中重要数据条件",
+        "已暂停审批。请先核对命中依据并交合规复核人研判。补证仅用于核实其他条件。",
+        "amber",
+      ),
+    );
+  if (!t.questions.length) return box;
+  const inputs = [],
+    allowed = t.allowed.includes("supplement");
+  for (const q of t.questions) {
+    const n = q.type ? control(q.type) : null;
+    const owner = q.owner + " · " + q.channels.map((c) => contents[c]).join(" / ");
+    if (n) {
+      n.disabled = !allowed;
+      inputs.push([n, q]);
+      n.setAttribute("aria-label", owner + " · " + q.question);
+    }
+    box.append(
+      el(
+        "div",
+        "question" + (q.type === "scope" ? " scope-question" : ""),
         el(
           "div",
-          "question",
-          el("div", "grow", el("strong", "", owner), el("p", "", q.question)),
-          n || el("span", "muted", "需专项核查"),
+          "grow",
+          el("strong", "", owner + (q.rules.length ? " · " + q.rules.join("、") : "")),
+          el("p", "", q.question),
+          el("p", "muted", q.proof),
         ),
-      );
-      if (n) {
-        inputs.push([n, q]);
-        n.setAttribute("aria-label", q.question);
-      }
-    }
-    if (inputs.length && t.allowed.includes("supplement"))
-      box.append(
-        button(
-          "补充已核实事实",
-          () => {
-            const facts = {};
-            for (const [n, q] of inputs)
-              if (n.value !== "") {
-                if (!n.checkValidity()) throw Error("请核对补充事实的格式和范围。");
-                facts[q.field] = q.type === "bool" ? n.value === "true" : Number(n.value);
-              }
-            if (!Object.keys(facts).length) throw Error("请至少提供一项已核实的事实。");
-            modal(
-              "确认补充事实",
-              el(
-                "div",
-                "stack",
-                el("p", "muted", "填报账号 · " + ctx.status.me.id),
-                el("p", "", "仅填报已核实的台账事实。提交后创建新版本，并重新核对范围。"),
-              ),
-              "提交并重新预检",
-              () => ctx.act(t, "supplement", { facts }),
-            );
-          },
-          "outline",
-        ),
-      );
+        n || el("span", "muted", "需专项核查"),
+      ),
+    );
   }
+  if (inputs.length && allowed)
+    box.append(
+      button(
+        "补充已核实事实",
+        () => {
+          const facts = {};
+          let pixels = false;
+          for (const [n, q] of inputs) {
+            const value = read(n, q.type);
+            if (value !== null) {
+              facts[q.key] = value;
+              pixels ||= q.pixel;
+            }
+          }
+          if (!Object.keys(facts).length) throw Error("请至少提供一项已核实的事实。");
+          const confirm = tick("已按原始尺度核实车外真实目标，并完整检查对应的原件或副本。未检出不视为零。");
+          modal(
+            "确认补充事实",
+            el(
+              "div",
+              "stack",
+              el("p", "muted", "填报账号 · " + ctx.status.me.id),
+              el("p", "", "仅填报已核实的事实。提交后创建新版本，并重新核对范围。"),
+              pixels ? confirm.box : null,
+            ),
+            "提交并重新预检",
+            () => {
+              if (pixels && !confirm.i.checked) throw Error("请先确认核查范围、真实目标和像素尺度。");
+              return ctx.act(t, "supplement", pixels ? { facts, pixels_confirmed: true } : { facts });
+            },
+          );
+        },
+        "outline",
+      ),
+    );
   return box;
 }
 function ledger(t) {
@@ -602,7 +642,7 @@ function ledger(t) {
     );
     for (const [k, x] of [
       ["内部确认范围", t.seal],
-      ["规则文件", p.rule_hash],
+      ["规则包", p.rule_hash],
       ["脱敏副本版本", t.revision],
     ]) {
       if (x) evidence.append(el("p", "proof", el("strong", "", k), el("code", "hash", x)));
@@ -839,7 +879,7 @@ function summary(t, ctx) {
     );
   }
   elms.append(
-    rowHead("双人复核", t.rules ? "已启用规则模拟" : "未启用规则模拟"),
+    rowHead("双人复核", t.rules ? "已启用自动分级" : "未启用自动分级"),
     el(
       "div",
       "decisions",
@@ -919,9 +959,16 @@ function noticeFor(t, ctx) {
       button("查看脱敏结果", () => ctx.view(t, "viewer"), "primary", "eye"),
     );
   if (t.state === "HOLD") {
+    const reason = (key) => {
+      const rule = t.summary.rules[key];
+      const details = [];
+      if (rule?.hits.length) details.push("命中 " + rule.hits.join("、"));
+      if (rule?.missing.length) details.push("待补证 " + rule.missing.length + " 项");
+      return contents[key] + (details.join("，") || "分级待核查");
+    };
     const why = {
-      SOURCE_RULE: "原件规则命中或事实缺失",
-      CANDIDATE_RULE: "副本规则命中或事实缺失",
+      SOURCE_RULE: reason("source"),
+      CANDIDATE_RULE: reason("candidate"),
       GAP_CHECK: "断检或跨帧补框待核对",
       RESIDUAL_CHECK: "副本疑似残留",
       JURISDICTION_CHECK: "适用地区待核实",

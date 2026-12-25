@@ -16,6 +16,7 @@ import {
   upload,
 } from "./ui.js";
 import { fieldCheck } from "./fields.js";
+import { taskFacts } from "./facts.js";
 
 const allowed = { service: ".csv", image: ".jpg,.jpeg,.png", video: ".mp4,.mov,.avi,.mkv" };
 const suffix = { service: "csv", image: "png", video: "mp4" };
@@ -44,14 +45,19 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     business = assignee("business"),
     compliance = assignee("compliance"),
     schema = select({ sheet: "合并工单 · 单张表", tables: "标准工单 · 三张表" });
-  const scene = select({ product_test: "研发设计 · 产品测试", perception: "联网运行 · 车路感知" });
+  const scene = select({
+    "": "请选择采集场景",
+    product_test: "研发设计 · 产品测试",
+    perception: "联网运行 · 车路感知",
+  });
   const isTable = kind === "service";
   const files = new Map();
   let sample = false,
     submitting = false;
   const permitted = tick("我已确认有权在本机处理本批数据，仅用于内部复核。");
-  const extra = tick("附加中国规则模拟核对（OPA）");
-  extra.i.disabled = !state.rules;
+  const extra = tick("启用中国数据自动分级（OPA）", Boolean(parent?.rules));
+  extra.i.disabled = !state.rules || Boolean(parent?.rules);
+  const grading = taskFacts(ctx.catalog, extra.i, kind, scene);
   const contact = tick("确认 contact_col 字段表示回访电话");
   const opts = {
     model: tick("车型", true),
@@ -100,6 +106,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       list.reduce((sum, f) => sum + f.size, 0) > 512 * 1048576
     )
       return toast("文件为空或超过上限。" + hints[kind], true);
+    if (!isTable && files.has(name)) scene.value = "";
     resetDemo();
     files.set(name, list);
     permitted.i.checked = false;
@@ -182,6 +189,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   );
   function redrawFiles() {
     profile?.clear();
+    grading.reset();
     contact.i.checked = false;
     const multi = isTable && schema.value === "tables";
     example.hidden = multi || (!isTable && !state.examples);
@@ -237,7 +245,15 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     "div",
     "ruleopt",
     extra.box,
-    el("span", "muted", state.rules ? "可选，缺少必要事实会暂停复核。" : "本机未检测到 OPA。"),
+    el(
+      "span",
+      "muted",
+      !state.rules
+        ? "本机未检测到 OPA。"
+        : parent?.rules
+          ? "原任务已启用分级，请重新核对本次的范围与事实。"
+          : "可选，命中或缺少必要事实时暂停审批。",
+    ),
   );
   const progress = el("progress"),
     msg = el("span", "muted");
@@ -254,9 +270,12 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
         rules: extra.i.checked,
       });
       if (parent) config.parent = parent.id;
+      if (extra.i.checked) Object.assign(config, grading.read());
     }
-    if (!isTable) config.scene = scene.value;
-    else {
+    if (!isTable) {
+      if (!scene.value) throw Error("请先确认本批影像的采集场景。");
+      config.scene = scene.value;
+    } else {
       config.omit = Object.keys(opts).filter((k) => !opts[k].i.checked);
       config.contact = contact.i.checked;
       config.vin_definition = profile.definition();
@@ -309,6 +328,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     uploadZone,
     scope,
     rules,
+    grading.box,
     el("div", "submitline between", permitted.box, el("div", "row", msg, inspect, submit)),
     progress,
     profile?.box,
@@ -330,6 +350,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     if (!form.isConnected || files.size) return;
     files.set(isTable ? "sheet" : "media", [new File([blob], sampleName(kind), { type: blob.type })]);
     sample = true;
+    if (!isTable) scene.value = "product_test";
     redrawFiles();
     permitted.i.focus({ preventScroll: true });
   }

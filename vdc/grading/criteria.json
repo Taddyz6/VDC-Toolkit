@@ -1,0 +1,144 @@
+{
+  "vdc_catalog": {
+    "edition": "CN-AUTO-2026.1",
+    "tests": {
+      "area": ["重要敏感区域", "any", {"area": true, "area_inferred": true}],
+      "geo": ["地理信息推断", "all", {"geo_inferred": true}],
+      "flows": ["区域经济运行与有效累计时间", "all", {"traffic": true, "prefecture_economy": true, "days": 30}],
+      "safety": ["管控、警情或公共安全执法", "any", {"law": true, "law_inferred": true}],
+      "face": ["车外真实人脸", "all", {"face_short_px": 32}],
+      "plate": ["车外真实汽车号牌", "all", {"plate_short_px": 16}],
+      "vehicles": ["境内采集车辆规模", "all", {"domestic_vehicles": 100000}],
+      "hours": ["真实环境原始影像及其派生数据", "all", {"source_real_hours": 2000}],
+      "images": ["原始图片及其派生数据", "all", {"source_images": 10000000}],
+      "project": ["国家项目支持", "all", {"national_project": true}],
+      "controlled": ["出口技术目录控制要点", "all", {"controlled_technology": true}],
+      "dual": ["两用物项清单", "all", {"dual_use_item": true}],
+      "award": ["相关成果奖励", "all", {"provincial_award": true}],
+      "impact": ["科技安全或行业竞争力影响", "all", {"strategic_impact": true}],
+      "update": ["安全驾驶或电池管理升级源码", "all", {"operates_in_cn": true, "remote_not_near": true, "listed_function": true}],
+      "vin": ["标识关联与年度人数", "all", {"linked_person": true, "outbound_ytd_people": 1000000}],
+      "masked": ["去标识化 VIN 的可还原性、关联与年度人数", "all", {"recoverable": true, "linked_person": true, "outbound_ytd_people": 1000000}],
+      "keys": ["特定车辆密钥的用途与涉及车辆数", "all", {"key_use": true, "affected_vehicles": 100000}],
+      "roots": ["非产线灌装根证书的用途与涉及车辆数", "all", {"root_use": true, "affected_vehicles": 100000}],
+      "command": ["境内运行车辆的远程控制指令", "all", {"operates_in_cn": true, "remote_not_near": true}],
+      "junction": ["完整路口与时间跨度", "all", {"full_intersection": true, "over_one_month": true}],
+      "platform": ["平台服务规模", "all", {"served_vehicles": 1000000}],
+      "upgrade": ["在线升级范围及平台服务规模", "all", {"online_update": true, "update_safety_system": true, "served_vehicles": 500000}],
+      "charger": ["充电设施直接涉及重要敏感区域", "all", {"area": true}],
+      "charging": ["充电数据年度出境人数", "all", {"outbound_ytd_people": 1000000}],
+      "risk": ["漏洞等级", "all", {"high_vulnerability": true}],
+      "event": ["网络或数据安全事件等级", "all", {"severe_incident": true}],
+      "notice": ["主管部门公开或告知", "all", {"notified": true}],
+      "pi": ["个人信息主体人数", "all", {"domestic_people": 100001}]
+    },
+    "families": [
+      {
+        "scene": "product_test", "name": "研发设计 · 产品测试", "section": "二（一）2", "pages": "5—6",
+        "items": {
+          "test_picture": "测试图片标注", "test_point_cloud": "测试点云标注", "test_multimodal": "测试多模态标注", "test_video": "测试视频标注",
+          "simulation_road": "路网仿真", "simulation_environment": "环境仿真", "simulation_flow": "交通流量仿真",
+          "simulation_synthesis": "仿真合成", "simulation_replay": "回灌仿真", "test_scene_file": "测试场景文件"
+        },
+        "rules": {"R1": "area", "R2": "geo", "R3": "flows", "R4": "safety", "R5": "face", "R6": "plate", "R7": "vehicles", "R8": "hours", "R9": "images"}
+      },
+      {
+        "scene": "perception", "name": "联网运行 · 车路感知", "section": "二（五）2", "pages": "12—14",
+        "items": {
+          "camera_picture": "车端或路侧相机图片", "camera_video": "车端或路侧相机视频", "lidar_points": "雷达点云", "radar_objects": "雷达目标级结构化数据",
+          "time_position": "时空定位", "elevation": "车辆高程", "inertial": "惯性导航", "navigation_map": "自动驾驶导航地图", "coordinate_vectors": "构图矢量数据"
+        },
+        "rules": {"R1": "area", "R2": "geo", "R3": "flows", "R4": "safety", "R5": "face", "R6": "plate", "R7": "vehicles", "R8": "hours", "R9": "images"}
+      },
+      {
+        "scene": "vehicle", "name": "联网运行 · 车辆数据", "section": "二（五）1", "pages": "11—12",
+        "items": {"raw_vin": "原始 VIN", "iccid": "车联网卡 ICCID", "imei": "移动设备 IMEI", "imsi": "移动用户 IMSI", "msisdn": "车联网卡号码 MSISDN"},
+        "rules": {"VIN": "vin"}
+      },
+      {
+        "scene": "vehicle", "name": "联网运行 · 车辆数据", "section": "二（五）1", "pages": "11—12",
+        "items": {"pseudonym_vin": "去标识化 VIN"}, "rules": {"VIN": "masked"}
+      },
+      {
+        "scene": "vehicle", "name": "联网运行 · 车辆数据", "section": "二（五）1", "pages": "12",
+        "items": {"symmetric_key": "车云通信对称密钥", "private_key": "车云通信非对称私钥"}, "rules": {"V1": "keys"}
+      },
+      {
+        "scene": "vehicle", "name": "联网运行 · 车辆数据", "section": "二（五）1", "pages": "12",
+        "items": {"root_certificate": "非产线灌装的车云根证书"}, "rules": {"V2": "roots"}
+      },
+      {
+        "scene": "vehicle", "name": "联网运行 · 车辆数据", "section": "二（五）1", "pages": "12",
+        "items": {"remote_command": "车辆远程控制指令"}, "rules": {"V3": "command"}
+      },
+      {
+        "scene": "road_analysis", "name": "联网运行 · 车路分析", "section": "二（五）3", "pages": "14",
+        "items": {"pedestrian_flow": "人员流量", "vehicle_flow": "车辆流量", "object_imaging": "目标物成像数据"},
+        "rules": {"A1": "area", "A2": "geo", "A3": "safety", "A4": "flows"}
+      },
+      {
+        "scene": "road_analysis", "name": "联网运行 · 车路分析", "section": "二（五）3", "pages": "15",
+        "items": {"traffic_metrics": "交通流指标（路口排队、绿灯时间等）"},
+        "rules": {"T1": "area", "T2": "safety", "T3": "junction"}
+      },
+      {
+        "scene": "driving_automation", "name": "驾驶自动化", "section": "二（三）", "pages": "8",
+        "items": {"algorithm_file": "驾驶自动化算法文件", "algorithm_source": "未开源的驾驶自动化 AI 算法源码", "algorithm_weights": "驾驶自动化算法参数（车端预置且无法导出使用的算法除外）"},
+        "rules": {"M1": "project", "M2": "award", "M3": "impact"}
+      },
+      {
+        "scene": "driving_automation", "name": "驾驶自动化", "section": "二（三）", "pages": "9",
+        "items": {"driver_decisions": "驾驶员决策数据集", "system_decisions": "系统决策或预测规划数据集", "operation_set": "车辆运行数据集"},
+        "gate": "external_fusion", "rules": {"F1": "area", "F2": "geo", "F3": "flows", "F4": "safety", "F5": "vehicles"}
+      },
+      {
+        "scene": "driving_automation", "name": "驾驶自动化", "section": "二（三）", "pages": "9—10",
+        "items": {"training_set": "驾驶自动化训练或验证数据集", "image_features": "驾驶自动化图像特征", "point_features": "驾驶自动化点云特征"},
+        "rules": {"D1": "project", "D2": "award", "D3": "area", "D4": "geo", "D5": "flows", "D6": "safety", "D7": "vehicles", "D8": "hours", "D9": "images"}
+      },
+      {
+        "scene": "product_development", "name": "研发设计 · 产品研发", "section": "二（一）1", "pages": "4—5",
+        "items": {"design_bom": "设计物料清单", "design_document": "研发设计文档", "development_source": "产品技术开发源码"},
+        "rules": {"B1": "project", "B2": "controlled", "B3": "dual"}
+      },
+      {
+        "scene": "manufacture", "name": "生产制造", "section": "二（二）", "pages": "7",
+        "items": {"process_bom": "工艺物料清单", "cnc_source": "数控机床控制源码", "robot_source": "工业机器人控制源码"},
+        "rules": {"B1": "project", "B2": "controlled", "B3": "dual"}
+      },
+      {
+        "scene": "software_update", "name": "软件升级服务", "section": "二（四）", "pages": "11",
+        "items": {"safety_battery_source": "安全驾驶或电池管理升级软件包的源代码"}, "rules": {"U1": "update"}
+      },
+      {
+        "scene": "platform", "name": "联网运行 · 车联网平台运营", "section": "二（五）4", "pages": "15",
+        "items": {"asset_config": "平台核心资产配置", "network_topology": "平台网络拓扑图"},
+        "rules": {"P1": "platform", "P2": "upgrade"}
+      },
+      {
+        "scene": "platform", "name": "联网运行 · 车联网平台运营", "section": "二（五）4", "pages": "16",
+        "items": {"charger_location": "充电设施位置"}, "rules": {"P3": "charger"}
+      },
+      {
+        "scene": "platform", "name": "联网运行 · 车联网平台运营", "section": "二（五）4", "pages": "16",
+        "items": {"charging_status": "车辆充电状态监测"}, "rules": {"P4": "vehicles"}
+      },
+      {
+        "scene": "platform", "name": "联网运行 · 车联网平台运营", "section": "二（五）4", "pages": "16",
+        "items": {"charging_record": "充电业务数据"}, "rules": {"P5": "charging"}
+      },
+      {
+        "scene": "platform", "name": "联网运行 · 车联网平台运营", "section": "二（五）4", "pages": "16",
+        "items": {"threat_record": "未公开的漏洞或安全事件等威胁信息"}, "rules": {"P6": "risk", "P7": "event"}
+      },
+      {
+        "scene": "other", "name": "其他情形 · 部门认定", "section": "二（六）2", "pages": "16",
+        "items": {"notified_data": "经主管部门公开或告知的数据"}, "rules": {"N1": "notice"}
+      },
+      {
+        "scene": "domestic_pi", "name": "试行规定 · 个人信息规模", "section": "第三条第（五）项", "pages": "",
+        "items": {"personal_info": "汽车个人信息主体规模"}, "rules": {"PI": "pi"}
+      }
+    ]
+  }
+}

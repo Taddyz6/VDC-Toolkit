@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from .. import __version__
 from ..files import TABLES
+from ..grading.explain import markdown as grading_rows
 from ..report import field_rows
 from ..service.catalog import LABELS, TABLE_NAMES
 from .records import Conflict
@@ -218,12 +219,14 @@ def internal_report(meta, result):
     for key, label in (("source", "原件"), ("candidate", "副本")):
         rule = summary["rules"][key]
         if rule is None:
-            finding = "未启用规则模拟"
+            finding = "未启用自动分级"
         elif rule["state"] == "clear_for_tested_rules":
             finding = "本轮已执行的规则未命中"
         else:
             raise Conflict("规则仍有疑点，无法生成已归档报告。")
         lines.append(f"- {label} · {finding}")
+        if basis := result.get("grading", {}).get(key):
+            lines.extend(["", *grading_rows(basis, links=False)])
     lines += [
         "",
         "规则仅核对已实现的条件。内部复核不能替代实际授权、匿名化认定或地理信息专项处理。",
@@ -245,7 +248,7 @@ def internal_report(meta, result):
         f"- 候选版本 SHA-256 `{meta['revision']}`",
     ]
     if plan.get("rule_hash"):
-        lines.append(f"- 规则文件 SHA-256 `{plan['rule_hash']}`")
+        lines.append(f"- 规则包 SHA-256 `{plan['rule_hash']}`")
     for item in plan.get("receipt", []):
         key = item["key"]
         name = (

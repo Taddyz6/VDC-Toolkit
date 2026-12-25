@@ -70,6 +70,8 @@ def revise(task: Path, changes: list[Path], destination: Path) -> dict:
         ):
             raise ValueError("请将新任务清单另存为原清单同目录下的 JSON 文件。")
         job, _ = read_job(path)
+        if "copy_review" in job:
+            job["copy_review"] = {}
         edits = job.setdefault("corrections", [])
         seen = {as_json(e) for e in edits}
         before = len(edits)

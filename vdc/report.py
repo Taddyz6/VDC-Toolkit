@@ -2,6 +2,7 @@
 
 from .assessment import follow_up
 from .files import TABLES
+from .grading.explain import markdown as grading_rows
 from .service.catalog import ACTION_NAMES, LABELS, TABLE_NAMES, target
 from .service.schema import NECESSITY
 
@@ -328,10 +329,25 @@ def report(manifest: dict, digest: str) -> bytes:
     lines += ["", "## 规则与人工复核", ""]
     if manifest["holds"]:
         lines += ["暂停原因：" + "、".join(manifest["holds"]), ""]
+    if manifest.get("grading"):
+        lines += [
+            manifest["grading"]["source"]["limits"],
+            "",
+            f"规则包 SHA-256 `{manifest['rule_hash']}`",
+            "",
+        ]
+    for stage in ("source", "candidate"):
+        if not (basis := manifest.get("grading", {}).get(stage)):
+            continue
+        lines += [
+            "### " + ("原件" if stage == "source" else "副本") + "分级依据",
+            "",
+            *grading_rows(basis),
+        ]
     prompts = {}
     for key, title in (("rule_check", "原件"), ("candidate_check", "候选副本")):
         policy = manifest[key]
-        if policy:
+        if policy and not manifest.get("grading"):
             lines.append(
                 f"- {title} `{policy['state']}`，命中项 {', '.join(policy['hits']) or '无'}，"
                 f"需补证 {', '.join(policy['missing']) or '无'}。"

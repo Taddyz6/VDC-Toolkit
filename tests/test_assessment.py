@@ -21,6 +21,30 @@ def road_job(**facts):
 
 
 class AssessmentTests(unittest.TestCase):
+    def test_batch_evidence_never_attests_to_linkability_of_the_processed_copy(self):
+        job = {
+            "rule_facts": {"scene": "vehicle", "item": "raw_vin", "outbound_ytd_people": 1000000},
+            "rule_evidence": {
+                "linked_person": {
+                    "complete": True,
+                    "batches": [{"associated": True, "result": False}],
+                }
+            },
+        }
+        self.assertIs(facts_for(job, candidate=False)["linked_person"], False)
+        candidate = facts_for(job, candidate=True)
+        self.assertEqual(candidate["outbound_ytd_people"], 1000000)
+        self.assertNotIn("linked_person", candidate)
+        self.assertTrue(candidate["recoverable"])
+        road = road_job(area=True, plate_short_px=44)
+        road["rule_evidence"] = {
+            "source_images": {"complete": True, "traced": True, "batches": [{"value": 2000}]}
+        }
+        processed = facts_for(road, candidate=True)
+        self.assertNotIn("area", processed)
+        self.assertNotIn("plate_short_px", processed)
+        self.assertEqual(processed["source_images"], 2000)
+
     def test_opt_in_and_jurisdiction_boundary(self):
         for candidate in (False, True):
             self.assertIsNone(facts_for({}, candidate=candidate))

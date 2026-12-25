@@ -2,52 +2,12 @@ package vdc
 
 import rego.v1
 
-# 仅对场景及其对应的数据项判定。完整来源和统计口径见 docs/policy.md。
-scene_items := {
-	"product_test": {
-		"test_picture", "test_point_cloud", "test_video", "test_multimodal",
-		"simulation_road", "simulation_environment", "simulation_flow",
-		"simulation_synthesis", "simulation_replay", "test_scene_file",
-	},
-	"perception": {
-		"camera_picture", "camera_video", "lidar_points", "radar_objects",
-		"time_position", "elevation", "inertial", "navigation_map", "coordinate_vectors",
-	},
-	"vehicle": {"raw_vin", "pseudonym_vin", "iccid", "imei", "imsi", "msisdn"},
-	"domestic_pi": {"personal_info"},
+# 数据项、条文分组与阈值只从同包 criteria.json 读取。
+family := f if {
+	some f in data.vdc_catalog.families
+	input.scene == f.scene
+	is_string(f.items[input.item])
 }
-
-# true 表示需要核实的布尔事实，数字表示含本数的下限。
-rules := {
-	"R1": ["any", {"area": true, "area_inferred": true}],
-	"R2": ["all", {"geo_inferred": true}],
-	"R3": ["all", {"traffic": true, "prefecture_economy": true, "days": 30}],
-	"R4": ["any", {"law": true, "law_inferred": true}],
-	"R5": ["all", {"face_short_px": 32}],
-	"R6": ["all", {"plate_short_px": 16}],
-	"R7": ["all", {"domestic_vehicles": 100000}],
-	"R8": ["all", {"source_real_hours": 2000}],
-	"R9": ["all", {"source_images": 10000000}],
-} if input.scene in {"product_test", "perception"}
-
-rules := {
-	"VIN": ["all", {"linked_person": true, "outbound_ytd_people": 1000000, "recoverable": true}],
-} if {
-	input.scene == "vehicle"
-	input.item == "pseudonym_vin"
-}
-
-rules := {
-	"VIN": ["all", {"linked_person": true, "outbound_ytd_people": 1000000}],
-} if {
-	input.scene == "vehicle"
-	input.item != "pseudonym_vin"
-}
-
-# 个人信息主体超过 10 万人，不含 10 万。
-rules := {
-	"PI": ["all", {"domestic_people": 100001}],
-} if input.scene == "domestic_pi"
 
 check(key, expected) := value if {
 	expected == true
@@ -71,7 +31,22 @@ combine(mode, values) if {
 
 else := mode == "all"
 
-outcome(rule) := combine(rule[0], {check(k, n) | some k, n in rule[1]})
+# A false prerequisite excludes exactly this group. A missing prerequisite
+# does not hide a known negative, and cannot turn a signal into a hit.
+gate(f) := check(f.gate, true) if f.gate
+
+else := true
+
+criterion(f, name) := {"value": value, "missing": sort(gaps)} if {
+	test := data.vdc_catalog.tests[name]
+	values := {key: check(key, expected) | some key, expected in test[2]}
+	body := combine(test[1], {v | some v in values})
+	guard := gate(f)
+	value := combine("all", {guard, body})
+	body_gaps := {key | value == null; body == null; some key, v in values; v == null}
+	guard_gaps := {f.gate | value == null; guard == null}
+	gaps := body_gaps | guard_gaps
+}
 
 state(hits, missing) := "hit" if count(hits) > 0
 
@@ -79,13 +54,14 @@ else := "unknown" if count(missing) > 0
 
 else := "clear_for_tested_rules"
 
-decision := {"state": state(hits, missing), "hits": sort(hits), "missing": sort(missing)} if {
-	input.item in scene_items[input.scene]
-	hits := {id | some id, rule in rules; outcome(rule) == true}
-	missing := {k |
-		some rule in rules
-		outcome(rule) == null
-		some k, expected in rule[1]
-		check(k, expected) == null
-	}
-} else := {"state": "unknown", "hits": [], "missing": ["scene_item_review"]}
+assessment := {"decision": result, "checks": checks} if {
+	f := family
+	checks := {id: criterion(f, name) | some id, name in f.rules}
+	count(checks) == count(f.rules)
+	count(checks) > 0
+	hits := {id | some id, outcome in checks; outcome.value == true}
+	missing := {key | some outcome in checks; some key in outcome.missing}
+	result := {"state": state(hits, missing), "hits": sort(hits), "missing": sort(missing)}
+} else := {"decision": {"state": "unknown", "hits": [], "missing": ["scene_item_review"]}, "checks": {}}
+
+decision := assessment.decision

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from .files import SAFE_ID, as_json, csv_rows, hashes, parse_json, read_file, sha
+from .grading.dictionary import FIELDS, fields_for, lookup
 from .policy import encode_facts, evaluate
 from .service.classify import is_vin_format, resolve_keys
 
@@ -33,12 +34,14 @@ def _validate(job: dict):
         raise ValueError("需列出唯一且有效的预期采集批次。")
     facts = job["rule_facts"]
     encode_facts(facts)
+    group = lookup(facts)
+    fields = set(fields_for(group)) if group else set()
     if (
-        facts.get("scene") not in {"product_test", "perception"}
-        or not facts.get("item")
+        "domestic_vehicles" not in fields
         or "domestic_vehicles" in facts
+        or facts.keys() - fields - {"scene", "item"}
     ):
-        raise ValueError("请提供产品测试或车路感知场景和数据项，采集车辆数由台账计算。")
+        raise ValueError("请选择适用境内采集车辆数的数据项和相关条件，采集车辆数仅由台账计算。")
 
 
 def _master(rows, issues):
@@ -98,12 +101,22 @@ def _tally(job, master_rows, collection_rows, *, with_policy, opa):
         seen.update(domestic)
     count = None if issues else len(seen)
     facts = {**job["rule_facts"], "domestic_vehicles": count}
+    result = evaluate(facts, opa=opa, explain=True) if with_policy else None
+    basis = result.pop("basis") if result else None
+    if basis:
+        basis["sources"] = [
+            {
+                "label": FIELDS["domestic_vehicles"]["label"],
+                "method": "主表映射与批次并集去重" if not issues else "主表或采集台账待核查",
+            }
+        ]
     return {
         "state": "NEEDS_REVIEW" if issues else "COUNTED",
         "domestic_vehicles": count,
         "batches": summaries,
         "issues": issues,
-        "rule_check": evaluate(facts, opa=opa) if with_policy else None,
+        "rule_check": result,
+        **({"grading": basis} if basis else {}),
     }
 
 

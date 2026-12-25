@@ -19,6 +19,7 @@ from .files import (
     read_job,
     sha,
 )
+from .grading.task import enrich, verify_copy
 from .media.models import DEFAULT_DIR
 from .policy import evaluate
 from .policy import rule_hash as _rule_hash
@@ -51,7 +52,11 @@ def _assessment(folder, job, opa, *, candidate=False, observations=(), decision=
             observed[key] = max(observed.get(key, 0), value)
     facts = facts_for(job, candidate=candidate, observed=observed)
     if decision is None and facts is not None:
-        decision = evaluate(facts, opa=opa)
+        decision = evaluate(facts, opa=opa, explain=True)
+    basis = (decision or {}).get("basis")
+    if basis:
+        enrich(basis, job, facts, observed, candidate)
+        decision = {k: decision[k] for k in ("state", "hits", "missing")}
     suffix = "candidate" if candidate else "source"
     document(
         folder,
@@ -68,11 +73,12 @@ def _assessment(folder, job, opa, *, candidate=False, observations=(), decision=
         "decision." + suffix,
         {
             "decision": decision,
+            **({"basis": basis} if basis else {}),
             "follow_up": follow_up(decision),
             "scope": "internal_review" if "inputs" in job else "service_review",
         },
     )
-    return decision
+    return decision, basis
 
 
 def _reuse(previous, task, model, sums, job):
@@ -107,7 +113,7 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
     if model is None:
         if progress:
             progress("transform", 0)
-        initial = _assessment(folder, job, opa, decision=initial)
+        initial, source_grade = _assessment(folder, job, opa, decision=initial)
         plan["note_profile"] = job.get("note_profile", "standard")
         document(
             folder,
@@ -138,7 +144,7 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         document(folder, "scope-check", comparison)
         document(folder, "catalog", trace(data, comparison))
         stats.update({k: v for k, v in comparison.items() if k != "issues"})
-        final = _assessment(folder, job, opa, candidate=True)
+        final, copy_grade = _assessment(folder, job, opa, candidate=True)
     else:
         from .media.pipeline import observations, render, scan
 
@@ -148,7 +154,9 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         }
         if {a["output"] for a in assets} != planned or len(assets) != len(planned):
             raise ValueError("影像资产清单与任务范围不符。")
-        initial = _assessment(folder, job, opa, observations=observations(job, assets))
+        initial, source_grade = _assessment(
+            folder, job, opa, observations=observations(job, assets)
+        )
         document(
             folder,
             "plan",
@@ -167,7 +175,11 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         )
         if {p.name for p in out.iterdir()} != planned:
             raise ValueError("影像候选文件与任务范围不符。")
-        final = _assessment(folder, job, opa, candidate=True, observations=checks.values())
+        final, copy_grade = _assessment(
+            folder, job, opa, candidate=True, observations=checks.values()
+        )
+    output_digests = {p.name: file_digest(p) for p in out.iterdir()}
+    verify_copy(job, output_digests)
     holds = []
     if model is not None:
         if job["jurisdictions"] != ["CN"]:
@@ -197,7 +209,12 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         "kind": "media" if model is not None else "service",
         "order": [a["asset_id"] for a in job.get("inputs", [])],
         "sources": sums,
-        "outputs": {p.name: file_digest(p) for p in out.iterdir()},
+        "outputs": output_digests,
+        **(
+            {"grading": {"source": source_grade, "candidate": copy_grade}}
+            if source_grade and copy_grade
+            else {}
+        ),
         "stats": stats,
         "rule_check": initial,
         "candidate_check": final,
@@ -249,7 +266,7 @@ def run(
     source_facts = facts_for(job, candidate=False)
     rules = source_facts is not None
     rule_hash = _rule_hash() if rules else None
-    initial = evaluate(source_facts, opa=opa) if model is None and rules else None
+    initial = evaluate(source_facts, opa=opa, explain=True) if model is None and rules else None
     scope = sha(
         as_json(
             {

@@ -84,6 +84,61 @@ class IntakeTests(unittest.TestCase):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 create(self.source, self.id, config, uploads)
 
+    def test_grading_scope_separates_fact_provenance_and_omits_original_values(self):
+        config = service(
+            rules=True,
+            rule_scope="vehicle",
+            rule_inputs={
+                "facts": {"linked_person": True},
+                "evidence": {
+                    "outbound_ytd_people": {
+                        "as_of": "2026-08-31",
+                        "complete": True,
+                        "batches": [
+                            {"on": "2026-07-01", "value": 600000},
+                            {"on": "2026-08-01", "value": 600000, "overlap": 200000},
+                        ],
+                    }
+                },
+            },
+        )
+        job = create(self.source, self.id, config, sheet())
+        info = preflight(job)["grading_scope"]
+        self.assertIn("是", info["direct"][0])
+        self.assertIn("1,000,000", info["derived"][0])
+        self.assertNotIn("ZZZ900", str(info))
+
+    def test_unrelated_grading_values_cannot_be_attached_to_a_service_task(self):
+        for i, extra in enumerate(
+            [
+                {"rule_scope": "vehicle"},
+                {"rules": False, "rule_inputs": {}},
+                {"rules": True, "rule_scope": "road_analysis"},
+                {"rules": True, "rule_inputs": {"facts": {"domestic_people": 0}}},
+                {
+                    "rules": True,
+                    "rule_scope": "vehicle",
+                    "rule_inputs": {"facts": {"recoverable": False}},
+                },
+                {
+                    "rules": True,
+                    "rule_scope": "vehicle",
+                    "rule_inputs": {"facts": {"linked_person": "yes"}},
+                },
+                {
+                    "rules": True,
+                    "rule_scope": "vehicle",
+                    "rule_inputs": {
+                        "evidence": {"linked_person": {"batches": [], "vin": "private"}}
+                    },
+                },
+            ]
+        ):
+            source = self.source / str(i)
+            source.mkdir()
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                create(source, self.id, service(**extra), sheet())
+
     def test_three_tables_and_known_comment(self):
         from vdc.service.demo import generate
 

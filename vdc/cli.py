@@ -82,8 +82,16 @@ def parser() -> argparse.ArgumentParser:
             help="跨帧辅助遮盖的最长断检帧数，默认 0，补框仍须复核",
         )
 
-    grade = commands.add_parser("grade", help="离线核对一组规则事实，需已安装 OPA")
-    grade.add_argument("facts", type=Path)
+    grade = commands.add_parser("grade", help="离线核对一个或多个场景的分级依据，需本地 OPA")
+    grades = grade.add_mutually_exclusive_group(required=True)
+    grades.add_argument("facts", type=Path, nargs="?", help="已核实的单项事实或多组场景台账")
+    grades.add_argument(
+        "--catalog", action="store_true", help="查看场景、数据项、条件和补证词典，无需 OPA"
+    )
+    grades.add_argument("--example", action="store_true", help="核对两组内置合成事实")
+    grade.add_argument(
+        "--explain", action="store_true", help="逐条展示适用条件、命中依据和人工补证要求"
+    )
     replay = commands.add_parser(
         "replay", help="用当前随包规则回放历史事实，对比命中和缺项，不更新原结论"
     )
@@ -193,7 +201,14 @@ def execute(args: argparse.Namespace) -> dict:
             detail=args.detail,
         )
     if args.command == "grade":
-        return evaluate(parse_json(read_file(args.facts)), opa=args.opa)
+        from .grading import cases
+
+        if args.catalog:
+            return cases.catalog()
+        data = cases.example() if args.example else parse_json(read_file(args.facts))
+        if "cases" in data:
+            return cases.grade(data, opa=args.opa)
+        return evaluate(data, opa=args.opa, explain=args.explain)
     if args.command == "replay":
         from .rule_history import replay
 

@@ -20,6 +20,7 @@ import {
   toast,
 } from "./ui.js";
 import { intake } from "./intake.js";
+import { gradingPage } from "./grading.js";
 import { workflow, progress } from "./workflow.js";
 
 let list = [],
@@ -303,6 +304,7 @@ function online(ok, msg) {
   $("connection").hidden = ok;
   $("connection").textContent = msg || "";
   $("new").disabled = !ok;
+  $("grade").disabled = !ok;
 }
 async function load(force = false) {
   if (loading && !force) return loading;
@@ -311,7 +313,9 @@ async function load(force = false) {
   const run = async () => {
     try {
       if (!ctx.status) {
-        ctx.status = await request("status");
+        const status = await request("status");
+        if (status.rules) ctx.catalog = await request("grading");
+        ctx.status = status;
         $("version").textContent = "VDC Toolkit " + ctx.status.version + " · 本地 CPU";
         const me = ctx.status.me;
         $("identity").textContent = me.label + " · " + me.id;
@@ -405,13 +409,22 @@ function help() {
         ...[
           ["工单处理", true],
           ["影像模型", ctx.status?.media],
-          ["规则模拟", ctx.status?.rules],
+          ["自动分级", ctx.status?.rules],
         ].map(([t, v]) => el("span", "badge " + (v ? "green" : "gray"), t + " · " + (v ? "可用" : "未就绪"))),
       ),
     ),
   );
 }
 $("new").onclick = () => create();
+$("grade").onclick = () => {
+  if (mode === "grading") return move();
+  ++epoch;
+  selection = task = null;
+  mode = "grading";
+  sidebar();
+  $("desk").replaceChildren(gradingPage(ctx.catalog, home));
+  move();
+};
 $("help").onclick = help;
 $("refresh").onclick = () => load(true);
 $("search").oninput = sidebar;

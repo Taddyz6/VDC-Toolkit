@@ -3,8 +3,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..assessment import follow_up
 from ..files import TABLES, as_json, csv_rows, hashes, read_file, read_job, sha
+from ..grading.task import PIXELS, SEPARATE, service_scope
 from ..policy import encode_facts
 from ..review.pages import _attach, _records
 from ..review.revision import identity, publish_file, revise, snapshot
@@ -15,28 +15,6 @@ from .coverage import check_receipt
 from .fields import matches_declaration, vin_column
 from .records import check_for
 from .summary import project
-
-# Manual supplement may not replace measurements or reinterpret the scenario.
-TYPES = {
-    **dict.fromkeys(
-        (
-            "area",
-            "area_inferred",
-            "geo_inferred",
-            "traffic",
-            "prefecture_economy",
-            "law",
-            "law_inferred",
-            "linked_person",
-        ),
-        "bool",
-    ),
-    **dict.fromkeys(
-        ("days", "domestic_vehicles", "source_images", "outbound_ytd_people", "domestic_people"),
-        "int",
-    ),
-    "source_real_hours": "number",
-}
 
 
 def fingerprint(path):
@@ -58,12 +36,20 @@ def receipt_matches(meta):
     return not meta["plan"] or meta["plan"].get("receipt", []) == receipt
 
 
-def questions(summary):
+def questions(summary, grading):
+    """Share cumulative scope facts. Never share a copy-specific inference or measurement."""
     fields = {}
-    for channel, rule in summary["rules"].items():
-        for q in follow_up(rule):
+    for channel in ("source", "candidate"):
+        if channel not in grading:
+            continue
+        for q in grading[channel]["questions"]:
             field = q["field"]
-            item = fields.setdefault(field, {**q, "channels": [], "type": TYPES.get(field)})
+            key = channel + "." + field if field in SEPARATE else field
+            item = fields.setdefault(
+                key, {**q, "key": key, "channels": [], "pixel": field in PIXELS}
+            )
+            if field == "scene_item_review" and summary["kind"] == "service":
+                item["type"] = "scope"
             item["channels"].append(channel)
     return list(fields.values())
 
@@ -158,7 +144,15 @@ def verified(task, meta):
         evidence = _comparison(manifest["stats"], summary["kind"], meta["plan"])
         if not evidence["matched"]:
             raise ValueError("范围与回读结果不一致，已暂停复核。")
-        return {"summary": summary, "evidence": evidence, "questions": questions(summary)}
+        grading = manifest.get("grading", {})
+        if bool(meta["rules"]) != bool(grading):
+            raise ValueError("本次分级依据不完整，请重新核对。")
+        return {
+            "summary": summary,
+            "evidence": evidence,
+            "grading": grading,
+            "questions": questions(summary, grading),
+        }
 
 
 def _rows(folder, path, table, start, original):
@@ -228,17 +222,43 @@ def preview(task, path, meta, args):
         return {**result, "revision": rev}
 
 
-def supplement(job, facts, prompts):
-    allowed = {q["field"] for q in prompts if q["type"]}
+def supplement(task, job, args, prompts):
+    allowed = {q["key"]: q for q in prompts if q["type"]}
+    facts = args.get("facts")
     if (
         not isinstance(facts, dict)
         or not facts
-        or facts.keys() - allowed
+        or facts.keys() - allowed.keys()
         or any(v is None or (type(v) in (float, int) and v >= 2**53) for v in facts.values())
     ):
         raise ValueError("仅可补充当前缺失的台账事实，不能覆盖实测结果。")
-    encode_facts(facts)
-    job.setdefault("rule_facts", {}).update(facts)
+    pixels = any(allowed[key]["pixel"] for key in facts)
+    if args.keys() != ({"facts", "pixels_confirmed"} if pixels else {"facts"}) or (
+        pixels and args["pixels_confirmed"] is not True
+    ):
+        raise ValueError("像素补证须单独确认真实目标、原始尺度和完整核查范围。")
+    original = job.setdefault("rule_facts", {})
+    supplied = {}
+    for key, value in facts.items():
+        question = allowed[key]
+        if question["type"] == "scope":
+            original.update(service_scope(value))
+            continue
+        field = question["field"]
+        encode_facts({field: value})
+        if key.startswith("candidate."):
+            supplied[field] = value
+        else:
+            original[field] = value
+            job.get("rule_evidence", {}).pop(field, None)
+    if supplied:
+        with session(task) as db:
+            _, manifest = verify_current(task, db)
+        previous = job.get("copy_review", {}).get("facts", {})
+        job["copy_review"] = {
+            "digest": sha(as_json(manifest["outputs"])),
+            "facts": {**previous, **supplied},
+        }
 
 
 def correct_note(job, sources, args):
@@ -274,9 +294,7 @@ def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts):
         if "note" in omit:
             job.pop("corrections", None)
     elif action == "supplement":
-        if args.keys() != {"facts"}:
-            raise ValueError("请核对补充事实。")
-        supplement(job, args["facts"], prompts)
+        supplement(task, job, args, prompts)
     elif meta["kind"] == "service":
         correct_note(job, sources, args)
     else:
@@ -298,4 +316,6 @@ def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts):
             change.write_bytes(as_json(payload))
             revise(task, [change], dest)
         return
+    if action != "supplement" and "copy_review" in job:
+        job["copy_review"] = {}
     publish_file(dest, as_json(job))

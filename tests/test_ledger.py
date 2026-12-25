@@ -164,6 +164,30 @@ class LedgerTests(unittest.TestCase):
             self.assertNotIn("PRIVATE-KEY", str(raised.exception))
 
     @unittest.skipUnless(shutil.which("opa"), "OPA 1.x 未在 PATH 中")
+    def test_vehicle_tally_only_counts_for_applicable_items(self):
+        for scene, item, rule in (
+            ("driving_automation", "operation_set", "F5"),
+            ("driving_automation", "image_features", "D7"),
+            ("platform", "charging_status", "P4"),
+        ):
+            with self.subTest(scene=scene, item=item):
+                self.manifest(rule_facts={"scene": scene, "item": item})
+                result = tally(self.path, with_policy=True)
+                self.assertEqual(result["domestic_vehicles"], 2)
+                row = next(r for r in result["grading"]["rows"] if r["id"] == rule)
+                self.assertIn("2 台", row["observed"])
+                self.assertIn("主表", str(result["grading"]["sources"]))
+                self.assertNotIn(vin(1), str(result))
+        for scene, item in (
+            ("driving_automation", "algorithm_file"),
+            ("platform", "asset_config"),
+            ("product_test", "camera_video"),
+        ):
+            with self.subTest(scene=scene, item=item), self.assertRaises(ValueError):
+                self.manifest(rule_facts={"scene": scene, "item": item})
+                tally(self.path)
+
+    @unittest.skipUnless(shutil.which("opa"), "OPA required")
     def test_incomplete_coverage_keeps_policy_hit_and_missing_count(self):
         self.manifest(
             coverage_confirmed=False,

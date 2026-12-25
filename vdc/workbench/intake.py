@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, read_job
+from ..grading.task import configure, scope_info
 from ..media.contract import FORMATS
 from ..service.classify import classify
 from ..service.preflight import analyze_tables, inspect_job
@@ -149,8 +150,6 @@ def _prepare_service(config, files):
         "comments": comments,
         "note_profile": "cn_extended",
     }
-    if config.get("rules"):
-        job["rule_facts"] = {"scene": "vehicle", "item": "raw_vin"}
     return job, tables, profile
 
 
@@ -245,6 +244,10 @@ def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
     kind = config.get("kind")
     allowed = {"kind", "actor", "authorized", "rules"}
     allowed |= FIELD_OPTIONS if kind == "service" else {"scene"}
+    if config.get("rules") is True:
+        allowed.add("rule_inputs")
+        if kind == "service":
+            allowed.add("rule_scope")
     if (
         kind not in ("service", "image", "video")
         or config.keys() - allowed
@@ -254,6 +257,8 @@ def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
     job = (
         _service(source, config, files) if kind == "service" else _media(source, key, config, files)
     )
+    if config.get("rules"):
+        configure(job, config)
     job.update(
         job_id=key,
         processing_authorized=True,
@@ -268,11 +273,13 @@ def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
 
 def preflight(path, progress=None):
     job, files = read_job(path)
+    grading = {"grading_scope": scope_info(job)} if "rule_facts" in job else {}
     if "inputs" not in job:
         report = inspect_job(path, notes=True)
         layout = layout_for(job)
         preview = report.get("notes", {})
         return {
+            **grading,
             "counts": report["counts"],
             "linked": report["linked_vehicles"],
             "columns": report["columns"],
@@ -299,6 +306,7 @@ def preflight(path, progress=None):
                     progress("inspect", count)
         assets.append({"id": key, "frames": n, **shape, "inventory": info})
     return {
+        **grading,
         "counts": {"frames": count, "assets": len(assets)},
         "assets": assets,
         "outputs": job["retain"],

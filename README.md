@@ -71,8 +71,21 @@ flowchart LR
 - **字段识别**结合[字段词典](vdc/service/classify.py)、注释、格式、样例值和主表关系。工单中的 `vehicle_id` 可能指 VIN，也可能指内部编号。三表模式逐值匹配车辆主表。合并表里仅符合 VIN 格式的歧义列，需申请人按来源定义声明、业务复核人单独核对。
 - **备注处理**用[正则表达式](vdc/service/patterns.py)匹配电话、车辆识别代号（VIN）等片段。工作台默认启用[中文扩展规则](docs/service.md#备注识别与正则表达式)，覆盖部分中国车牌文字、证件号码和邮箱。命令行需在任务中显式启用该规则集。
 - **影像检测**使用 YuNet 与 LPD-YuNet 定位遮盖区域，不判断人员身份或读取车牌字符。回读时使用相同的模型，可能再次漏掉同一目标。
-- **规则核对**可用本机 [Open Policy Agent（OPA）](docs/policy.md) 分别检查原件和副本，列出已实现的中国规则命中项与缺失事实。[采集台账](docs/ledger.md)支持按车辆跨批次去重。规则未命中不代表已获授权。
+- **数据自动分级**使用本机 [Open Policy Agent（OPA）](docs/policy.md) 按业务场景、规模、关联和汇聚结果核对重要数据条件。[采集台账](docs/ledger.md)可通过车辆主表跨批去重。
 - **点云、行驶轨迹与 MCAP** 仅用[内置合成样例](docs/labs.md)验证区域裁剪、行程聚合和记录清点，暂不接收业务文件。
+
+### 试用数据自动分级
+
+安装本机 OPA 1.x 后，打开工作台右上角的 **数据分级 → 载入分级示例 → 开始分级**。三个角色都能独立核对汇总事实，无需上传业务文件。页面按场景列出《汽车数据出境安全指引（2026版）》对应页码、判定条件、本次事实和待补材料，可下载 Markdown 记录。
+
+示例中，两批各 6 万台采集车，扣除重复的 2 万台后共 10 万台，命中该场景的车辆规模条件。另一组去标识化 VIN 即使填报了年度人数，仍需确认能否与其他出境信息结合识别个人。
+
+```sh
+python3 -m vdc grade --catalog
+python3 -m vdc grade --example
+```
+
+第一条只查看条件和补证词典，无需 OPA。第二条运行与页面相同的合成示例。也可在[工单或影像任务中启用分级](docs/workbench.md#数据自动分级)。原件与副本分别判断，任一命中或缺证都会暂停审批。**未命中只限于所查条件，不能据此认定允许出境。** 详见[场景范围、输入示例与条款依据](docs/policy.md)。
 
 ### 准备影像组件
 
@@ -163,7 +176,7 @@ python3 -m vdc reconcile demo/first-run/work/demo-01 --page
 | [`vdc/service/`](vdc/service/) | 工单字段识别、关联、假名化、备注脱敏与批准范围核对 |
 | [`vdc/media/`](vdc/media/) · [`vdc/review/`](vdc/review/) | 模型调用、逐帧处理、回读、离线复核和补框修订 |
 | [命令行](vdc/cli.py) · [任务流程](vdc/workflow.py) · [版本校验](vdc/revisions.py) · [本地导出](vdc/delivery.py) | 从任务清单生成候选、校验版本并记录复核和导出结果 |
-| [规则](vdc/policy.rego) · [事实与补证](vdc/assessment.py) · [规则回放](vdc/rule_history.py) · [台账](vdc/ledger.py) | 核对条件和缺失事实，回放历史判断，跨批次去重 |
+| [规则](vdc/policy.rego) · [条件表](vdc/grading/criteria.json) · [汇总与补证](vdc/grading/) · [原件与副本](vdc/assessment.py) · [规则回放](vdc/rule_history.py) · [台账](vdc/ledger.py) | 分场景核对证据、命中及缺项，按批次核算规模，回放历史判断 |
 | [`vdc/labs/`](vdc/labs/) · [`tests/`](tests/) · [`docs/`](docs/) | 专项样例、自动化测试、操作手册和评测依据 |
 
 ### 开发与测试

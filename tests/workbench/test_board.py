@@ -503,20 +503,181 @@ class BoardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("opa"), "OPA optional")
     def test_rule_hold_and_new_revision_no_measured_or_unknown_facts(self):
-        self.new(service(rules=True))
+        self.new(service(rules=True, rule_scope="vehicle"))
         detail = self.run_job()
         self.assertEqual(detail["state"], "HOLD")
         self.assertIn("linked_person", [i["field"] for i in detail["questions"]])
+        self.assertEqual(
+            [q["key"] for q in detail["questions"] if q["field"] == "linked_person"],
+            ["source.linked_person", "candidate.linked_person"],
+        )
+        self.assertEqual(detail["grading"]["source"]["item"], "原始 VIN")
+        self.assertIn("去标识化", detail["grading"]["candidate"]["item"])
+        self.assertIn("可还原", detail["grading"]["candidate"]["rows"][0]["observed"])
         with self.assertRaises(ValueError):
             self.approve("biz")
-        for facts in ({"linked_person": 1}, {"face_short_px": 0}, {"unverified": True}):
+        for facts in (
+            {"linked_person": 1},
+            {"face_short_px": 0},
+            {"unverified": True},
+            {"linked_person": False},
+            {"candidate.recoverable": False},
+        ):
             with self.assertRaises(ValueError):
                 self.action("supplement", facts=facts)
-        self.action("supplement", facts={"linked_person": False})
+        self.action("supplement", facts={"source.linked_person": False})
+        self.wait()
+        partial = self.run_job()
+        self.assertEqual(partial["state"], "HOLD")
+        self.assertEqual(partial["summary"]["rules"]["source"]["state"], "clear_for_tested_rules")
+        self.assertEqual(partial["summary"]["rules"]["candidate"]["state"], "unknown")
+        with self.assertRaises(ValueError):
+            self.action("supplement", facts={"source.linked_person": True})
+        self.action("supplement", facts={"candidate.linked_person": False})
         self.wait()
         result = self.run_job()
         self.assertNotEqual(result["revision"], detail["revision"])
         self.assertEqual(result["state"], "BUSINESS")
+        for role in ("biz", "legal"):
+            self.preview()
+            self.finish_tables(role)
+            self.approve(role)
+        self.action("archive")
+        report = self.action("report")["markdown"]
+        self.assertIn("《汽车数据出境安全指引（2026版）》", report)
+        self.assertIn("去标识化 VIN", report)
+        self.assertIn("1,000,000", report)
+        self.assertNotIn("ZZZ900", report)
+
+    @unittest.skipUnless(shutil.which("opa"), "OPA optional")
+    def test_unconfirmed_service_does_not_presume_vehicle_scene(self):
+        plan = self.new(service(rules=True))
+        self.assertIn("待核实", plan["plan"]["grading_scope"]["scene"])
+        value = self.run_job()
+        self.assertEqual(value["state"], "HOLD")
+        with self.assertRaises(Conflict):
+            self.board.submit(service(), sheet(), parent=self.key, user="owner01")
+        self.assertEqual([q["field"] for q in value["questions"]], ["scene_item_review"])
+        self.assertEqual(value["questions"][0]["type"], "scope")
+        for invalid in ("perception", "unknown", True, []):
+            with self.assertRaises(ValueError):
+                self.action("supplement", facts={"scene_item_review": invalid})
+        self.action("supplement", facts={"scene_item_review": "domestic_pi"})
+        self.wait()
+        partial = self.run_job()
+        self.assertEqual([q["field"] for q in partial["questions"]], ["domestic_people"])
+        self.action("supplement", facts={"domestic_people": 100001})
+        self.wait()
+        hit = self.run_job()
+        self.assertEqual(hit["state"], "HOLD")
+        self.assertEqual(hit["summary"]["rules"]["source"]["hits"], ["PI"])
+        self.assertIn("试行", hit["grading"]["source"]["reference"])
+        self.assertEqual(hit["questions"], [])
+        with self.assertRaises(ValueError):
+            self.action("supplement", facts={"domestic_people": 0})
+
+    @unittest.skipUnless(shutil.which("opa"), "OPA optional")
+    def test_task_retains_aggregate_work_and_prior_hit_despite_candidate_clear(self):
+        evidence = {
+            "outbound_ytd_people": {
+                "complete": True,
+                "as_of": "2026-12-01",
+                "batches": [
+                    {"value": 600000, "on": "2026-01-01"},
+                    {"value": 600000, "on": "2026-11-01", "overlap": 200000},
+                ],
+            }
+        }
+        self.new(service(rules=True, rule_scope="vehicle", rule_inputs={"evidence": evidence}))
+        held = self.run_job()
+        self.assertEqual(len(held["questions"]), 2)
+        self.assertIn("200,000", str(held["grading"]["source"]["calculations"]))
+        self.action(
+            "supplement", facts={"source.linked_person": True, "candidate.linked_person": False}
+        )
+        self.wait()
+        hit = self.run_job()
+        self.assertEqual(hit["state"], "HOLD")
+        self.assertEqual(hit["summary"]["rules"]["source"]["hits"], ["VIN"])
+        self.assertEqual(hit["summary"]["rules"]["candidate"]["state"], "clear_for_tested_rules")
+        with self.assertRaises(ValueError):
+            self.approve("biz")
+        self.action("narrow", "owner01", omit=["note"])
+        self.wait()
+        result = self.run_job()
+        self.assertEqual(result["summary"]["rules"]["source"]["hits"], ["VIN"])
+        self.assertEqual([q["key"] for q in result["questions"]], ["candidate.linked_person"])
+
+    @unittest.skipUnless(
+        shutil.which("opa") and os.getenv("VDC_MODEL_DIR") and find_spec("av") and find_spec("cv2"),
+        "Local media components and OPA required",
+    )
+    def test_neither_pass_can_impute_zero_for_undetected_pixels(self):
+        from PIL import Image
+
+        out = io.BytesIO()
+        Image.new("RGB", (480, 320), "grey").save(out, format="PNG")
+        out.seek(0)
+        facts = {
+            "area": False,
+            "area_inferred": False,
+            "geo_inferred": False,
+            "traffic": False,
+            "law": False,
+            "law_inferred": False,
+            "domestic_vehicles": 1,
+            "source_real_hours": 0,
+            "source_images": 1,
+        }
+        self.new(
+            service(kind="image", scene="product_test", rules=True, rule_inputs={"facts": facts}),
+            [Upload("media", "opaque.png", out)],
+        )
+        held = self.run_job()
+        self.assertEqual(held["state"], "HOLD")
+        keys = [q["key"] for q in held["questions"] if q["pixel"]]
+        self.assertCountEqual(
+            keys,
+            [
+                stage + "." + k
+                for stage in ("source", "candidate")
+                for k in ("face_short_px", "plate_short_px")
+            ],
+        )
+        self.assertIn("candidate.area_inferred", [q["key"] for q in held["questions"]])
+        values = {q["key"]: 0 if q["pixel"] else False for q in held["questions"]}
+        with self.assertRaises(ValueError):
+            self.action("supplement", facts=values)
+        self.action("supplement", facts=values, pixels_confirmed=True)
+        self.wait()
+        cleared = self.run_job()
+        self.assertEqual(cleared["state"], "BUSINESS")
+        self.assertEqual(cleared["questions"], [])
+        self.assertIn("副本单独核实", str(cleared["grading"]["candidate"]["sources"]))
+        self.assertNotIn("副本单独核实", str(cleared["grading"]["source"]["sources"]))
+
+    @unittest.skipUnless(shutil.which("opa"), "OPA optional")
+    def test_association_evidence_and_measurements_are_not_copied_to_candidate(self):
+        evidence = {
+            "linked_person": {"complete": True, "batches": [{"associated": True, "result": False}]}
+        }
+        self.new(service(rules=True, rule_scope="vehicle", rule_inputs={"evidence": evidence}))
+        held = self.run_job()
+        self.assertEqual(held["state"], "HOLD")
+        self.assertEqual(held["grading"]["candidate"]["calculations"], [])
+        self.assertTrue(held["grading"]["source"]["calculations"])
+        self.action("supplement", facts={"candidate.linked_person": False})
+        self.wait()
+        result = self.run_job()
+        self.assertEqual(result["state"], "BUSINESS")
+        self.assertEqual(result["grading"]["candidate"]["calculations"], [])
+        self.assertIn("副本单独核实", str(result["grading"]["candidate"]["sources"]))
+        from vdc.grading.task import verify_copy
+
+        card = self.board.cards[self.key]
+        job = parse_json(card.job.read_bytes())
+        with self.assertRaises(ValueError):
+            verify_copy(job, {"orders.csv": "changed"})
 
     @unittest.skipUnless(
         os.getenv("VDC_MODEL_DIR") and find_spec("av") and find_spec("cv2"), "Media models required"

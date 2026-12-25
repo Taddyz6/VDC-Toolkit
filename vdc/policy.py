@@ -5,31 +5,13 @@ import math
 import subprocess
 from pathlib import Path
 
-from .files import file_digest
+from .files import as_json, file_digest, sha
+from .grading.dictionary import BOOK_DIGEST, CODES, CRITERIA, FIELDS, MAX_NUMBER
+from .grading.explain import describe
 
 _POLICY = Path(__file__).with_name("policy.rego")
-_FLAGS = {
-    "area",
-    "area_inferred",
-    "geo_inferred",
-    "traffic",
-    "prefecture_economy",
-    "law",
-    "law_inferred",
-    "recoverable",
-    "linked_person",
-}
-_COUNTS = {
-    "days",
-    "face_short_px",
-    "plate_short_px",
-    "domestic_vehicles",
-    "source_images",
-    "outbound_ytd_people",
-    "domestic_people",
-}
-_FACTS = _FLAGS | _COUNTS | {"source_real_hours"}
-_HITS = {f"R{i}" for i in range(1, 10)} | {"VIN", "PI"}
+_FLAGS = {k for k, d in FIELDS.items() if d["type"] == "bool"}
+_FACTS = set(FIELDS)
 
 
 def encode_facts(facts: dict) -> bytes:
@@ -50,6 +32,8 @@ def encode_facts(facts: dict) -> bytes:
                 raise ValueError("原始影像时长须为非负有限数")
         elif type(value) is not int or value < 0:
             raise ValueError("计数和像素尺寸须为非负整数")
+        if type(value) in (int, float) and value >= MAX_NUMBER:
+            raise ValueError("数值超出支持的精确计数范围。")
     try:
         return json.dumps(facts, allow_nan=False).encode()
     except (ValueError, TypeError):
@@ -57,14 +41,15 @@ def encode_facts(facts: dict) -> bytes:
 
 
 def rule_hash():
-    return file_digest(_POLICY)
+    # A rule version includes the trusted table, not just the Rego interpreter logic.
+    return sha(as_json({"rego": file_digest(_POLICY), "criteria": file_digest(CRITERIA)}))
 
 
 def valid_result(data: object) -> bool:
     if not isinstance(data, dict) or data.keys() != {"state", "hits", "missing"}:
         return False
     hits, missing = data["hits"], data["missing"]
-    for fields, allowed in ((hits, _HITS), (missing, _FACTS | {"scene_item_review"})):
+    for fields, allowed in ((hits, CODES), (missing, _FACTS | {"scene_item_review"})):
         if not isinstance(fields, list) or not all(
             isinstance(f, str) and f in allowed for f in fields
         ):
@@ -75,9 +60,11 @@ def valid_result(data: object) -> bool:
     return data["state"] == state
 
 
-def evaluate(facts: dict, *, opa: str = "opa") -> dict:
+def evaluate(facts: dict, *, opa: str = "opa", explain: bool = False) -> dict:
     """Return hits and missing facts. Even a clear result never authorizes release."""
     payload = encode_facts(facts)
+    if file_digest(CRITERIA) != BOOK_DIGEST:
+        raise ValueError("规则表已更新，请重启并重新核对。")
     try:
         result = subprocess.run(
             [
@@ -90,7 +77,9 @@ def evaluate(facts: dict, *, opa: str = "opa") -> dict:
                 "--stdin-input",
                 "--data",
                 str(_POLICY),
-                "data.vdc.decision",
+                "--data",
+                str(CRITERIA),
+                "data.vdc.assessment" if explain else "data.vdc.decision",
             ],
             input=payload,
             stdout=subprocess.PIPE,
@@ -108,6 +97,13 @@ def evaluate(facts: dict, *, opa: str = "opa") -> dict:
         decision = json.loads(result.stdout)
     except (ValueError, RecursionError):
         raise ValueError("本地 OPA 返回内容无法解析") from None
+    if explain:
+        if not isinstance(decision, dict) or decision.keys() != {"decision", "checks"}:
+            raise ValueError("本地 OPA 缺少可核对的规则明细。")
+        traces = decision["checks"]
+        decision = decision["decision"]
     if not valid_result(decision):
         raise ValueError("本地 OPA 返回的判断结构无效")
+    if explain:
+        return {**decision, "basis": describe(facts, decision, traces)}
     return decision

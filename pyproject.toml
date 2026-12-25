@@ -27,6 +27,7 @@ include = ["vdc*"]
 
 [tool.setuptools.package-data]
 vdc = ["policy.rego"]
+"vdc.grading" = ["criteria.json"]
 "vdc.workbench" = ["static/*.html", "static/*.css", "static/*.js"]
 "vdc.review" = ["*.html", "*.css", "*.js"]
 

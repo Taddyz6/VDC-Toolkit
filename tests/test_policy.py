@@ -24,6 +24,8 @@ class PolicyWrapperTests(unittest.TestCase):
             {"linked_person": 1},
             {"geo_inferred": "false"},
             {"days": "30"},
+            {"domestic_people": 2**53},
+            {"source_real_hours": 2**53},
             {"source_images": 1.0},
             {"source_real_hours": True},
             {"source_real_hours": -0.5},
@@ -83,6 +85,29 @@ class PolicyWrapperTests(unittest.TestCase):
             with self.subTest(error=type(error)), self.assertRaises(ValueError) as raised:
                 evaluate({})
             self.assertNotIn("private_test", str(raised.exception))
+
+    @patch("vdc.policy.subprocess.run")
+    def test_inconsistent_or_malformed_trace_never_looks_like_a_valid_explanation(self, run):
+        facts = {"scene": "domestic_pi", "item": "personal_info", "domestic_people": 100001}
+        positive = {"state": "hit", "hits": ["PI"], "missing": []}
+        for trace in (
+            {},
+            {"VIN": {"value": True, "missing": []}},
+            {"PI": {"value": False, "missing": []}},
+            {"PI": {"value": None, "missing": ["domestic_people"]}},
+            {"PI": {"value": 1, "missing": []}},
+            {"PI": {"value": True, "missing": ["private"]}},
+        ):
+            run.return_value.stdout = json.dumps({"decision": positive, "checks": trace}).encode()
+            with self.subTest(trace=trace), self.assertRaises(ValueError):
+                evaluate(facts, explain=True)
+
+    @patch("vdc.policy.subprocess.run")
+    @patch("vdc.policy.file_digest", return_value="different")
+    def test_changed_loaded_catalog_stops_evaluation(self, digest, run):
+        with self.assertRaises(ValueError):
+            evaluate({})
+        run.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("opa"), "OPA 1.x 未在 PATH 中")

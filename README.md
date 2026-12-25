@@ -1,113 +1,178 @@
 # VDC Toolkit
 
-本地处理汽车售后工单和前视路测影像。支持普通 CPU、离线运行和按版本复核。项目处于功能验证阶段，主要使用合成数据及公开素材构造的测试帧。
+**汽车数据脱敏与复核工具链** · Python 3.11+ · 本机 CPU · 功能验证阶段
 
-| 要做的事 | 从这里开始 | 当前边界 |
-| --- | --- | --- |
-| 在浏览器提交、处理并复核任务 | [本机工作台](docs/workbench.md) | 工单 CSV、前视图片和单路视频。按申请人、业务复核人、合规复核人分配待办，支持退回重提和内部归档 |
-| 复现同车两次车机重启 | [工单示例与输入格式](docs/service.md) | 统一车辆代号，按用途删除可选列，回查已知原值，保留故障归属与相对时间 |
-| 检查是否多给了字段或记录 | [申请、批准与实际输出核对](docs/scope.md) | 逐列核对处理动作和实物。批准记录有效且通过双人复核后，才可本地导出与复查 |
-| 遮盖图片和视频里的人脸与车牌 | [影像输入、补框和检查](docs/media.md) | 本地逐帧定位，可选增强检测与断检补框。候选 PNG 或无声 MP4 仅供内部复核 |
-| 检查误遮和漏遮 | [离线复核页](docs/review.md) · [图片车牌误遮](docs/still-plate-regression.md) · [人脸漏遮](docs/face-regression.md) · [车牌漏遮](docs/plate-regression.md) | 对照真实写入的遮盖区域、抽查边缘和临时补框，生成修订清单后重新处理 |
-| 核实规则命中与缺失事实 | [OPA 规则与历史回放](docs/policy.md) · [采集台账](docs/ledger.md) | 分开比较原件和副本的结论。未命中不等于满足提供条件 |
-| 复现评测 | [影像指标](docs/media-metrics.md) · [验证记录](docs/validation.md) | 区分检测命中、真值覆盖、文件回读和人工复核 |
-| 检查点云、轨迹及 MCAP | [专项验证](docs/labs.md) | 仅处理内置合成样例，不接收业务文件 |
+VDC Toolkit 在本机处理售后工单和前视路测影像。它为同一辆车分配一致的代号，保留工单与故障的关联，替换备注中的电话、地址等敏感片段。对图片和视频，它会定位并遮盖人脸和车牌。处理后，工具重新读取并检查输出文件，供业务和合规人员按版本复核。
 
-## 快速运行
+[快速开始](#快速开始) · [审批演练](#审批演练) · [处理能力](#处理能力) · [命令行](#命令行示例) · [验证结果](#验证结果) · [开发文档](#项目结构)
 
-如需浏览器界面，请按[工作台说明](docs/workbench.md)准备可选组件后运行 `python3 -m vdc local --open`。启动后会打开只供测试管理员使用的本机角色入口，可在三个标签页分别办理申请、业务复核与合规复核。工作台仅监听 [本机地址](http://127.0.0.1:8765/)，不会连接正式网站。影像任务需要另行准备本地权重。
+![业务复核人的本机工作台，左侧为三笔合成任务，右侧为工单脱敏副本、核查项和审批意见](docs/images/workbench-review.png)
 
-在仓库根目录使用 Python 3.11 或更高版本。下列命令只需要标准库，`demo` 创建新目录。
+*合成示例中，前两张工单属于同一辆车。车辆代号相同，工单代号不同，软件版本从 `1.0.1` 变为 `1.0.2`。备注中的电话和地址已替换。*
+
+## 快速开始
+
+先用内置合成工单体验审批流程，无需准备业务数据、模型或规则引擎。下例在 macOS 或 Linux 终端中运行，需要 Git 和 Python 3.11 或更高版本。已有源码时，在仓库根目录从创建虚拟环境开始。
 
 ```sh
-python3 -m vdc demo demo/local
-python3 -m vdc inspect demo/local/input/job.json --notes
-python3 -m vdc verify demo/local/work/demo-01
-python3 -m vdc reconcile demo/local/work/demo-01 --page
-python3 -m vdc catalog
-python3 -m vdc benchmark
-python3 -m vdc benchmark --notes
-python3 -m vdc labs
+git clone https://github.com/Taddyz6/VDC-Toolkit.git
+cd VDC-Toolkit
+python3 -m venv .venv
+.venv/bin/python -m pip install '.[web]'
+.venv/bin/python -m vdc local --open
 ```
 
-打开 `reconcile` 返回的 `page` 路径，在浏览器中离线查看申请、批准、实际列、处置记录与复现条件。对比[精简版与完整版](docs/scope.md)时，可以看到为什么已经遮掉电话的备注仍可能超出用途。
+启动后，在**本机角色入口**分别点击三个账号，用三个标签页操作同一笔任务。若浏览器未自动打开，请打开终端提示的 `work/workbench/本机角色入口.html`。按 `Ctrl+C` 停止服务。
 
-工单使用 Python 标准库的[正则表达式](vdc/service/patterns.py)查找 VIN、电话等文本片段，并结合[字段词典](vdc/service/classify.py)、注释、样例和主表关系判断列的含义。`inspect --notes` 显示规则名、区间和待核对行，不打印备注原文。中国常见车牌文字、证件号码和邮箱可按[备注规则说明](docs/service.md)显式启用扩展处理。影像中的人脸和车牌由视觉模型定位。
+> **入口文件含全部测试账号的登录码，请勿分享。** 单个账号可凭自己的登录码访问 [本机登录页](http://127.0.0.1:8765/)。服务重启后登录码更新。工作台只监听本机回环地址，未接入企业身份系统。
 
-影像处理单独安装依赖。下面前 3 行用于联网准备。断网机器可直接使用已核对的离线包和权重，见[模型来源与许可](docs/media-notices.md)。程序处理原件时不会下载模型。
+也可以[仅用 Python 标准库运行工单示例](#命令行示例)，或[准备影像组件](#准备影像组件)后处理图片和视频。依赖与权重就绪后可离线运行。
+
+## 审批演练
+
+以“车机重启复现”为例，网页样例包含 2 辆车、3 张工单和 2 条故障。
+
+1. **申请人 `apply01` 提交申请。** 选择“新建任务 → 售后工单 → 载入样例”，核对保留字段，确认两位复核人及处理权限，点击“提交预检”。
+2. **业务复核人 `biz01` 确认范围。** 在“我的待办”核对用途、保留字段和处理动作，勾选确认项后点击“确认并处理”。工作台开始脱敏并回读结果。
+3. **业务复核人 `biz01` 检查可用性。** 打开“脱敏结果”，对照工单、车辆和故障三张表，核对同车关联、软件版本和故障顺序。逐项确认后点击“通过业务复核”。
+4. **合规复核人 `audit01` 检查风险。** 业务通过后接收待办，核对敏感残留及保留范围，必要时查看原件。逐项确认后点击“通过合规复核”。
+5. **申请人 `apply01` 归档。** 双人复核通过后点击“完成归档”并确认。页面关闭原件和副本预览，仍可在“操作记录”查看各轮经办人、时间和意见。
+
+**试一次退回。** 在第 4 步改选“退回整改”，说明复现故障无需保留备注。申请人选择“收窄范围并重提”，移除备注。业务复核人重新确认范围后，工作台生成新版副本。工单表从 4 列变为 3 列，同车关联保持不变。旧版意见保留在历史中，新版须重新完成双人复核。
+
+同一角色可有多个账号，待办按指定人员和当前环节分配。两位复核人都须亲自打开本轮副本，业务复核人看不到原件。详见[账号名册与待办权限](docs/workbench.md#账号权限与我的待办)。
+
+## 处理能力
+
+```mermaid
+flowchart LR
+    A["售后工单"] --> B["字段识别"] --> C["假名化与脱敏"] --> D["核对字段与关联"]
+    E["前视影像"] --> F["目标检测"] --> G["遮盖与重编码"] --> H["回读帧与通道"]
+    D --> I["清单与报告"]
+    H --> I
+    classDef input fill:#eaf1ff,stroke:#4772cf,color:#163b80
+    classDef action fill:#f3f6fb,stroke:#8293ad,color:#233c61
+    classDef check fill:#e4f5f1,stroke:#268578,color:#10564e
+    classDef output fill:#f1ecff,stroke:#8464cc,color:#49318b
+    class A,E input
+    class B,C,F,G action
+    class D,H check
+    class I output
+```
+
+| 数据 | 工作台处理方式 | 人工复核重点 |
+| --- | --- | --- |
+| [工单](docs/service.md) | 接收合并 CSV 或车辆、工单、故障三张表。替换车辆和工单标识，删除非必要列，按片段处理备注 | 字段歧义、关联错配、备注残留和超出用途的列 |
+| [图片](docs/media.md) | 对 JPEG、PNG 中的人脸和车牌做实心遮盖，生成 PNG | 贴边车牌、小目标、反光、误遮和路牌文字 |
+| [视频](docs/review.md) | 对单路恒定帧率视频逐帧检测，可对最长 4 帧的断检区间辅助补遮，生成无声 MP4 | 连续帧漏遮、运动模糊和推算框。可按帧段补框后重跑 |
+
+- **字段识别**结合[字段词典](vdc/service/classify.py)、注释、格式、样例值和主表关系。备注中的电话、车辆识别代号（VIN）等由[正则表达式](vdc/service/patterns.py)匹配。部分中国车牌文字、证件号码和邮箱需显式启用[扩展规则](docs/service.md#备注识别与正则表达式)。
+- **影像检测**使用 YuNet 与 LPD-YuNet 定位遮盖区域，不判断人员身份或读取车牌字符。回读时使用相同的模型，可能再次漏掉同一目标。上传前请查看[格式、帧数和大小限制](docs/workbench.md#允许的输入和输出)。
+- **规则核对**可用本机 [Open Policy Agent（OPA）](docs/policy.md) 分别检查原件和副本，列出已实现的中国规则命中项与缺失事实。[采集台账](docs/ledger.md)支持按车辆跨批次去重。规则未命中不代表已获授权。
+- **点云、行驶轨迹与 MCAP** 仅用[内置合成样例](docs/labs.md)验证区域裁剪、行程聚合和记录清点，暂不接收业务文件。
+
+### 准备影像组件
+
+影像环境建议使用 Python 3.11 或 3.12。先停止工作台，在虚拟环境中安装依赖并准备两份 ONNX 权重。只使用影像命令行时，可安装 `.[media]` 并省略启动工作台的命令。
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install '.[media]'
+.venv/bin/python -m pip install '.[web,media]'
 .venv/bin/python -m vdc models --fetch
 .venv/bin/python -m vdc models
-.venv/bin/python -m vdc run data/road/job.json --work-dir work
+.venv/bin/python -m vdc local --open
+```
+
+处理过程中不会下载模型，只有 `models --fetch` 会主动下载权重。`models` 核验 `.tools/models/` 下的文件大小与 SHA-256。已有离线文件时跳过下载。**影像样例还需要两份独立素材**，没有样例时仍可上传已获授权的测试影像。
+
+[离线安装与影像清单](docs/media.md) · [模型来源与第三方许可](docs/media-notices.md) · [合成素材与复现步骤](docs/validation.md#复现步骤)
+
+## 命令行示例
+
+### 仅用标准库复现车机重启
+
+在仓库根目录执行。`demo` 会生成三张合成表和一份模拟批准记录，并执行一次处理。重复运行请换一个尚不存在的目录。
+
+```sh
+python3 -m vdc demo demo/first-run
+python3 -m vdc inspect demo/first-run/input/job.json --notes
+python3 -m vdc verify demo/first-run/work/demo-01
+python3 -m vdc reconcile demo/first-run/work/demo-01 --page
+```
+
+命令行样例有 **3 辆车、6 张工单和 9 条故障**。打开最后一条命令返回的 `page` 路径，核对申请、模拟批准和实际输出。第一辆车的两张工单关联了三条故障，距起点分别为 0、3600 和 3612 秒。
+
+| 命令输出 | 如何理解 |
+| --- | --- |
+| `inspect` → `READY` | 字段和关联预检通过。`--notes` 给出备注命中区间与规则，不打印原文 |
+| `verify` → `REVIEW` | 当前副本通过版本核验，等待人工复核。遇到 `HOLD` 时先核查风险或补证 |
+| `reconcile` → `MATCH` | 申请、批准和实际输出范围一致。`review_state` 仍可为 `REVIEW`，需要另行完成复核 |
+
+### 复核前视视频
+
+准备好影像组件，再按[视频清单示例](docs/media.md#准备任务)放置 `data/road/job.json` 和 `data/road/input/front.mp4`。以下命令使用示例中的任务号 `J01` 和影像编号 `V01`。
+
+```sh
+.venv/bin/python -m vdc run data/road/job.json \
+  --work-dir work --detail --bridge 4
 .venv/bin/python -m vdc verify work/J01
-.venv/bin/python -m vdc preview work/J01 --asset-id V01 --frames 48
+.venv/bin/python -m vdc preview work/J01 \
+  --asset-id V01 --frames 48
 ```
 
-`data/road/job.json` 请按[影像任务示例](docs/media.md)准备。处理后先看 `work/J01/<digest>/report.md` 和 `issues.jsonl`，再对照原件检查 `candidate/`。`HOLD` 表示需要补证或处理疑点。`REVIEW` 表示等待人工复核。命令执行成功只代表检查完成。即使两个角色均通过，影像也不能由 `export` 导出。
-
-**静态图片车牌误遮。** 0.6.3 会复查单侧越界的大框和形似车牌的成对格栅，疑点在复核页用虚线标出。原有 120 张合成图片中，64 张没有车牌。增强模式把背景当作车牌遮盖的图片从 2 张降至 0 张。两种模式都完整遮盖了 56 个车牌和 48 个人脸。详见[前后对比与复现步骤](docs/still-plate-regression.md)。
-
-**人脸漏遮。** 从 0.6.2 起，默认对小人脸做局部复检。低分候选只定位，确认分数仍须达到原阈值。整帧、增强视图和局部窗口分别复用推理实例，原片和输出视频仍逐帧检查。基准视频原先漏遮的 9 个人脸目标帧均已在当帧遮全。详见[逐帧分析、CPU 耗时与验证边界](docs/face-regression.md)。
-
-**车牌漏遮。** 小车牌、短时遮挡和部分暗光画面默认复检，并沿连续底色补遮车牌侧边。规则条纹可能与车牌混淆，复核页会标出疑点。详见[车牌专项验证](docs/plate-regression.md)。
-
-视频 `run` 可增加 `--detail --bridge 4`，启用增强检测与最多 4 帧的跨帧辅助遮盖。该组合会增加计算量，推算框须人工复核。图片不能借用邻帧。升级后旧任务保留原记录，用原件生成新候选再复核。
-
-## 项目结构
-
-```text
-vdc/
-  cli.py                 命令行入口
-  workflow.py            任务、版本、复核与有限导出
-  revisions.py           版本完整性、复核有效性及变更归档
-  delivery.py            本地导出记录与导出目录核对
-  storage.py             SQLite 事务、复核历史和文件发布
-  files.py               输入校验、摘要与读写
-  audit.py  report.py    处理证据与 Markdown 报告
-  assessment.py          原件和副本的规则事实、补证问题
-  ledger.py              跨批次车辆去重
-  policy.py  policy.rego 本地 OPA 调用及规则
-  rule_history.py        按版本回放已保存的规则事实
-  service/               车辆与工单识别、批准范围、脱敏、逐行核对与合成评测
-  media/                 影像输入约束、模型、检测、视频、遮盖及评测
-  review/                工单核对页、影像复核页、补框清单与修订校验
-  workbench/             账号权限、个人待办、上传、CPU 队列、审批与复核页面
-  labs/                  点云、轨迹、MCAP 基础验证
-tests/                   共用流程测试，service/、media/ 对应业务模块
-docs/                    操作说明、规则依据、评测与第三方授权
-```
-
-`.tools/` 存放本机模型、测试素材和可选 OPA 程序。`demo/`、`work/` 和 `release/` 分别用于演示、受限复核和工单输出。这些目录不随仓库分发。业务原件和工作区应放在独立受控位置，禁止把映射库、真实影像或报告提交到公开仓库。
+`--detail` 启用增强检测，`--bridge 4` 允许跨帧辅助遮盖。`preview` 返回[离线复核页](docs/review.md)路径，本次最多展示前 48 帧。默认只嵌入处理后的画面。加上 `--include-original` 会嵌入未遮盖画面，须按原件保护。
 
 ## 版本与复核
 
-升级程序后，请保留原件和历史工作区，用新版本重新运行原任务并复核。每个任务按 `工作区/任务号/版本摘要/` 保存结果。摘要绑定原件、任务清单、实际输出、识别配置、规则和处理证据。补框或补标后从原件重新生成。`verify` 对比原件与候选文件，核对报告、处理记录和适用规则。文件变化会阻断复核及导出。
+- **工作台**默认使用 `work/workbench/`，可在页面查看“范围对账”和“操作记录”。
+- **命令行**将处理结果写入 `工作区/任务号/版本摘要/`。先读 `report.md`，再按下表核查对应文件。
+- **复核意见绑定到具体版本**。补标、补证或收窄范围后会生成新版本。原件、候选文件或适用规则发生变化时，旧版签署不能沿用。
 
-| 文件 | 需要核对的内容 |
+| 要回答的问题 | 主要文件 |
 | --- | --- |
-| `inventory.jsonl`、`coverage.jsonl` | 原件摘要、数据行或帧是否完整，哪些范围未命中 |
-| `findings.jsonl`、`plan.json`、`actions.jsonl` | 命中位置、拟处理范围、实际执行动作与补标 |
-| `catalog.json`、`scope-check.json` | 工单源列分类、输出字段来源、必要性、实际行数与批准上限 |
-| `media-scope.json` | 影像输入与输出通道、未复制项及仍需人工核对的对象 |
-| `facts.source.json`、`decision.source.json` | 原件事实、规则命中和补证责任人 |
-| `candidate/`、`checks.json` | 候选副本和回读结果。影像另附 `rechecks.jsonl` 和 `issues.jsonl` |
-| `facts.candidate.json`、`decision.candidate.json` | 副本重新核对的结果与未决事项 |
-| `manifest.json`、`report.md` | 版本清单、摘要及复核重点 |
+| 输入是否完整，哪些行或帧未命中？ | `inventory.jsonl`、`coverage.jsonl` |
+| 哪些内容被识别、计划处理并实际改写？ | `findings.jsonl`、`plan.json`、`actions.jsonl` |
+| 输出是否符合范围？ | 工单查看 `catalog.json`、`scope-check.json`，影像查看 `media-scope.json` |
+| 原件与副本的规则判断有何差异？ | `facts.source.json`、`decision.source.json`、`facts.candidate.json`、`decision.candidate.json` |
+| 怎样检查处理结果和残留？ | `candidate/`、`checks.json`，影像另有 `rechecks.jsonl`、`issues.jsonl` |
+| 本轮复核对应哪个版本？ | `manifest.json`、`report.md`，任务目录另存 `review.json` |
 
-离线复核页位于受限任务目录 `previews/`。工单核对页不展示原始记录。影像复核页默认只嵌入候选画面，仍须防止漏遮内容外泄。使用 `--include-original` 的页面按原件保护。复核页和下载的补框清单都不随产品分发。
+**内部归档与导出权限分开管理。** 工作台仅供内部复核，影像不支持导出。命令行仅允许将具备独立批准记录、范围核验通过且完成双人复核的当前工单版本写入独立本地目录。详见[申请、批准与实际输出核对](docs/scope.md)。
 
-从 0.6.0 起，未关联独立批准记录的旧工单只供内审。升级后须重新生成候选，并在导出前完成[范围核对](docs/scope.md)和双人复核。示例中的批准记录为模拟数据，不能用作实际授权。
+**保护工作目录。** `state.sqlite3` 以明文保存可回查的工单映射。请按受限数据管理原件、候选、映射和复核页。工作台归档不会自动删除这些文件。命令行使用手填复核代号，请勿与工作台混用同一任务。工具无法替代实际授权、匿名化认定或地理信息保密处理。
 
-任务目录下的 `state.sqlite3` 和 `review.json` 仅限内部查看。SQLite 以明文保存工单映射，持有映射仍能回查。命令行复核使用手填代号，工作台按登录会话和人员指派控制权限。两者都未接入企业身份系统。工具不能代替审批、匿名化认定或地理信息保密处理。
+## 验证结果
 
-## 开发与验证
+以下为各版本在**固定合成样本**上的前后对比。完整遮盖按实际写入的同类遮盖区域是否覆盖整个标注框计算。同一目标出现在多帧时逐帧计数。结果只用于开发回归，不能据此推算实际道路识别率。
+
+| 专项与版本 | 对比口径 | 修改前 → 修改后 |
+| --- | --- | --- |
+| [静态图片车牌误遮 · 0.6.3](docs/still-plate-regression.md) | 增强模式下，64 张无牌图片中被误遮的张数 | 2/64 → 0/64，全部 120 张图中的 56 个车牌和 48 个人脸均保持完整遮盖 |
+| [视频人脸漏遮 · 0.6.2](docs/face-regression.md) | 增强并补框模式下，完整遮盖的人脸目标帧 | 381/390 → 390/390 |
+| [视频车牌漏遮 · 0.6.1](docs/plate-regression.md) | 原三组视频中，增强并补框模式下完整遮盖的车牌目标帧 | 376/392 → 392/392 |
+
+[评测口径](docs/media-metrics.md)与[验证记录](docs/validation.md)列出了样本来源、人工补框与自动结果的区别、CPU 耗时及未覆盖场景。夜间、逆光、长时间遮挡和不同国家车牌仍需独立验证。
+
+## 项目结构
+
+| 入口 | 主要职责 |
+| --- | --- |
+| [`vdc/workbench/`](vdc/workbench/) | 本机会话、角色权限、待办分配、上传、处理队列、审批和界面 |
+| [`vdc/service/`](vdc/service/) | 工单字段识别、关联、假名化、备注脱敏与批准范围核对 |
+| [`vdc/media/`](vdc/media/) · [`vdc/review/`](vdc/review/) | 模型调用、逐帧处理、回读、离线复核和补框修订 |
+| [命令行](vdc/cli.py) · [任务流程](vdc/workflow.py) · [版本校验](vdc/revisions.py) · [本地导出](vdc/delivery.py) | 从任务清单生成候选、校验版本并记录复核和导出结果 |
+| [规则](vdc/policy.rego) · [事实与补证](vdc/assessment.py) · [规则回放](vdc/rule_history.py) · [台账](vdc/ledger.py) | 核对条件和缺失事实，回放历史判断，跨批次去重 |
+| [`vdc/labs/`](vdc/labs/) · [`tests/`](tests/) · [`docs/`](docs/) | 专项样例、自动化测试、操作手册和评测依据 |
+
+### 开发与测试
 
 ```sh
-python3 -m unittest discover -v
-opa check --strict vdc/policy.rego
+.venv/bin/python -m unittest discover -s tests -t . -v
+.venv/bin/python -m vdc benchmark
+.venv/bin/python -m vdc benchmark --notes
 ```
 
-未安装 OPA、影像依赖或本地测试素材时，对应用例会明确跳过。完整回归命令和验证边界见[验证记录](docs/validation.md)。安装项目后可用 `vdc` 代替 `python3 -m vdc`。
+激活已安装项目的虚拟环境后，可用 `vdc` 代替 `python3 -m vdc`。用 `python3 -m vdc catalog` 查看工单字段词典，`python3 -m vdc tally --example` 复现台账去重，`python3 -m vdc labs` 运行专项样例。安装 OPA 1.x 后可用 `opa check --strict vdc/policy.rego` 检查规则。
+
+缺少可选依赖、模型或素材时，部分测试会跳过。完整验证请参阅[多账号浏览器回归](docs/workbench.md#回归验证)和[离线评测步骤](docs/validation.md#复现步骤)。不要提交 `work/`、`demo/`、`release/`、`.tools/` 或任何业务原件、凭据和复核记录。
+
+仓库目前未附项目级许可证。模型权重和第三方依赖各有许可说明，详见[模型与依赖清单](docs/media-notices.md)。

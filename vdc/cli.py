@@ -47,9 +47,9 @@ def parser() -> argparse.ArgumentParser:
     trial.add_argument("--fixtures", type=Path, required=True)
     trial.add_argument(
         "--suite",
-        choices=("baseline", "stress", "variation"),
+        choices=("baseline", "stress", "variation", "plates"),
         default="baseline",
-        help="基准、压力或变体合成短片",
+        help="基准、压力、变体或车牌专项合成短片",
     )
     metrics = commands.add_parser("media-metrics", help="对照逐帧真值核对检出和遮盖")
     metrics.add_argument("folder", type=Path)

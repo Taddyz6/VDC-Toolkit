@@ -104,11 +104,80 @@ class ReviewTests(unittest.TestCase):
         self.addCleanup(ctx.stop)
         return model
 
+    def test_plate_comparison_reports_gains_and_regressions_even_at_equal_totals(self):
+        from .compare_plates import compare
+
+        boxes = [[5, 10, 30, 18], [62, 50, 89, 59]]
+        labels = [{"kind": "plate", "box": box, "track_id": str(i)} for i, box in enumerate(boxes)]
+        versions = []
+        for n, box in enumerate(boxes):
+            hit = {"kind": "plate", "box": box, "origin": "model", "score": 0.85}
+            model = self.model([[hit], []])
+            model.settings.update(sha256={"plate": "a" * 64, "face": "b" * 64}, target="cpu")
+            root = self.work / str(n)
+            result = workflow.run(self.manifest, root)
+            versions.append(root / "J01" / result["digest"])
+        truth = self.root / "labels.jsonl"
+        sample = {
+            "asset_id": "A",
+            "frame": 0,
+            "objects": labels,
+            "source_sha256": file_digest(self.source),
+        }
+        truth.write_text(json.dumps(sample) + "\n")
+        comparison = compare(*versions, truth)
+        self.assertEqual(comparison["before"]["fully_masked"], 1)
+        self.assertEqual(comparison["after"]["fully_masked"], 1)
+        self.assertEqual(comparison["recovered"], 1)
+        self.assertEqual(comparison["regressed"], 1)
+        self.assertEqual(comparison["still_missing"], 0)
+        self.assertEqual(comparison["after"]["same_kind_masked"], 1)
+        self.assertEqual(comparison["after"]["uncovered_target_pixels"], 25 * 8)
+        candidate = versions[0] / "candidate/A.png"
+        Image.new("RGB", (100, 80), "black").save(candidate)
+        with self.assertRaises(ValueError):
+            compare(*versions, truth)
+
+    def test_plate_comparison_rejects_incompatible_thresholds_and_manual_repairs(self):
+        from .compare_plates import compare
+
+        folders = []
+        for n, score in enumerate((0.5, 0.3, 0.5)):
+            model = self.model([[], []])
+            model.settings.update(
+                sha256={"plate": "a" * 64, "face": "b" * 64}, target="cpu", plate_score=score
+            )
+            if n == 2:
+                correction = {
+                    "asset_id": "A",
+                    "source_sha256": file_digest(self.source),
+                    "first_frame": 0,
+                    "last_frame": 0,
+                    "kind": "plate",
+                    "box": [5, 10, 30, 18],
+                }
+                self.manifest.write_bytes(as_json(job() | {"corrections": [correction]}))
+            root = self.work / str(n)
+            result = workflow.run(self.manifest, root)
+            folders.append(root / "J01" / result["digest"])
+        truth = self.root / "labels.jsonl"
+        sample = {
+            "asset_id": "A",
+            "frame": 0,
+            "objects": [],
+            "source_sha256": file_digest(self.source),
+        }
+        truth.write_text(json.dumps(sample) + "\n")
+        with self.assertRaisesRegex(ValueError, "参数"):
+            compare(folders[0], folders[1], truth)
+        with self.assertRaisesRegex(ValueError, "人工"):
+            compare(folders[0], folders[2], truth)
+
     def test_malformed_model_and_oversized_geometry(self):
         with self.assertRaises(ValueError):
             list(_plate_boxes([np.zeros(5)] * 3, 640, 480, 0.5))
         model = Detector.__new__(Detector)
-        model.settings = {"detail": False}
+        model.settings = {"detail": False, "plate_score": 0.50}
         raw = [
             ("plate", (-300, 0, 500, 190, 0.91)),
             ("plate", (-6, -8, 214, 93, 0.84)),

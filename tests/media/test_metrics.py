@@ -37,6 +37,26 @@ class MetricsTests(unittest.TestCase):
             (self.folder / f"{name}.jsonl").write_text(data, encoding="utf-8")
         return evaluate(self.folder, self.truth)
 
+    def test_plate_pixel_footprint_uses_union_and_separates_other_classes(self):
+        self.frame(
+            0,
+            objects=[_PLATE],
+            masks=[
+                {"kind": "plate", "box": [10, 42, 40, 54]},
+                {"kind": "plate", "box": [20, 42, 50, 54]},
+                {**_PLATE, "kind": "face"},
+            ],
+        )
+        self.frame(1, objects=[_PLATE], masks=[_PLATE, _PLATE])
+        self.frame(2, masks=[_PLATE])
+        plate = self.result()["classes"]["plate"]
+        self.assertEqual(plate["fully_masked"], 2)
+        self.assertEqual(plate["same_kind_masked"], 1)
+        self.assertEqual(plate["mask_pixels"], 3 * 40 * 12)
+        self.assertEqual(plate["outside_target_pixels"], (10 + 40) * 12)
+        self.assertEqual(plate["uncovered_target_pixels"], 10 * 12)
+        self.assertAlmostEqual(plate["outside_target_rate"], 50 * 12 / (3 * 80 * 60))
+
     def test_model_recall_independent_of_manual_and_gap_masks(self):
         self.frame(
             0,

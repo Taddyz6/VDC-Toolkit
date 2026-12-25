@@ -169,8 +169,55 @@ def _variation(face, plate, labels):
             yield frame
 
 
+def _plates(_face, plate, labels):
+    """Plate-only controls on a wider frame. Do not derive labels from predictions."""
+    rng = np.random.default_rng(18045)
+    background = np.zeros((540, 960, 3), np.uint8)
+    background[:216] = (198, 169, 135)
+    background[216:] = (99, 93, 87)
+    for start, end in ((453, 100), (526, 845)):
+        cv2.line(background, (start, 216), (end, 540), (167, 174, 177), 5)
+    # Colored surfaces are also present on the empty frames.
+    for x, y in ((150, 90), (645, 108), (433, 258)):
+        cv2.rectangle(background, (x, y), (x + 83, y + 32), (151, 78, 34), -1)
+        cv2.line(background, (x + 8, y + 17), (x + 58, y + 17), (213, 206, 181), 3)
+    for scene in ("approach", "pair", "dim", "empty"):
+        for i in range(16):
+            frame = np.roll(background, (i - 8) * 3, axis=1)
+            frame = np.clip(
+                frame.astype(np.int16) + rng.integers(-9, 10, (540, 960, 1), dtype=np.int16), 0, 255
+            ).astype(np.uint8)
+            marks = []
+            if scene == "approach":
+                placements = [(12 + 29 * i, 315 + round(16 * math.sin(i / 3)), 10 + i)]
+            elif scene == "pair":
+                placements = [(595 - 15 * i, 327 - i, 16), (324 + 11 * i, 366 + i, 21)]
+            elif scene == "dim":
+                placements = [(829 - 23 * i, 390 - 4 * i, 24 - i // 2)]
+            else:
+                placements = []
+            for j, (x, y, h) in enumerate(placements):
+                w = round(4.4 * h)
+                frame[y : y + h, x : x + w] = cv2.resize(
+                    plate, (w, h), interpolation=cv2.INTER_AREA
+                )
+                marks.append(
+                    {"kind": "plate", "box": [x, y, x + w, y + h], "track_id": f"{scene}-{j}"}
+                )
+                if scene == "pair" and 6 <= i < 10:
+                    # Opposite ends partly hidden, with a thin strip still visible.
+                    start = x if j else x + w - w // 3
+                    frame[y - 14 : y + h - 4, start : start + w // 3] = (92, 104, 105)
+            if scene == "dim":
+                frame = cv2.convertScaleAbs(frame, alpha=0.46, beta=9)
+                frame = cv2.blur(frame, (5, 1))
+            labels.append(marks)
+            yield frame
+
+
 SUITES = {
     "baseline": ("controlled-video-v1", 640, 384, 12, _samples),
     "stress": ("stress-video-v1", 640, 384, 12, _challenge),
     "variation": ("variation-video-v1", 768, 448, 16, _variation),
+    "plates": ("plate-control-v1", 960, 540, 16, _plates),
 }

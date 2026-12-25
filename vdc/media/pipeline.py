@@ -18,6 +18,7 @@ from .contract import corrections
 from .detect import Detector
 from .diagnostics import ReviewIndex
 from .geometry import covered, iou
+from .plates import RECHECK_PASSES, side_support
 from .temporal import sequence
 from .video import open_video, write_video
 
@@ -109,6 +110,12 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
                     _observe(observed, hits)
                     present = Counter(d["kind"] for d in hits)
                     counts.update(present)
+                    counts["plate_focus_windows"] += getattr(hits, "focus_windows", 0)
+                    plate_passes = Counter(h.get("pass") for h in hits if h["kind"] == "plate")
+                    for method in RECHECK_PASSES:
+                        counts[f"plate_{method}_hits"] += plate_passes[method]
+                    counts["plate_panel_windows"] += getattr(hits, "panel_windows", 0)
+                    counts["plate_pattern_frames"] += int(bool(getattr(hits, "patterns", [])))
                     counts["frames"] += 1
                     counts["oversized_frames"] += int(bool(getattr(hits, "oversized", 0)))
                     if not hits:
@@ -122,6 +129,9 @@ def scan(folder, job, sources, source_hashes, model, previous=None):
                             **timing,
                             "source_sha256": source_hashes[key],
                             "oversized_proposals": getattr(hits, "oversized", 0),
+                            "plate_focus_windows": getattr(hits, "focus_windows", 0),
+                            "plate_panel_windows": getattr(hits, "panel_windows", 0),
+                            "plate_patterns": getattr(hits, "patterns", []),
                             "relative_seconds": str(index / info.fps) if info else "0",
                             **{k: "hit" if present[k] else "no_hit" for k in ("face", "plate")},
                         },
@@ -182,6 +192,31 @@ def _expand(hit, asset):
     ]
 
 
+def _mask_box(frame, hit, asset):
+    bounds = _expand(hit, asset)
+    if hit["kind"] != "plate" or hit["origin"] == "manual":
+        return bounds, {}
+    stripe = hit["box"]
+    if hit.get("pass") == "side":
+        # A detector can crop off the only continuous stripe along one edge.
+        # Include source evidence inside the existing vertical margin only.
+        x, y, r, b = stripe
+        _, top, _, bottom = hit["panel"]
+        stripe = [x, max(bounds[1], min(top, y)), r, min(bounds[3], max(bottom, b))]
+    left, _, right, _ = support = side_support(frame, stripe)
+    if support == stripe:
+        return bounds, {}
+    block = 16 if asset["type"] == "video" else 1
+    x = max(0, (left - 4) // block * block)
+    r = min(asset["width"], (right + 4 + block - 1) // block * block)
+    if x >= bounds[0] and r <= bounds[2]:
+        return bounds, {}
+    return [min(x, bounds[0]), bounds[1], max(r, bounds[2]), bounds[3]], {
+        "side_support": support,
+        "base_mask": bounds,
+    }
+
+
 def _next(handle, key, index):
     row = next(handle, None)
     if row is None:
@@ -209,17 +244,23 @@ def _mask(frames, asset, edits, findings, actions, counts, bridge):
                 if covered(hit["box"], [m for m in masks if m["kind"] == hit["kind"]]):
                     continue
                 assisted.append({"kind": hit["kind"], "box": hit["box"], "anchors": hit["anchors"]})
-            x, y, r, b = _expand(hit, asset)
-            frame[y:b, x:r] = 0
+            bounds, extra = _mask_box(frame, hit, asset)
+            counts["plate_extensions"] += int(bool(extra))
             masks.append(
                 {
                     "kind": hit["kind"],
                     "origin": hit["origin"],
                     "target": hit["box"],
                     **({"anchors": hit["anchors"]} if "anchors" in hit else {}),
-                    "box": [x, y, r, b],
+                    "box": bounds,
+                    **({"pass": hit["pass"]} if hit.get("pass") in RECHECK_PASSES else {}),
+                    **extra,
                 }
             )
+        # All supports must see the original pixels, regardless of mask order.
+        for mask in masks:
+            x, y, r, b = mask["box"]
+            frame[y:b, x:r] = 0
         hints = assisted + list(_gaps(previous, masks, following))
         counts["assisted"] += len(assisted)
         counts["manual"] += len(manual)
@@ -286,6 +327,9 @@ def _readback(asset, target, actions, model, rechecks):
                     "frame": i,
                     "detections": hits,
                     "oversized_proposals": getattr(hits, "oversized", 0),
+                    "plate_focus_windows": getattr(hits, "focus_windows", 0),
+                    "plate_panel_windows": getattr(hits, "panel_windows", 0),
+                    "plate_patterns": getattr(hits, "patterns", []),
                 },
             )
     return {
@@ -323,6 +367,12 @@ def _issues(folder, index):
                 reasons.append("no_mask")
             if src.get("oversized_proposals") or check["oversized_proposals"]:
                 reasons.append("oversized_proposal")
+            patterns = src["plate_patterns"].copy()
+            for box in check["plate_patterns"]:
+                if box not in patterns:
+                    patterns.append(box)
+            if patterns:
+                reasons.append("repeated_pattern")
             if reasons:
                 index.add(key, i, reasons)
                 yield {
@@ -332,6 +382,7 @@ def _issues(folder, index):
                     "relative_seconds": src["relative_seconds"],
                     "reasons": reasons,
                     "count_drops": changes,
+                    "plate_patterns": patterns,
                     "gap_hints": action["gap_hints"],
                     "recheck_boxes": check["detections"],
                 }

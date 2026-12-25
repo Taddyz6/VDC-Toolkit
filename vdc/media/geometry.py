@@ -16,6 +16,22 @@ def iou(a, b):
     return overlap / (_area(a) + _area(b) - overlap)
 
 
+def union_area(boxes):
+    """Count half-open rectangles once, without allocating a frame-sized bitmap."""
+    if len(boxes) < 2:
+        return _area(boxes[0]) if boxes else 0
+    edges = sorted({x for box in boxes for x in (box[0], box[2])})
+    rows = sorted(boxes, key=lambda b: b[1])
+    area = 0
+    for left, right in pairwise(edges):
+        last = 0
+        for x, y, r, b in rows:
+            if x <= left and r >= right and b > last:
+                area += (right - left) * (b - max(last, y))
+                last = b
+    return area
+
+
 def covered(target, masks):
     """Test exact rectangle union, without adding overlapping areas or rasterizing."""
     clips = [_intersection(target, mask["box"]) for mask in masks]

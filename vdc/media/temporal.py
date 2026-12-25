@@ -41,21 +41,30 @@ def _boxes(row, kind):
 
 def _support(previous, kind, a, b, n):
     expected = _interpolate(a, b, -1, n)
-    return sum(_near(expected, box, 0.50) for box in _boxes(previous, kind)) == 1
+    nearby = [d for d in previous if d["kind"] == kind and _near(expected, d["box"], 0.50)]
+    return len(nearby) == 1 and nearby[0].get("pass") != "split"
 
 
 def _bridges(index, previous, window, limit):
     for hit in window[0]:
+        # A match across a removed occluder may help mask this frame only.
+        if hit.get("pass") == "split":
+            continue
         kind, a = hit["kind"], hit["box"]
         for n in range(1, min(limit + 2, len(window))):
-            candidates = [b for b in _boxes(window[n], kind) if _near(a, b, n)]
+            candidates = [d for d in window[n] if d["kind"] == kind and _near(a, d["box"], n)]
             if not candidates:
                 continue
             # Only the first plausible future observation can end a gap.
-            if n == 1 or len(candidates) != 1:
+            if n == 1 or len(candidates) != 1 or candidates[0].get("pass") == "split":
                 break
-            b = candidates[0]
+            b = candidates[0]["box"]
             if sum(_near(box, b, n) for box in _boxes(window[0], kind)) != 1:
+                break
+            # A new plate track can start just beyond the forward gate and
+            # move back into it. Its own previous frame is stronger evidence
+            # than a proposed bridge across the scene change.
+            if kind == "plate" and any(iou(box, b) >= 0.5 for box in _boxes(window[n - 1], kind)):
                 break
             following = window[n + 1] if n + 1 < len(window) else []
             if (n > 2 or not iou(a, b)) and not (

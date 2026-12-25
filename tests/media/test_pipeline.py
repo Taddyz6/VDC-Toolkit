@@ -120,6 +120,59 @@ class PipelineTests(unittest.TestCase):
         masks = _rows(self.folder, "actions")[0]["masks"]
         self.assertEqual([m["box"] for m in masks], [[44, 0, 64, 20], [0, 82, 24, 96]])
 
+    def test_plate_reinspection_provenance_survives_render_and_report(self):
+        from vdc.media.detect import Detections
+        from vdc.report import _media
+
+        hits = Detections(
+            [
+                {**_hit("plate", [4, 7, 39, 19]), "pass": "focus"},
+                {**_hit("plate", [51, 39, 85, 51]), "pass": "directional"},
+                {**_hit("plate", [14, 63, 45, 75]), "pass": "lowlight"},
+            ]
+        )
+        hits.focus_windows = 3
+        self.model.settings = {
+            "opencv": "test",
+            "face_score": 0.65,
+            "plate_score": 0.50,
+            "detail": False,
+            "plate_focus": {"version": 1},
+        }
+        self.scan(hits, [])
+        stats, _ = self.render()
+        self.assertEqual(stats["counts"]["plate_focus_windows"], 3)
+        self.assertEqual(stats["counts"]["plate_focus_hits"], 1)
+        self.assertEqual(stats["counts"]["plate_directional_hits"], 1)
+        self.assertEqual(stats["counts"]["plate_lowlight_hits"], 1)
+        self.assertEqual(stats["counts"]["plate_extensions"], 0)
+        self.assertEqual(stats["counts"]["assisted"], 0)
+        masks = _rows(self.folder, "actions")[0]["masks"]
+        self.assertEqual([item["pass"] for item in masks], ["focus", "directional", "lowlight"])
+        self.assertEqual(_rows(self.folder, "coverage")[0]["plate_focus_windows"], 3)
+        self.assertEqual(_rows(self.folder, "rechecks")[0]["plate_focus_windows"], 0)
+        report = "\n".join(_media(stats, "test-version"))
+        self.assertIn("局部复检 3 个窗口", report)
+        self.assertIn("方向增强检出 1 个框", report)
+        self.assertIn("暗光复检检出 1 个框", report)
+
+    def test_bar_pattern_is_visible_for_review_without_becoming_a_detection(self):
+        from vdc.media.detect import Detections
+
+        hits = Detections()
+        hits.patterns = [[12, 15, 82, 32]]
+        asset = self.scan(hits, hits)
+        stats, _ = self.render()
+        self.assertEqual(asset["observed"], {})
+        self.assertEqual(stats["counts"]["plate"], 0)
+        self.assertEqual(stats["counts"]["masks"], 0)
+        self.assertEqual(stats["counts"]["plate_pattern_frames"], 1)
+        self.assertEqual(_rows(self.folder, "coverage")[0]["plate_patterns"], hits.patterns)
+        issue = _rows(self.folder, "issues")[0]
+        self.assertIn("repeated_pattern", issue["reasons"])
+        self.assertEqual(issue["plate_patterns"], hits.patterns)
+        self.assertEqual(issue["recheck_boxes"], [])
+
     def test_no_hit_still_flattens_hidden_pixels_and_removes_metadata(self):
         image = Image.new("RGBA", (96, 64), (200, 80, 10, 0))
         image.putpixel((1, 1), (70, 80, 90, 255))

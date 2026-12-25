@@ -30,6 +30,7 @@ def _records(folder, key, start, stop):
                         "hints": row["gap_hints"],
                         "reasons": [],
                         "drops": [],
+                        "patterns": [],
                         "uncovered": [],
                         "remaining": [],
                     }
@@ -38,6 +39,7 @@ def _records(folder, key, start, stop):
                         reasons=row["reasons"],
                         remaining=row["recheck_boxes"],
                         drops=row.get("count_drops", []),
+                        patterns=row.get("plate_patterns", []),
                     )
     if list(frames) != list(range(start, stop)):
         raise ValueError("预览帧与处理记录无法对齐。")

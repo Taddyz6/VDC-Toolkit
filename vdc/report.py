@@ -120,6 +120,7 @@ def _index_table(index):
         "count_drop": "检出数下降",
         "no_mask": "本帧无遮盖",
         "oversized_proposal": "异常大框",
+        "repeated_pattern": "车牌与重复条纹易混淆",
     }
     lines = [
         "## 待核对的帧",
@@ -218,6 +219,38 @@ def _media(stats, digest):
         ),
         "",
     ]
+    if model.get("plate_focus"):
+        lines += [
+            (
+                f"原片车牌局部复检 {c.get('plate_focus_windows', 0)} 个窗口（含暗光复检），"
+                f"局部放大检出 {c.get('plate_focus_hits', 0)} 个框，"
+                f"暗光复检检出 {c.get('plate_lowlight_hits', 0)} 个框。"
+                f"方向增强检出 {c.get('plate_directional_hits', 0)} 个框。"
+                f"另检查 {c.get('plate_panel_windows', 0)} 个底色或明暗对比窗口，"
+                f"中部遮挡复检检出 {c.get('plate_split_hits', 0)} 个框，"
+                f"单侧遮挡复检检出 {c.get('plate_side_hits', 0)} 个框，"
+                f"灰度对比复检检出 {c.get('plate_contrast_hits', 0)} 个框。"
+                f"根据连续底色扩展侧边遮盖 {c.get('plate_extensions', 0)} 次。"
+                "各类检出已计入车牌框数，扩边不改变原检测框。"
+            ),
+            "",
+        ]
+        if c.get("plate_pattern_frames"):
+            lines += [
+                (
+                    f"原件有 {c['plate_pattern_frames']} 帧的局部复检与重复条纹混淆。"
+                    "相关候选未自动遮盖，请对照原件检查，确认是车牌时补框。"
+                ),
+                "",
+            ]
+        if c.get("plate_split_hits") or c.get("plate_side_hits"):
+            lines += [
+                (
+                    "请逐帧确认遮挡复检框。中部遮挡复检只在检测输入中跳过两段底色间的列，"
+                    "存在错配相邻物体的风险。候选副本按原图坐标连续遮盖。"
+                ),
+                "",
+            ]
     if stats.get("bridge"):
         lines += [
             (

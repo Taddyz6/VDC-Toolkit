@@ -47,6 +47,25 @@ class TemporalTests(unittest.TestCase):
         self.assertEqual(rows[2][:3], ([], right, []))
         self.assertEqual([r["box"] for r in rows[1][3]], [[3, 10, 28, 28], [120, 10, 145, 28]])
 
+    def test_plate_ending_at_cut_cannot_borrow_new_tracks_anchor(self):
+        # The last two observations already agree with each other. A disjoint
+        # track disappearing at a scene change is not evidence of a gap.
+        frames = [
+            [mark(10, y=40, w=100, h=30, kind="plate")],
+            [mark(40, y=40, w=100, h=30, kind="plate")],
+            [mark(170, y=65, w=70, h=20, kind="plate")],
+            [mark(155, y=64, w=70, h=20, kind="plate")],
+        ]
+        self.assertTrue(any(self.proposals(frames[:2] + [[]] + frames[3:])))
+        self.assertFalse(any(self.proposals(frames)))
+
+    def test_split_view_is_local_only_and_cannot_extend_a_track(self):
+        a = mark(10, kind="plate")
+        b = mark(18, kind="plate")
+        self.assertTrue(any(self.proposals([[a], [], [b]])))
+        self.assertFalse(any(self.proposals([[{**a, "pass": "split"}], [], [b]])))
+        self.assertFalse(any(self.proposals([[a], [], [{**b, "pass": "split"}]])))
+
     def test_memory_bounded_stream(self):
         consumed = []
 

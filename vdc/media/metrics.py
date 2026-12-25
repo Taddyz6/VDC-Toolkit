@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..files import parse_json
 from .geometry import covered as covers
-from .geometry import iou
+from .geometry import iou, union_area
 
 _SMALL_EDGE = {"face": 32, "plate": 16}
 _IOU = 0.5
@@ -96,6 +96,16 @@ def _score_frame(stats, objects, detections, masks, previous, tracks, fps, misse
     for kind, group in stats.items():
         targets = [o for o in objects if o["kind"] == kind]
         predictions = [d for d in detections if d["kind"] == kind]
+        local = [m for m in masks if m["kind"] == kind]
+        actual = [m["box"] for m in local]
+        expected = [t["box"] for t in targets]
+        pixels = union_area(actual)
+        combined = union_area(actual + expected)
+        # Use same-kind masks only. Other classes can incidentally cover a target.
+        group["mask_pixels"] += pixels
+        group["outside_target_pixels"] += combined - union_area(expected)
+        group["uncovered_target_pixels"] += combined - pixels
+        group["same_kind_masked"] += sum(covers(b, local) for b in expected)
         group["detections"] += len(predictions)
         matched = _matches(targets, predictions)
         for i, obj in enumerate(targets):
@@ -148,6 +158,10 @@ def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
             "matched_and_masked": 0,
             "covered_without_match": 0,
             "model_only_masked": 0,
+            "same_kind_masked": 0,
+            "mask_pixels": 0,
+            "outside_target_pixels": 0,
+            "uncovered_target_pixels": 0,
             "gap_gain": 0,
             "manual_gain": 0,
             "tracks": 0,
@@ -159,7 +173,7 @@ def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
         for kind in _SMALL_EDGE
     }
     seen, current, frames, frames_with_fps = set(), None, 0, 0
-    empty = masked_empty = 0
+    empty = masked_empty = total_pixels = 0
     with ExitStack() as stack:
         if any(p.is_symlink() or not p.is_file() for p in paths):
             raise ValueError("请提供完整的本地影像记录和真值文件，不能使用符号链接。")
@@ -181,6 +195,7 @@ def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
             if geometry != source or frame != expected:
                 raise ValueError("每份素材须从第零帧连续编号，尺寸、帧率和源文件摘要须保持一致。")
             width, height, _, fps = geometry
+            total_pixels += width * height
             objects = _boxes(labels, "objects", width, height)
             masks = _boxes(actions, "masks", width, height)
             if not objects:
@@ -205,6 +220,7 @@ def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
     if not frames:
         raise ValueError("评测至少需要一帧。")
     for group in stats.values():
+        group["outside_target_rate"] = group["outside_target_pixels"] / total_pixels
         group["unmatched_detections"] = group["detections"] - group["matched"]
         group["unmatched_per_1000_frames"] = 1000 * group["unmatched_detections"] / frames
         for bucket in (group, group["small"]):
@@ -214,6 +230,7 @@ def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
     return {
         "assets": len(seen),
         "frames": frames,
+        "total_pixels": total_pixels,
         "empty_frames": empty,
         "masked_empty_frames": masked_empty,
         "frames_with_fps": frames_with_fps,

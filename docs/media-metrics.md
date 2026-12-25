@@ -28,6 +28,9 @@
 | `unmatched_per_1000_frames` | 每千帧未匹配框数，按该类未匹配框总数乘 1000 再除以全部帧数 `frames` 计算。空帧计入分母，图片按一帧计 |
 | `never_detected_tracks` | 真值轨迹总数 `tracks` 中，从未与同类模型框匹配的轨迹数。按素材、类别、轨迹编号去重。人工补框不算模型检出 |
 | `complete_mask_rate` | 真值框被当帧所有实际遮盖矩形的并集完整覆盖的数量 `fully_masked` 除以真值数。计入人工和跨类别遮盖，缺一像素也算未完整覆盖。仅有 `gap_hints` 而没有执行的框不计入遮盖 |
+| `same_kind_masked` | 只用同类别遮盖矩形计算的完整覆盖数。例如车牌恰好被人脸框盖住时，不算车牌自身遮全 |
+| `mask_pixels`、`uncovered_target_pixels` | 每帧分别取同类遮盖框并集和同类真值框并集。前者统计遮盖并集面积，后者统计真值内仍在同类遮盖区域以外的面积。跨帧相加，同帧重叠处只计一次 |
+| `outside_target_pixels`、`outside_target_rate` | 同类遮盖区域落在同类真值以外的面积之和，及其占全部画面像素数 `total_pixels` 的比例。包含安全扩边、视频块对齐和误框，不能作为误检率 |
 | `model_only_masked`、`gap_gain`、`manual_gain` | 先只看模型框，再加入实际写入的跨帧框，最后加入人工框。分别统计首步覆盖数及后两步新增的完整覆盖数，三项合计等于 `fully_masked` |
 | `matched_and_masked`、`covered_without_match` | 已完整遮盖的目标中，前者被同类模型框匹配，后者未匹配。后者可能来自扩边、其他目标的遮盖、临时补框或人工补框 |
 | `longest_unmasked_run` | 同一轨迹连续未完整遮盖的最长帧数。完整遮盖、目标不再可见或切换素材会中断计数 |

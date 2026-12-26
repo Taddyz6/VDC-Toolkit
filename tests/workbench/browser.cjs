@@ -239,6 +239,27 @@ async function test() {
         );
       }
     }
+    if (process.argv[6] === "enterprise") {
+      await require("./enterprise.cjs")({
+        applicant,
+        business,
+        compliance,
+        login,
+        use,
+        inbox,
+        see,
+        check,
+        layout,
+        capture,
+        $,
+        click,
+        rules,
+        media,
+        root,
+      });
+      assert.deepEqual(failures, []);
+      return;
+    }
     for (const page of [business, compliance]) {
       use(page);
       await see("暂无待办任务");

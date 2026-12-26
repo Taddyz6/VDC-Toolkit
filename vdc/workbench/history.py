@@ -1,4 +1,4 @@
-"""Applicant-scoped, read-only joins over retained, scope-verified tasks."""
+"""Read-only joins over retained tasks in verified private or enterprise scopes."""
 
 import hmac
 import re
@@ -15,6 +15,7 @@ from ..service.patterns import whole_value
 from ..service.preflight import classify_orders, load_job_tables
 from ..service.redact import folded_view
 from ..service.schema import PRIVATE
+from .organization import authorized
 from .records import Conflict
 from .registration import public_scope
 from .review import plan_seal, receipt_matches, verified
@@ -26,8 +27,12 @@ MAX_KEYS = 250_000
 
 def _scope(m):
     plan = m["plan"]
+    grant = m.get("authority")
+    if grant:
+        first = m["events"][0]
+        return ("enterprise", grant["org"]), grant["scope"], first["scene"], first["exercise"]
     return (
-        m["actor"],
+        ("private", m["actor"]),
         plan.get("population", {}).get("group", 1),
         "service" if m["kind"] == "service" else plan.get("scene"),
         plan.get("population", {}).get("exercise", False),
@@ -35,28 +40,47 @@ def _scope(m):
 
 
 def _version(m):
-    return [m[k] for k in ("id", "generation", "revision", "seal", "stamp")]
+    return [m.get(k) for k in ("id", "generation", "revision", "seal", "stamp")]
 
 
-def _related(cards, active):
-    scope = _scope(active)
+def contributed(m):
+    return m["events"][0].get("rechecking", False) or any(
+        e["event"] == "processed" for e in m["events"]
+    )
+
+
+def retained(cards, organization):
     for card in cards:
         m = card.meta
+        # A previously counted source awaiting a new confirmation is a gap.
+        # A draft which has never contributed supplies no cross-user evidence.
+        gap = (
+            m.get("authority")
+            and m["state"] not in ELIGIBLE
+            and m["state"] != "RETURNED"
+            and contributed(m)
+        )
         if (
-            m["id"] == active["id"]
-            or m["state"] not in ELIGIBLE
+            (m["state"] not in ELIGIBLE and not gap)
             or card.removed
             or m.get("superseded_by")
-            or _scope(m) != scope
+            or not authorized(m, organization)
         ):
             continue
-        # Never follow a reviewer assignment or an edited owner field into
-        # another applicant's history, even just to compare a cohort size.
         if (
-            m["handlers"].get("applicant") == scope[0]
-            and m["events"][0].get("assigned", {}).get("applicant") == scope[0]
+            m["handlers"].get("applicant") == m["actor"]
+            and m["events"][0].get("assigned", {}).get("applicant") == m["actor"]
         ):
             yield card, m
+
+
+def groups(cards, organization, grants):
+    found = {}
+    for card, m in retained(cards, organization):
+        if m.get("authority") and m["authority"]["scope"] in grants:
+            _, scope, scene, exercise = _scope(m)
+            found.setdefault((scope, scene, exercise), []).append((card, m))
+    return found
 
 
 def _contacts(row):
@@ -79,18 +103,20 @@ def _service(job, sources, profile, secret):
     def tag(domain, value):
         return hmac.digest(secret, domain + value.upper().encode("ascii"), "sha256")
 
+    shared = "authority" in job.get("population", {})
     vehicles = {vin: tag(b"vehicle:", vin) for vin in data.master if is_vin_format(vin)}
     people, links, contacts, linked = set(), set(), set(), set()
 
     def add(vin, row):
-        if vin in vehicles and any(row.get(k) for k in PRIVATE):
+        if not shared and vin in vehicles and any(row.get(k) for k in PRIVATE):
             linked.add(vehicles[vin])
-        for contact in _contacts(row):
-            contacts.add(hmac.digest(secret, contact.encode("ascii"), "sha256"))
+        if not shared:
+            for contact in _contacts(row):
+                contacts.add(hmac.digest(secret, contact.encode("ascii"), "sha256"))
         if person := _identity(row.get("id_card", "")):
             token = tag(b"person:", person)
             people.add(token)
-            if vin in vehicles:
+            if not shared and vin in vehicles:
                 links.add((vehicles[vin], token))
 
     for vin, master in data.master.items():
@@ -151,6 +177,23 @@ def _version_files(card, m):
     return result
 
 
+def files_stamp(records):
+    """Bound a reusable alert summary to the task revisions and their local files."""
+    snapshots = []
+    for card, m in records:
+        if m["state"] not in ELIGIBLE or card.removed:
+            return None
+        try:
+            s = card.path.lstat()
+            files = _version_files(card, m)
+        except (OSError, ValueError):
+            return None
+        snapshots.append(
+            (_version(m), m["state"], s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns, files)
+        )
+    return sha(as_json(snapshots))
+
+
 def _read(card, m, secret, current):
     if not current:
         result = verified(card.engine, m, historical=True)
@@ -164,6 +207,7 @@ def _read(card, m, secret, current):
     population = public_scope(job)
     if (
         job["job_id"] != m["id"]
+        or population.get("authority") != m.get("authority")
         or population != m["plan"].get("population", {"group": 1})
         or job.get("scene") != m["plan"].get("scene")
     ):
@@ -172,6 +216,8 @@ def _read(card, m, secret, current):
     if m["kind"] == "service":
         if sha(as_json(hashes(sources))) != m["stamp"]:
             raise ValueError("工单来源已变化。")
+        if m.get("authority"):
+            secret = hmac.digest(secret, as_json(_scope(m)), "sha256")
         return _service(job, sources, profile, secret), None
     # Verified history and current results have already checked the source
     # bytes against this stamp. The SCOPE preview has no engine result yet.
@@ -230,7 +276,8 @@ class History:
 
     def _batch(self, card, m, *, current=False, strict=False):
         if (
-            not receipt_matches(m)
+            (not current and m["state"] not in ELIGIBLE)
+            or not receipt_matches(m)
             or m["seal"] != plan_seal(m["stamp"], m["plan"])
             or m["handlers"] != m["events"][0]["assigned"]
         ):
@@ -266,15 +313,11 @@ class History:
                 self._drop(next(iter(self.cache)))
         return result
 
-    def build(self, card, records, detail, *, strict=False):
-        m = card.meta
-        day = today()
+    def collect(self, records, *, strict=False):
         previous = []
         namespaces = set()
-        versions = []
         unverified = 0
         for other, meta in records:
-            versions.append(_version(meta))
             try:
                 batch, namespace = self._batch(other, meta, strict=strict)
             except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError):
@@ -283,15 +326,23 @@ class History:
             previous.append(batch)
             if namespace:
                 namespaces.add(namespace)
+        return previous, namespaces, unverified
+
+    def build(self, card, records, detail, *, strict=False):
+        m = card.meta
+        day = today()
+        previous, namespaces, unverified = self.collect(records, strict=strict)
         current, namespace = self._batch(card, m, current=True, strict=strict)
         if namespace:
             namespaces.add(namespace)
         result = summarize(previous, current, day)
         _, group, scene, exercise = _scope(m)
         result.update(group=group, scope=scene, unverified=unverified, exercise=exercise)
+        if m.get("authority"):
+            result["enterprise"] = True
         rows = result["rows"]
         if unverified:
-            result["notes"].append(f"{unverified} 批历史任务核验未通过，已暂停采用跨批数字。")
+            result["notes"].append(f"{unverified} 批历史任务待重新核验，已暂停采用跨批数字。")
         if len(namespaces) > 1:
             # Union across independent token keys would silently count repeats twice.
             rows.pop("domestic_vehicles", None)
@@ -312,14 +363,28 @@ class History:
         for field, row in rows.items():
             if field not in allowed:
                 row["options"] = {}
-        result["token"] = sha(as_json([_version(m), sorted(versions), result]))
+        result["token"] = sha(as_json([_version(m), stamp(records), result]))
         if not strict:
             del result["cohort"]
+            if m.get("authority"):
+                # Do not create an oracle for a person's presence in some other
+                # applicant's batch. The receipt and comparison stay server-side.
+                result.pop("links", None)
+                result.pop("annual_batches", None)
+                fields = {"total", "partial", "options", "reference", "unique"}
+                result["rows"] = {
+                    key: {k: v for k, v in row.items() if k in fields} for key, row in rows.items()
+                }
         return result
 
 
-def members(cards, active):
-    return list(_related(cards, active))
+def members(cards, active, organization=None):
+    scope = _scope(active)
+    return [
+        (c, m)
+        for c, m in retained(cards, organization)
+        if m["id"] != active["id"] and _scope(m) == scope
+    ]
 
 
 def stamp(records):

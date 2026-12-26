@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -17,17 +18,24 @@ from vdc.workbench.server import ALLOWED, QuietHandler, Web
 
 
 def main():
+    enterprise = sys.argv[1:] == ["--enterprise"]
     fixtures = Path(os.environ.get("VDC_FIXTURES", ".tools/fixtures"))
     models = Path(os.environ.get("VDC_MODEL_DIR", DEFAULT_DIR))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         generate(root / "tables")
-        roster = Roster(
-            {
-                "applicant": ["apply01", "apply02"],
-                "business": ["biz01", "biz02"],
-                "compliance": ["audit01", "audit02"],
-            }
+        roster = (
+            Roster.load(
+                Path(__file__).resolve().parents[2] / "docs" / "enterprise-roster.example.json"
+            )
+            if enterprise
+            else Roster(
+                {
+                    "applicant": ["apply01", "apply02"],
+                    "business": ["biz01", "biz02"],
+                    "compliance": ["audit01", "audit02"],
+                }
+            )
         )
         board = Board(root / "tasks", models=models, roster=roster)
         app = Web(board, fixtures)
@@ -51,6 +59,7 @@ def main():
                             str(root),
                             "yes" if media else "no",
                             "yes" if app.status["rules"] else "no",
+                            "enterprise" if enterprise else "personal",
                         ],
                         timeout=240,
                         check=True,

@@ -28,7 +28,7 @@ def _key(root):
         return key
 
 
-def _collectors(file, root, actor, group):
+def _collectors(file, root, namespace):
     raw = file.stream.read(1024**2 + 1)
     if file.extension != ".csv" or len(raw) > 1024**2:
         raise ValueError("境内采集车清单须为 1 MiB 以内的 UTF-8 CSV。")
@@ -46,7 +46,7 @@ def _collectors(file, root, actor, group):
         if flag == "yes":
             vehicles.add(vin.upper())
         unknown += int(flag == "unknown")
-    key = hmac.digest(_key(root), f"fleet:v1:{actor}:{group}".encode(), "sha256")
+    key = hmac.digest(_key(root), namespace.encode(), "sha256")
     return {
         "namespace": sha(key),
         "members": sorted(hmac.digest(key, vin.encode(), "sha256").hex() for vin in vehicles),
@@ -55,18 +55,19 @@ def _collectors(file, root, actor, group):
     }
 
 
-def register(config, uploads, root):
+def register(config, uploads, root, authority=None):
     """Accept declarations only. Counts and equality tokens are server-generated."""
     info = config.get("population", {})
     service = config["kind"] == "service"
-    if not isinstance(info, dict) or info.keys() - (
-        {"group", "outbound"} if service else {"group"}
-    ):
+    allowed = set() if authority else {"group"}
+    if service:
+        allowed.add("outbound")
+    if not isinstance(info, dict) or info.keys() - allowed:
         raise ValueError("跨批统计仅接受范围编号和适用的出境登记。")
     group = info.get("group", 1)
     if type(group) is not int or not 0 <= group <= 999:
         raise ValueError("统计范围编号须为 1 至 999，0 仅用于隔离演练样例。")
-    result = {"group": group}
+    result = {"authority": authority} if authority else {"group": group}
     if "outbound" in info:
         value = info["outbound"]
         if value != "internal" and (not (day := _date(value)) or day > today()):
@@ -75,13 +76,21 @@ def register(config, uploads, root):
     if uploads:
         if service or len(uploads) != 1 or root is None:
             raise ValueError("仅影像任务可附一份境内采集车辆清单。")
-        result["fleet"] = _collectors(uploads[0], root, config["actor"], group)
+        # Only authorized tasks of the same enterprise, scope and scene share keys.
+        namespace = (
+            f"fleet:v2:{authority['org']}:{authority['scope']}:{config['scene']}"
+            if authority
+            else f"fleet:v1:{config['actor']}:{group}"
+        )
+        result["fleet"] = _collectors(uploads[0], root, namespace)
     return result
 
 
 def public_scope(job):
     info = job.get("population", {})
-    result = {"group": info.get("group", 1)}
+    result = (
+        {"authority": info["authority"]} if "authority" in info else {"group": info.get("group", 1)}
+    )
     if info.get("exercise"):
         result["exercise"] = True
     if "outbound" in info:

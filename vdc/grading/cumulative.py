@@ -128,7 +128,7 @@ def _amount(value):
     return int(value) if value.denominator == 1 else float(value)
 
 
-def _sources(ledger, *, hours):
+def _sources(ledger, *, hours, exact=False):
     seen = {}
     total = Fraction()
     for batch in ledger:
@@ -151,15 +151,15 @@ def _sources(ledger, *, hours):
     return {
         "before": _amount(before),
         "current": _amount(total - before),
-        "total": _amount(total),
-        "overlap": _amount(total - unique),
-        "unique": _amount(unique),
+        "total": total if exact else _amount(total),
+        "overlap": total - unique if exact else _amount(total - unique),
+        "unique": unique if exact else _amount(unique),
         "added": _amount(total - before),
         "options": options,
     }
 
 
-def _media(previous, current):
+def _media(previous, current, *, exact_seconds):
     ledger = [*previous, current]
     gaps = sum(b.fleet is None or b.fleet_pending for b in ledger)
     rows = {
@@ -167,7 +167,7 @@ def _media(previous, current):
             [b.fleet or () for b in previous], current.fleet or (), complete=not gaps
         ),
         "source_images": _sources(ledger, hours=False),
-        "source_real_hours": _sources(ledger, hours=True),
+        "source_real_hours": _sources(ledger, hours=True, exact=exact_seconds),
     }
     notes = []
     rows["domestic_vehicles"]["partial"] = bool(gaps)
@@ -178,21 +178,23 @@ def _media(previous, current):
     return {"rows": rows, "notes": notes}
 
 
-def summarize(previous: list[Batch], current: Batch, as_of: date):
-    """Compare the current batch to the union of *all* earlier eligible batches."""
+def summarize(previous: list[Batch], current: Batch, as_of: date, *, exact_seconds=False):
+    """Keep rational seconds for threshold checks, JSON numbers for task evidence."""
     service = current.kind == "service"
     if any((b.kind == "service") != service for b in previous):
         raise ValueError("工单与路采数据不可共用统计口径。")
-    result = _service(previous, current, as_of) if service else _media(previous, current)
+    result = (
+        _service(previous, current, as_of)
+        if service
+        else _media(previous, current, exact_seconds=exact_seconds)
+    )
     for field, row in result["rows"].items():
         row["reference"] = reference(field)
     return {"as_of": as_of.isoformat(), "batches": len(previous) + 1, **result}
 
 
-def reference(field):
-    """Display only the size test. OPA checks all remaining predicates."""
-    if field == "vehicles":
-        return "工单主表 VIN · 不作采集车数"
+def size_test(field):
+    """Use the same inclusive minimum as the policy engine for both displays."""
     family, code = {
         "domestic_people": ("pi", "PI"),
         "outbound_ytd_people": ("vin", "VIN"),
@@ -200,7 +202,14 @@ def reference(field):
         "source_images": ("images", "R9"),
         "source_real_hours": ("hours", "R8"),
     }[field]
-    limit = BOOK["tests"][family][2][field]
+    return code, BOOK["tests"][family][2][field]
+
+
+def reference(field):
+    """Display only the size test. OPA checks all remaining predicates."""
+    if field == "vehicles":
+        return "工单主表 VIN · 不作采集车数"
+    code, limit = size_test(field)
     unit = FIELDS[field]["unit"]
     rule = f"超过 {limit - 1:,}" if field == "domestic_people" else f"≥ {limit:,}"
     suffix = "，另核关联条件" if field == "outbound_ytd_people" else ""

@@ -207,6 +207,16 @@ def internal_report(meta, result):
         raise Conflict("仅可生成本轮已核验的内部归档报告。")
     kind = summary["kind"]
     details = _service(plan, result["evidence"]) if kind == "service" else _media(plan, result)
+    context = []
+    if grant := plan.get("population", {}).get("authority"):
+        kind_label = "演练批次" if plan["population"].get("exercise") else "正式批次"
+        context = [
+            (
+                f"企业 `{grant['org']}` · 企业授权范围 `{grant['scope']}` · "
+                f"申报部门 `{grant['department']}` · {kind_label}。"
+            ),
+            "",
+        ]
     lines = [
         f"# {TITLES[kind]} · 内部复核报告",
         "",
@@ -219,6 +229,7 @@ def internal_report(meta, result):
         "",
         "## 本轮范围与处理结果",
         "",
+        *context,
         *details,
         "",
         *classification_rows(plan.get("classification")),

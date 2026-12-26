@@ -18,6 +18,7 @@ import {
 import { fieldCheck } from "./fields.js";
 import { taskFacts } from "./facts.js";
 import { populationInput } from "./history.js";
+import { organizationInput } from "./organization.js";
 
 const allowed = { service: ".csv", image: ".jpg,.jpeg,.png", video: ".mp4,.mov,.avi,.mkv" };
 const suffix = { service: "csv", image: "png", video: "mp4" };
@@ -52,14 +53,32 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     perception: "联网运行 · 车路感知",
   });
   const isTable = kind === "service";
-  const population = populationInput(isTable, parent);
+  if (
+    !isTable &&
+    parent?.authority &&
+    parent.state !== "RETURNED" &&
+    (parent.events[0].rechecking || parent.events.some((e) => e.event === "processed"))
+  ) {
+    scene.value = parent.events[0].scene;
+    scene.disabled = true;
+  }
+  const population = populationInput(isTable, parent, state.enterprise);
   const files = new Map();
   let sample = false,
     submitting = false;
-  const permitted = tick("我已确认有权在本机处理本批数据及核对同范围历史记录，仅用于内部复核。");
+  const permitted = tick(
+    state.enterprise
+      ? "我已确认有权在本机处理本批数据并纳入所选企业授权范围的汇总，仅用于内部复核。"
+      : "我已确认有权在本机处理本批数据及核对同范围历史记录，仅用于内部复核。",
+  );
   const extra = tick("自动分类并分级（中国）", Boolean(parent?.rules || state.rules));
   extra.i.disabled = !state.rules || Boolean(parent?.rules);
   const grading = taskFacts(ctx.catalog, extra.i, kind, scene);
+  const org = organizationInput(state.enterprise, parent, incoming, compliance, () => {
+    permitted.i.checked = false;
+    grading.reset();
+    population.reset(sample);
+  });
   const contact = tick("确认 contact_col 字段表示回访电话");
   const opts = {
     model: tick("车型", true),
@@ -107,6 +126,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       if (detected !== kind)
         return intake(ctx, detected, false, null, {
           list,
+          scope: org?.scope.value,
           business: business.value,
           compliance: compliance.value,
           rules: extra.i.checked,
@@ -121,7 +141,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       list.reduce((sum, f) => sum + f.size, 0) > 512 * 1048576
     )
       return toast("文件为空或超过上限。" + hints[kind], true);
-    if (!isTable && files.has(name)) scene.value = "";
+    if (!isTable && !scene.disabled && files.has(name)) scene.value = "";
     const replaced = files.has(name);
     resetDemo();
     files.set(name, list);
@@ -168,7 +188,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
         "",
         () => {
           files.delete(key);
-          if (!isTable) scene.value = "";
+          if (!isTable && !scene.disabled) scene.value = "";
           resetDemo();
           permitted.i.checked = false;
           redrawFiles();
@@ -192,14 +212,14 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   }
   const hint = el("p", "muted"),
     example = button("载入样例", () => ctx.create(kind, true, parent), "link", "file");
-  if (isTable && !parent)
+  if (isTable && (!parent || (org && parent.plan.population?.exercise)))
     population.box.append(
       el(
         "div",
         "row demo-pair",
         el("span", "muted", "跨批演练 · 两批各 2 台车，重复 1 台"),
-        button("载入第一批", () => ctx.create("service", "orders-a"), "link"),
-        button("载入第二批", () => ctx.create("service", "orders-b"), "link"),
+        button("载入第一批", () => ctx.create("service", "orders-a", parent), "link"),
+        button("载入第二批", () => ctx.create("service", "orders-b", parent), "link"),
       ),
     );
   const template = button(
@@ -220,7 +240,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     if (resetPopulation) population.reset(sample);
     contact.i.checked = false;
     const multi = isTable && schema.value === "tables";
-    example.hidden = multi || (!isTable && !state.examples);
+    example.hidden = Boolean(org) || multi || (!isTable && !state.examples);
     template.hidden = !isTable || multi;
     drop.classList.toggle("multi", multi);
     contact.box.hidden = !multi;
@@ -292,6 +312,10 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     if (submitting) return;
     const config = { kind, authorized: permitted.i.checked };
     if (!fieldsOnly) {
+      if (org) {
+        if (!org.scope.value) throw Error("请先选择本批数据的企业授权范围。");
+        config.scope = org.scope.value;
+      }
       if (!business.value || !compliance.value) throw Error("请分别指定业务复核人和合规复核人。");
       Object.assign(config, {
         business: business.value,
@@ -357,6 +381,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     steps(0),
     kindButtons,
     options,
+    ...(org ? [org.box] : []),
     uploadZone,
     scope,
     rules,

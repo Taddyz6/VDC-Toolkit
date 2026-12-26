@@ -1,0 +1,28 @@
+{
+  "applicant": ["apply01", "apply02"],
+  "business": ["biz01", "biz02"],
+  "compliance": ["audit01", "audit02"],
+  "enterprise": {
+    "id": "example-auto",
+    "departments": {
+      "service": {"name": "售后服务部", "applicants": ["apply01"], "business": ["biz01"]},
+      "lab": {"name": "研发测试部", "applicants": ["apply02"], "business": ["biz02"]}
+    },
+    "scopes": {
+      "joint": {
+        "name": "售后与研发联合核查",
+        "departments": ["service", "lab"],
+        "compliance": ["audit01"],
+        "readers": ["apply02"],
+        "near_percent": 75,
+        "limits": {"vehicles": 4, "domestic_people": 3, "source_images": 3, "domestic_vehicles": 4}
+      },
+      "road": {
+        "name": "研发独立核查",
+        "departments": ["lab"],
+        "compliance": ["audit02"],
+        "readers": ["apply02"]
+      }
+    }
+  }
+}

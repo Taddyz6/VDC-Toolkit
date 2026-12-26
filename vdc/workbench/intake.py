@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, hashes, read_job
+from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, hashes, read_job, sha
 from ..grading.automatic import plan_for
 from ..grading.observations import media_profile
 from ..grading.task import configure
@@ -16,7 +16,7 @@ from ..service.schema import ALLOW, NECESSITY, OPTIONAL_INPUT, OPTIONAL_OUTPUT, 
 from ..service.scope import layout_for
 from .fields import inspect_sheet
 from .registration import public_scope, register
-from .samples import PAIR_DIGESTS
+from .samples import EXAMPLE, PAIR_DIGESTS
 
 MIB = 1024 * 1024
 MAX_UPLOAD = 512 * MIB
@@ -271,7 +271,9 @@ def _media(source, key, config, files):
     }
 
 
-def create(source: Path, key: str, config: dict, files: list[Upload], *, root=None) -> Path:
+def create(
+    source: Path, key: str, config: dict, files: list[Upload], *, root=None, authority=None
+) -> Path:
     if not isinstance(config, dict) or config.get("authorized") is not True:
         raise ValueError("提交前请确认有权在本机处理这批数据。")
     actor_id(config.get("actor"))
@@ -293,10 +295,16 @@ def create(source: Path, key: str, config: dict, files: list[Upload], *, root=No
     job = (
         _service(source, config, files) if kind == "service" else _media(source, key, config, files)
     )
-    if rosters or "population" in config:
-        job["population"] = register(config, rosters, root)
-    if kind == "service" and len(files) == 1 and files[0].receipt["sha256"] in PAIR_DIGESTS:
-        job["population"] = {"group": 0, "exercise": True, "outbound": "internal"}
+    if authority or rosters or "population" in config:
+        job["population"] = register(config, rosters, root, authority)
+    if kind == "service" and len(files) == 1:
+        digest = files[0].receipt["sha256"]
+        if digest in PAIR_DIGESTS:
+            sample_scope = {"authority": authority} if authority else {"group": 0}
+            job["population"] = {**sample_scope, "exercise": True, "outbound": "internal"}
+        elif authority and digest == sha(EXAMPLE):
+            # An unedited download template is a drill even if renamed.
+            job["population"]["exercise"] = True
     if config.get("rules"):
         configure(job, config)
     job.update(

@@ -104,13 +104,18 @@ def calculations(job):
         count = record["value"]
         start = record["as_of"][:4] + "-01-01"
         group = job.get("population", {}).get("group", 1)
+        info = job.get("population", {})
+        grant = info.get("authority")
         scope = f"范围 {group}" if group else "演练样例"
+        if grant:
+            scope = f"企业授权范围 {grant['scope']}" + (" · 演练" if info.get("exercise") else "")
         explanation = f"跨批统计 · {scope} · 截至 {record['as_of']}，核对 {record['batches']} 批。"
         if key in MEDIA:
             shown = "秒" if key == "source_real_hours" else "张"
-            explanation += (
-                f"历史 {record['before']:,} {shown}，本批 {record['current']:,} {shown}。"
-            )
+            if not grant:
+                explanation += (
+                    f"历史 {record['before']:,} {shown}，本批 {record['current']:,} {shown}。"
+                )
             if record["choice"] == "unique":
                 explanation += f"已确认重复提交，扣除相同内容 {record['overlap']:,} {shown}。"
             elif record["overlap"]:
@@ -121,10 +126,13 @@ def calculations(job):
             if key == "outbound_ytd_people":
                 explanation += f"自 {start} 起，按实际出境日期纳入 {record['annual']} 批。"
             method = "境内采集车 VIN" if key == "domestic_vehicles" else "已核实的主体标识"
-            explanation += (
-                f"按{method}取并集，历史 {record['before']:,}、本批 {record['current']:,}、"
-                f"跨批重复 {record['overlap']:,}。"
-            )
+            if grant:
+                explanation += f"按{method}在授权范围内跨部门去重。"
+            else:
+                explanation += (
+                    f"按{method}取并集，历史 {record['before']:,}、本批 {record['current']:,}、"
+                    f"跨批重复 {record['overlap']:,}。"
+                )
         rows.append(
             {
                 "field": key,

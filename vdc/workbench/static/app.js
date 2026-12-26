@@ -19,6 +19,7 @@ import {
   title,
   toast,
 } from "./ui.js";
+import { alertController } from "./alerts.js";
 import { intake } from "./intake.js";
 import { gradingPage } from "./grading.js";
 import { workflow, progress } from "./workflow.js";
@@ -187,6 +188,19 @@ async function home() {
   waiting();
 }
 function sampleCards() {
+  if (ctx.status.enterprise) {
+    $("sample-cards").replaceChildren(
+      ...["第一批", "第二批"].map((name, i) =>
+        button(
+          "合成工单 · " + name,
+          () => create("service", i ? "orders-b" : "orders-a"),
+          "sample-card",
+          "service",
+        ),
+      ),
+    );
+    return;
+  }
   const details = {
     service: "车机重启 · 3 条工单",
     image: "人脸与车牌 · 1 张图片",
@@ -266,6 +280,7 @@ function view(t, tab = null) {
   if (!t || selection !== t.id) return;
   task = t;
   workflow(t, ctx, tab);
+  alerts.attach(t);
 }
 async function act(m, action, data) {
   const stamp = epoch;
@@ -329,6 +344,7 @@ async function load(force = false) {
         $("new").hidden = !isApplicant();
         $("signin").hidden = true;
         if (isApplicant()) sampleCards();
+        if (status.alerts) alerts.start();
       }
       const watching = selection && !busy && task;
       const query = watching
@@ -394,12 +410,14 @@ function help() {
       el(
         "p",
         "",
-        "本机有 OPA 时默认启用分级。原件和副本分别核对，命中或缺证会暂停审批。申请人在复核摘要补充未决事实。核对同一范围的历史批次后，可选择已覆盖完整口径的统计值。",
+        "本机有 OPA 时默认启用分级。原件和副本分别核对，命中或缺证会暂停审批。申请人在复核摘要补充未决事实。有权限的申请人可在核对同一范围的历史批次后，选择已覆盖完整口径的统计值。",
       ),
       el(
         "p",
         "",
-        "可在新建工单的“跨批统计”中依次载入两批合成样例。第一批经业务确认并处理后，再提交第二批，即可核对重复车辆和主体。",
+        ctx.status?.alerts
+          ? "在“规模预警”按授权范围和场景核对累计规模。演练批次单独查看。内部管理线与规则规模条件分别提示，不会自动改变任务结论。查看合计不授予单笔任务审批权限。"
+          : "可在新建工单的“跨批统计”中依次载入两批合成样例。业务确认范围并完成处理后，获授权的账号可核对去重后的累计规模。",
       ),
       el("h3", "", "3  检查结果与退回整改"),
       el(
@@ -431,6 +449,14 @@ function help() {
     ),
   );
 }
+const alerts = alertController((panel) => {
+  ++epoch;
+  selection = task = null;
+  mode = "alerts";
+  sidebar();
+  $("desk").replaceChildren(panel);
+  move();
+}, home);
 $("new").onclick = () => create();
 $("grade").onclick = () => {
   if (mode === "grading") return move();
@@ -442,7 +468,10 @@ $("grade").onclick = () => {
   move();
 };
 $("help").onclick = help;
-$("refresh").onclick = () => load(true);
+$("refresh").onclick = () => {
+  load(true);
+  alerts.refresh();
+};
 $("search").oninput = sidebar;
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());

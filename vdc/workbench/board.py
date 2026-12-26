@@ -7,14 +7,15 @@ from pathlib import Path
 from threading import RLock
 
 from .. import workflow
-from ..files import as_json, sha
+from ..files import as_json, parse_json, read_file, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
-from . import coverage, history
+from . import coverage, history, monitor
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import internal_report
 from .fields import matches_declaration, vin_column
 from .intake import create, preflight, route_upload
+from .organization import authorized
 from .records import ACTIVE, KEY, REASONS, VISIBLE, Card, Conflict, check_for, lease, now
 from .review import amend, fingerprint, preview, verified
 from .worker import Changed, Worker, check_scope, next_state
@@ -52,6 +53,7 @@ class Board:
         self.worker = Worker(models, opa)
         self.cards = {}
         self.history = history.History()
+        self.alert_totals = monitor.Totals()
         try:
             for folder in self.root.iterdir():
                 if KEY.fullmatch(folder.name):
@@ -93,7 +95,8 @@ class Board:
         """Do not silently hand old tasks to a new or incomplete local roster."""
         with self.lock:
             return sum(
-                any(
+                not authorized(c.meta, self.roster.enterprise)
+                or any(
                     c.meta.get("handlers", {}).get(role) not in names
                     for role, names in self.roster.groups.items()
                 )
@@ -101,12 +104,34 @@ class Board:
             )
 
     def tasks(self, user):
-        who = self.roster.identity(user)
+        who = self.roster.principal(user)
         with self.lock:
             # Routing and state must refer to the same immutable card snapshot.
             snapshots = [c.meta for c in self.cards.values()]
         rows = [Card.brief(m) | routing(m, who) for m in snapshots if visible(m, who)]
         return sorted(rows, key=lambda x: (x["updated"], x["id"]), reverse=True)
+
+    def alerts(self, user):
+        org = self.roster.enterprise
+        if (
+            self.roster.identity(user)["role"] != "compliance"
+            or not org
+            or not (grants := org.monitored(user))
+        ):
+            raise Denied
+
+        # Keep task locks independent. A change during verification gets one
+        # fresh snapshot before the caller is asked to retry.
+        for _ in range(2):
+            day = history.today()
+            with self.lock:
+                groups = history.groups(self.cards.values(), org, grants)
+            result = monitor.overview(self.history, grants, groups, day, self.alert_totals)
+            with self.lock:
+                latest = history.groups(self.cards.values(), org, grants)
+                if day == history.today() and monitor.version(groups) == monitor.version(latest):
+                    return result
+        raise Conflict("授权范围的统计正在变化，请重新刷新预警。")
 
     def updates(self, user, key, after=0):
         """One scoped refresh, even if a revision changes between list and detail."""
@@ -130,7 +155,7 @@ class Board:
         if not isinstance(config, dict):
             raise Denied
         config = config.copy()
-        handlers = self.roster.route(user, config)
+        handlers, authority = self.roster.route(user, config)
         route_upload(config, files)
         config.setdefault("rules", bool(shutil.which(self.worker.opa)))
         config["actor"] = user
@@ -140,29 +165,49 @@ class Board:
                 if previous.removed or previous.meta["actor"] != user:
                     raise Hidden
                 if (
-                    "replace" not in permissions(previous.meta, self.roster.identity(user))
+                    "replace" not in permissions(previous.meta, self.roster.principal(user))
                     or config.get("kind") != previous.meta["kind"]
                 ):
                     raise Conflict("只可关联同类型的待整改任务。")
                 if previous.meta["rules"] and config.get("rules") is not True:
                     raise Conflict("原任务启用了分级，关联重提时须重新核对分级范围和事实。")
-                new = self._submit(config, files, handlers, parent)
+                if authority != previous.meta.get("authority"):
+                    raise Conflict("关联重提不能改变企业授权范围。")
+                new = self._submit(config, files, handlers, parent, authority)
                 previous.change(
                     "replaced", user, superseded_by=new["id"], info={"replacement": new["id"]}
                 )
                 return new
-        return self._submit(config, files, handlers, None)
+        return self._submit(config, files, handlers, None, authority)
 
-    def _submit(self, config, files, handlers, parent):
+    def _submit(self, config, files, handlers, parent, authority):
         key = "vdc-" + secrets.token_hex(6)
         dest = self.root / key
         with tempfile.TemporaryDirectory(dir=self.root, prefix=".intake-") as tmp:
             folder = Path(tmp) / key
             source = folder / "source"
             source.mkdir(mode=0o700, parents=True)
-            job = create(source, key, config, files, root=self.root)
+            job = create(source, key, config, files, root=self.root, authority=authority)
             actor = handlers["applicant"]
+            binding = {"authority": authority.copy()} if authority else {}
+            context = {}
+            if authority:
+                population = parse_json(read_file(job))["population"]
+                exercise = population.get("exercise", False)
+                context = {
+                    "authority": authority.copy(),
+                    "scene": config.get("scene", "service"),
+                    "exercise": exercise,
+                }
+                if parent:
+                    old = self._lookup(parent).meta
+                    if old["events"][0]["exercise"] != exercise:
+                        raise Conflict("演练与正式任务不可关联重提。")
+                    context["rechecking"] = old["state"] != "RETURNED" and history.contributed(old)
+                    if context["rechecking"] and old["events"][0]["scene"] != context["scene"]:
+                        raise Conflict("原批次正在参与统计，关联重提须保留原采集场景。")
             initial = {
+                **binding,
                 "id": key,
                 "kind": config["kind"],
                 "actor": actor,
@@ -186,6 +231,7 @@ class Board:
                 state="PREFLIGHT",
                 info={
                     "parent": parent,
+                    **context,
                     "assigned": handlers.copy(),
                     "receipt_digest": sha(as_json(initial["receipt"])),
                 },
@@ -221,24 +267,33 @@ class Board:
 
     def _history(self, card, result, *, strict=False):
         with self.lock:
-            members = history.members(self.cards.values(), card.meta)
+            members = history.members(self.cards.values(), card.meta, self.roster.enterprise)
         try:
             view = self.history.build(card, members, result, strict=strict)
             with self.lock:
-                latest = history.members(self.cards.values(), card.meta)
+                latest = history.members(self.cards.values(), card.meta, self.roster.enterprise)
                 if history.stamp(members) != history.stamp(latest):
                     raise Conflict("统计批次已变化，请刷新后重新核对。")
         except (OSError, KeyError, TypeError, IndexError, ArithmeticError, ValueError):
             if strict:
                 raise Conflict("统计依据已变化，请刷新后重新核对。") from None
             view = {"unavailable": True}
-        if members or view.get("unavailable") or view.get("changed"):
+        if card.meta.get("authority") or members or view.get("unavailable") or view.get("changed"):
             result.pop("batch_offer", None)
         return view
 
+    def _reads_totals(self, m):
+        if not m.get("authority"):
+            return True
+        return (
+            m["state"] in history.ELIGIBLE
+            and not m.get("superseded_by")
+            and m["actor"] in self.roster.enterprise.grants[m["authority"]["scope"]].readers
+        )
+
     def detail(self, key, user):
         card = self._lookup(key)
-        who = self.roster.identity(user)
+        who = self.roster.principal(user)
         with card.lock:
             if not visible(card.meta, who):
                 raise Hidden
@@ -247,8 +302,16 @@ class Board:
             data["allowed"] = sorted(permissions(card.meta, who))
             # Never offer a link to an unrelated reviewer's task, or to a
             # linked record already removed by the applicant.
+            if card.meta.get("authority"):
+                data.pop("batch_offer", None)
             if who["role"] == "applicant":
-                if data["state"] in {"SCOPE", "BUSINESS", "COMPLIANCE", "HOLD", "REVIEWED"}:
+                if data["state"] in {
+                    "SCOPE",
+                    "BUSINESS",
+                    "COMPLIANCE",
+                    "HOLD",
+                    "REVIEWED",
+                } and self._reads_totals(card.meta):
                     data["history"] = self._history(card, data)
                 with self.lock:
                     for field in ("parent", "superseded_by"):
@@ -262,7 +325,7 @@ class Board:
 
     def action(self, key, action, payload, *, user):
         card = self._lookup(key)
-        who = self.roster.identity(user)
+        who = self.roster.principal(user)
         with card.lock:
             if not visible(card.meta, who):
                 raise Hidden
@@ -361,7 +424,7 @@ class Board:
         result = preview(card.engine, card.job, card.meta, args)
         info = {k: args[k] for k in ("asset", "table", "start") if k in args}
         key = args.get("table", args.get("asset"))
-        assigned = "review" in permissions(card.meta, self.roster.identity(actor))
+        assigned = "review" in permissions(card.meta, self.roster.principal(actor))
         changed = {}
         opened = [key] if result["total"] else []
         if assigned:
@@ -444,6 +507,8 @@ class Board:
         dest = card.job.parent / f"job-{generation}.json"
         history_view = None
         if action == "supplement" and args.keys() & {"use_history", "use_batch", "refresh_history"}:
+            if not self._reads_totals(m) or (m.get("authority") and "use_batch" in args):
+                raise Denied
             history_view = self._history(card, result, strict=True)
             if "refresh_history" in args and args["refresh_history"] != history_view["token"]:
                 raise Conflict("历史统计已更新，请刷新后重新核对。")
@@ -515,4 +580,5 @@ class Board:
             card.removed = True
             del self.cards[key]
             self.history.forget(key)
+            self.alert_totals.clear()
         return {"deleted": key}

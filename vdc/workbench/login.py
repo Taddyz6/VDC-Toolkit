@@ -63,9 +63,19 @@ class Logins:
     def _card(self, role, name, port):
         code = self.codes[name]
         url = f"http://127.0.0.1:{port}/#entry={code}"
+        duty = DUTIES[role]
+        org = self.roster.enterprise
+        if org and role == "applicant":
+            duty = f"所属部门 · {org.departments[org.employees[name]].name}。{duty}"
+        elif org and role == "business":
+            names = [d.name for d in org.departments.values() if name in d.business]
+            if names:
+                duty = f"负责部门 · {'、'.join(names)}。{duty}"
+        elif org and role == "compliance" and org.monitored(name):
+            duty = "可查看授权范围的规模预警。" + duty
         return (
             f'<article class="{role}"><span class="tag">{ROLE_NAMES[role]}</span>'
-            f"<h2>{escape(name)}</h2><p>{DUTIES[role]}</p>"
+            f"<h2>{escape(name)}</h2><p>{escape(duty)}</p>"
             f'<a href="{url}" rel="noopener noreferrer" target="_blank">进入工作台 <span>→</span></a>'
             f"<details><summary>查看本机登录码</summary><code>{code}</code></details></article>"
         )

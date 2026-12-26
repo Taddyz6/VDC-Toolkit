@@ -37,7 +37,11 @@ function quantity(key, n) {
     .join(" ");
 }
 
-export function populationInput(service, parent) {
+function scopeLabel(h) {
+  return h.enterprise ? "企业范围 " + h.group + (h.exercise ? " · 演练样例" : "") : scopeName(h.group);
+}
+
+export function populationInput(service, parent, enterprise) {
   const group = input("1 至 999", String(parent?.plan?.population?.group || 1), "number");
   group.min = "1";
   group.max = "999";
@@ -49,7 +53,7 @@ export function populationInput(service, parent) {
   const roster = input("", "", "file");
   roster.accept = ".csv";
   roster.id = "file-collectors";
-  const grid = el("div", "population-inputs", field("统计范围编号", group));
+  const grid = el("div", "population-inputs", enterprise ? null : field("统计范围编号", group));
   const title = el("summary");
   const hint = el("p", "muted");
   const help = el("p", "muted");
@@ -67,15 +71,15 @@ export function populationInput(service, parent) {
     when.hidden = status.value !== "day";
     title.textContent =
       "跨批统计 · " +
-      (group.disabled ? "演练样例单独统计" : "范围 " + (group.value || "—")) +
+      (group.disabled ? "演练样例单独统计" : enterprise ? "按企业授权汇总" : "范围 " + (group.value || "—")) +
       " · 调整口径（可选）";
     hint.textContent = group.disabled
       ? status.disabled
         ? "两批合成工单单独统计。演练设定为无适用出境，不会发送数据。"
         : "内置样例与正常上传分开统计。"
-      : "同一申请人、同一范围" +
+      : (enterprise ? "同一企业、同一授权范围" : "同一申请人、同一范围") +
         (service ? "的工单" : "及同一采集场景的图片和视频") +
-        "自动汇总。不同授权范围请分开编号。";
+        (enterprise ? "经业务确认并完成处理后参与统计。" : "自动汇总。不同授权范围请分开编号。");
   }
   group.oninput = render;
   status.onchange = () => {
@@ -95,7 +99,7 @@ export function populationInput(service, parent) {
     attach(config) {
       if (!group.checkValidity() || (!group.disabled && !group.value))
         throw Error("统计范围编号应为 1 至 999 的整数。");
-      config.population = { group: group.disabled ? 0 : group.valueAsNumber };
+      config.population = enterprise ? {} : { group: group.disabled ? 0 : group.valueAsNumber };
       if (service && status.value) {
         if (status.value === "day" && !on.value) throw Error("请补充实际出境日期，或将出境记录改为未登记。");
         config.population.outbound = status.value === "day" ? on.value : "internal";
@@ -109,7 +113,12 @@ export function populationInput(service, parent) {
 
 export function scopeLine(info) {
   if (!info) return null;
-  const values = [scopeName(info.group)];
+  const a = info.authority;
+  const values = [
+    a
+      ? "企业授权范围 " + a.scope + " · 部门 " + a.department + (info.exercise ? " · 演练样例" : "")
+      : scopeName(info.group),
+  ];
   if (info.fleet)
     values.push(
       "采集车清单 " +
@@ -186,7 +195,11 @@ export function historyView(t, ctx) {
         "scale-math",
         incomplete && r.total === 0
           ? "缺少完整依据"
-          : (incomplete ? "已核实部分 · " : "") +
+          : h.enterprise
+            ? incomplete
+              ? "仅列已核实部分"
+              : "授权范围累计"
+            : (incomplete ? "已核实部分 · " : "") +
               "历史 " +
               format(r.before) +
               " + 本批 " +
@@ -194,15 +207,29 @@ export function historyView(t, ctx) {
               (media ? " " + units[key] : " − 重复 " + format(r.overlap) + " · 新增 " + format(r.added)),
       ),
       incomplete ? el("span", "history-warning", "范围未核全") : null,
-      media && r.overlap
-        ? el("span", "history-warning", "同内容 " + value(r.overlap) + " · 唯一内容 " + value(r.unique))
+      media && r.unique < r.total
+        ? el(
+            "span",
+            "history-warning",
+            (h.enterprise ? "存在同内容文件" : "同内容 " + value(r.overlap)) +
+              " · 唯一内容 " +
+              value(r.unique),
+          )
         : null,
     );
     row.dataset.scale = key;
     rows.append(row);
   }
   const notes = el("div", "history-notes");
-  if (service) {
+  if (service && h.enterprise)
+    notes.append(
+      el(
+        "p",
+        "",
+        "工单车辆和个人信息主体分别去重。当年出境人数按实际出境日期单独计算。汇总不展示成员、历史任务和联系方式。",
+      ),
+    );
+  else if (service) {
     const l = h.links;
     notes.append(
       el(
@@ -243,7 +270,7 @@ export function historyView(t, ctx) {
     el(
       "p",
       "",
-      "仅含本账号同范围" +
+      (h.enterprise ? "仅含当前企业授权范围" : "仅含本账号同范围") +
         (service ? "的工单" : "、同一采集场景的影像") +
         "，每项历史任务只取已处理并可核验的当前版本。未处理、已退回和已清理的任务不计入。",
     ),
@@ -251,12 +278,8 @@ export function historyView(t, ctx) {
   const title = el(
     "div",
     "between",
-    el("strong", "", "跨批统计与关联"),
-    el(
-      "span",
-      "history-period",
-      scopeName(h.group) + " · 截至 " + h.as_of + " · 含本批共 " + h.batches + " 批",
-    ),
+    el("strong", "", h.enterprise ? "企业累计规模" : "跨批统计与关联"),
+    el("span", "history-period", scopeLabel(h) + " · 截至 " + h.as_of + " · 含本批共 " + h.batches + " 批"),
   );
   return el(
     "section",
@@ -277,7 +300,11 @@ export function historyView(t, ctx) {
     el(
       "details",
       "history-more",
-      el("summary", "", service ? "查看车人关联与统计口径" : "查看素材统计口径"),
+      el(
+        "summary",
+        "",
+        service ? (h.enterprise ? "查看企业统计口径" : "查看车人关联与统计口径") : "查看素材统计口径",
+      ),
       notes,
     ),
     el(
@@ -302,7 +329,7 @@ export function historyChoices(t, changed) {
     el(
       "p",
       "muted",
-      scopeName(h.group) + " · " + h.batches + " 批 · 截至 " + h.as_of + "。仅选择已覆盖完整口径的项目。",
+      scopeLabel(h) + " · " + h.batches + " 批 · 截至 " + h.as_of + "。仅选择已覆盖完整口径的项目。",
     ),
   );
   const options = [];

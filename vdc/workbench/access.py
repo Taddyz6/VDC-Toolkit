@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..files import parse_json, read_file
 from .intake import actor_id
+from .organization import Organization, authorized
 from .records import ACTIVE
 
 ROLE_NAMES = {"applicant": "申请人", "business": "业务复核人", "compliance": "合规复核人"}
@@ -49,7 +50,7 @@ class Roster:
     def __init__(self, groups=None):
         if groups is None:
             groups = DEFAULT_ROSTER
-        if not isinstance(groups, dict) or groups.keys() != ROLE_NAMES.keys():
+        if not isinstance(groups, dict) or groups.keys() - {"enterprise"} != ROLE_NAMES.keys():
             raise ValueError("本机名册需要申请、业务复核和合规复核三个角色。")
         self.members = {}
         self.groups = {}
@@ -64,6 +65,9 @@ class Roster:
                     raise ValueError("本机账号不得重复或兼任其他角色。")
                 self.members[user] = role
                 self.groups[role].append(user)
+        self.enterprise = (
+            Organization(groups["enterprise"], self.groups) if "enterprise" in groups else None
+        )
 
     @classmethod
     def load(cls, path: Path | None):
@@ -75,8 +79,16 @@ class Roster:
         role = self.members[user]
         return {"id": user, "role": role, "label": ROLE_NAMES[role]}
 
+    def principal(self, user):
+        return {**self.identity(user), "directory": self.enterprise}
+
     def profile(self, user):
         who = self.identity(user)
+        if self.enterprise:
+            if who["role"] == "applicant":
+                return {"me": who, **self.enterprise.profile(user)}
+            if who["role"] == "compliance" and self.enterprise.monitored(user):
+                return {"me": who, "assignees": {}, "alerts": True}
         assignment = {}
         if who["role"] == "applicant":
             assignment = {role: self.groups[role].copy() for role in ("business", "compliance")}
@@ -91,12 +103,23 @@ class Roster:
         for role in ("business", "compliance"):
             code = config.pop(role, None)
             if not isinstance(code, str) or self.members.get(code) != role:
+                if self.enterprise:
+                    raise Denied
                 raise ValueError("需从本机名册分别指定业务和合规复核人。")
             route[role] = code
-        return route
+        if self.enterprise:
+            authority = self.enterprise.resolve(config.pop("scope", None), route)
+            if not authority:
+                raise Denied
+            return route, authority
+        if "scope" in config:
+            raise Denied
+        return route, None
 
 
 def visible(meta, who):
+    if not authorized(meta, who.get("directory")):
+        return False
     role = who["role"]
     if meta.get("handlers", {}).get(role) != who["id"]:
         return False

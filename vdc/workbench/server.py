@@ -37,6 +37,8 @@ ASSETS = {
     "/static/fields.js": ("fields.js", "text/javascript"),
     "/static/grading.js": ("grading.js", "text/javascript"),
     "/static/facts.js": ("facts.js", "text/javascript"),
+    "/static/alerts.js": ("alerts.js", "text/javascript"),
+    "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
     "/static/evidence.js": ("evidence.js", "text/javascript"),
     "/static/workflow.js": ("workflow.js", "text/javascript"),
@@ -155,6 +157,12 @@ class Web:
             return reply({"session": self.logins.enter(data)})
         session = req.headers.get("X-VDC-Session", "")
         user = self.logins.resolve(session)
+        if path == "/api/alerts":
+            if method != "GET":
+                return error(405, "累计规模预警仅支持查看。")
+            if req.query_string:
+                return error(400, "预警范围由当前账号的授权决定，不接受查询参数。")
+            return reply(self.board.alerts(user))
         if path == "/api/grading":
             if method == "GET":
                 return reply(

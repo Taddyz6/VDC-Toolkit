@@ -4,13 +4,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..files import TABLES, as_json, csv_rows, hashes, read_file, read_job, sha
+from ..grading.automatic import batch_digest, batch_offer
 from ..grading.task import PIXELS, SEPARATE, service_scope
 from ..policy import encode_facts
 from ..review.pages import _attach, _records
 from ..review.revision import identity, publish_file, revise, snapshot
 from ..revisions import review_log, session, verify_current
 from ..service.preflight import load_job_tables, note_corrections
-from ..service.schema import OPTIONAL_OUTPUT
+from ..service.schema import OPTIONAL_OUTPUT, PRIVATE
 from .coverage import check_receipt
 from .fields import matches_declaration, vin_column
 from .records import check_for
@@ -42,7 +43,10 @@ def questions(summary, grading):
     for channel in ("source", "candidate"):
         if channel not in grading:
             continue
-        for q in grading[channel]["questions"]:
+        basis = grading[channel]
+        for q in (q for item in [basis, *basis.get("additional", [])] for q in item["questions"]):
+            q = q.copy()
+            skip = q.pop("skip", [[]])
             field = q["field"]
             key = channel + "." + field if field in SEPARATE else field
             item = fields.setdefault(
@@ -50,7 +54,19 @@ def questions(summary, grading):
             )
             if field == "scene_item_review" and summary["kind"] == "service":
                 item["type"] = "scope"
+            if field in PIXELS:
+                for measurement in basis.get("observations", ()):
+                    if measurement["field"] == field and measurement["value"] is not None:
+                        item["minimum"] = measurement["value"]
             item["channels"].append(channel)
+            for alternatives in skip:
+                options = []
+                for entry in alternatives:
+                    option = entry.copy()
+                    name = option.pop("field")
+                    option["key"] = channel + "." + name if name in SEPARATE else name
+                    options.append(option)
+                item.setdefault("unless", []).append(options)
     return list(fields.values())
 
 
@@ -147,11 +163,22 @@ def verified(task, meta):
         grading = manifest.get("grading", {})
         if bool(meta["rules"]) != bool(grading):
             raise ValueError("本次分级依据不完整，请重新核对。")
+        prompts = questions(summary, grading)
+        profile = manifest.get("classification")
+        offer = None
+        if profile:
+            if profile != meta["plan"].get("classification"):
+                raise ValueError("自动分类结果与已核实的预检证据不一致。")
+            offer = batch_offer(profile, prompts)
+            calculated = {c["field"] for c in grading["source"].get("calculations", [])}
+            if offer and calculated.intersection(offer["fields"]):
+                offer = None
         return {
             "summary": summary,
             "evidence": evidence,
             "grading": grading,
-            "questions": questions(summary, grading),
+            "questions": prompts,
+            **({"batch_offer": offer} if offer else {}),
         }
 
 
@@ -222,20 +249,23 @@ def preview(task, path, meta, args):
         return {**result, "revision": rev}
 
 
-def supplement(task, job, args, prompts):
+def supplement(task, job, args, prompts, offer=None):
     allowed = {q["key"]: q for q in prompts if q["type"]}
     facts = args.get("facts")
     if (
         not isinstance(facts, dict)
-        or not facts
+        or (not facts and "use_batch" not in args)
         or facts.keys() - allowed.keys()
         or any(v is None or (type(v) in (float, int) and v >= 2**53) for v in facts.values())
     ):
         raise ValueError("仅可补充当前缺失的台账事实，不能覆盖实测结果。")
     pixels = any(allowed[key]["pixel"] for key in facts)
-    if args.keys() != ({"facts", "pixels_confirmed"} if pixels else {"facts"}) or (
-        pixels and args["pixels_confirmed"] is not True
-    ):
+    expected = {"facts", "pixels_confirmed"} if pixels else {"facts"}
+    if "use_batch" in args:
+        if args["use_batch"] is not True or not offer or facts.keys() & set(offer["fields"]):
+            raise ValueError("本批统计范围无法确认，或与已填写的事实冲突。")
+        expected.add("use_batch")
+    if args.keys() != expected or (pixels and args["pixels_confirmed"] is not True):
         raise ValueError("像素补证须单独确认真实目标、原始尺度和完整核查范围。")
     original = job.setdefault("rule_facts", {})
     supplied = {}
@@ -246,14 +276,21 @@ def supplement(task, job, args, prompts):
             continue
         field = question["field"]
         encode_facts({field: value})
+        if "minimum" in question and value < question["minimum"]:
+            raise ValueError("补证值不能低于原始尺度的实测目标框短边。")
         if key.startswith("candidate."):
             supplied[field] = value
         else:
             original[field] = value
             job.get("rule_evidence", {}).pop(field, None)
-    if supplied:
+    if supplied or "use_batch" in args:
         with session(task) as db:
             _, manifest = verify_current(task, db)
+    if "use_batch" in args:
+        job["auto_grade"]["batch_digest"] = batch_digest(
+            job["job_id"], manifest["sources"], manifest["classification"]
+        )
+    if supplied:
         previous = job.get("copy_review", {}).get("facts", {})
         job["copy_review"] = {
             "digest": sha(as_json(manifest["outputs"])),
@@ -274,7 +311,7 @@ def correct_note(job, sources, args):
     note_corrections(orders, edits)
 
 
-def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts):
+def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts, offer=None):
     if fingerprint(path) != meta["stamp"]:
         raise ValueError("输入已变化，不能沿用当前版本。")
     job, sources = read_job(path)
@@ -291,12 +328,17 @@ def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts):
         ):
             raise ValueError("只能移除本版仍保留的车型、备注或故障代号。")
         job["internal"]["omit"] = sorted(old.union(omit))
-        if "note" in omit:
+        # Automatic grading still needs all labels on the unmodified original.
+        if "note" in omit and "auto_grade" not in job:
             job.pop("corrections", None)
     elif action == "supplement":
-        supplement(task, job, args, prompts)
+        supplement(task, job, args, prompts, offer)
     elif meta["kind"] == "service":
         correct_note(job, sources, args)
+        # Recheck any shortcut based on one identifier per person. A separate
+        # declaration for the whole processing scope still covers the same uploads.
+        if "auto_grade" in job and args["label"] in PRIVATE:
+            job["auto_grade"].pop("batch_digest", None)
     else:
         key, edits = args.get("asset"), args.get("edits")
         if (

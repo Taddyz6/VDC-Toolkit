@@ -28,9 +28,9 @@ def service_scope(name):
 
 def configure(job, config):
     service = "inputs" not in job
-    name = config.get("rule_scope", "pending")
+    name = config.get("rule_scope", "auto")
     if service:
-        scope = {} if name == "pending" else service_scope(name)
+        scope = {} if name in ("auto", "pending") else service_scope(name)
     else:
         scope = {"scene": job["scene"], "item": job["item"]}
     inputs = config.get("rule_inputs", {})
@@ -43,6 +43,8 @@ def configure(job, config):
     if inputs.get("evidence"):
         job["rule_evidence"] = inputs["evidence"]
     job["copy_review"] = {}
+    if name == "auto":
+        job["auto_grade"] = {}
 
 
 def scope_info(job):
@@ -58,7 +60,14 @@ def scope_info(job):
         "scene": group["name"],
         "item": group["items"][facts["item"]],
         "reference": reference(group)[0],
-        "direct": [actual(k, facts[k]) for k in fields_for(group) if facts.get(k) is not None],
+        "direct": [
+            actual(k, facts[k])
+            for k in fields_for(group)
+            if facts.get(k) is not None and k not in job.get("measured", ())
+        ],
+        "measured": [
+            actual(k, facts[k]) for k in fields_for(group) if k in job.get("measured", ())
+        ],
         "derived": [c["label"] + " · " + c["explanation"] for c in calculations(job)[1]],
         "copy": [actual(k, v) for k, v in job.get("copy_review", {}).get("facts", {}).items()],
     }
@@ -110,7 +119,7 @@ def verify_copy(job, outputs):
         raise ValueError("副本内容或处理方式已变化，请重新核实副本专属事实。")
 
 
-def enrich(basis, job, facts, observed, candidate):
+def enrich(basis, job, facts, observed, candidate, methods):
     basis["calculations"] = calculations(job)[1]
     if candidate and independent(job):
         basis["calculations"] = [
@@ -122,9 +131,15 @@ def enrich(basis, job, facts, observed, candidate):
             if facts.get(key) is None:
                 continue
             if key in PIXELS and observed.get(key) == facts[key]:
-                method = "本轮影像检测，需复核真实目标"
+                method = (
+                    methods[key] + "，需复核真实目标"
+                    if "auto_grade" in job
+                    else "本轮影像检测，需复核真实目标"
+                )
             elif key == "recoverable" and candidate:
                 method = "引擎保留受限映射"
+            elif key in job.get("measured", ()):
+                method = "确认统计范围后按本批原件计算"
             elif key in job.get("rule_evidence", {}) and not (
                 candidate and independent(job) and key in SEPARATE
             ):

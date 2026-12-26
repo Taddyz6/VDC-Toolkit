@@ -249,6 +249,7 @@ async function test() {
     await capture("waiting");
     use(applicant);
     await see("新建处理任务");
+    assert.equal(await $(".ruleopt input").isChecked(), rules === "yes", "grade uploads by default");
     await layout();
     await capture("intake");
     await click("数据分级", p);
@@ -328,7 +329,40 @@ async function test() {
     await $(".opts input").first().check();
     await submit();
     assert.equal(await compliance.locator("#tasks .task").count(), 0);
+    assert(await $("#toast").isHidden(), "clear old validation messages after successful intake");
+    assert.match(await $(".classification").innerText(), /3 张工单关联 2 台车/);
+    if (rules === "yes") {
+      assert.match(await desk.innerText(), /原始 VIN/);
+      assert.match(await desk.innerText(), /个人信息规模/);
+      await layout();
+      await capture("automatic-scope");
+    }
     await scope();
+    if (rules === "yes") {
+      await inbox(applicant);
+      await see("待核查");
+      assert.equal(await $(".question:visible").count(), 4);
+      const q = (key) => desk.locator('[data-fact="' + key + '"]');
+      const year = q("outbound_ytd_people");
+      await q("source.linked_person").selectOption("false");
+      assert(await year.isVisible(), "the candidate still needs the count");
+      await q("candidate.linked_person").selectOption("false");
+      assert(await year.isHidden());
+      await q("source.linked_person").selectOption("");
+      await q("candidate.linked_person").selectOption("");
+      assert(await year.isVisible());
+      await year.fill("1000000");
+      assert.equal(await $(".question select:visible").count(), 2);
+      await year.fill("0");
+      assert.equal(await $(".question select:visible").count(), 0);
+      await q("domestic_people").fill("50");
+      await layout();
+      await capture("automatic-orders");
+      await click("补充已核实事实");
+      await click("提交并重新预检", modal);
+      await scope();
+      console.log("PASS automatic VIN and personal information checks, responsive questions");
+    }
     await results();
     assert.doesNotMatch(await desk.innerText(), /19900000001/);
     assert(await by("通过业务复核").isDisabled());
@@ -375,8 +409,12 @@ async function test() {
     };
     await $("#file-sheet").setInputFiles(ambiguous);
     await check(".submitline");
-    await click("检查字段");
+    await desk.getByRole("combobox", { name: "业务复核人", exact: true }).selectOption("biz01");
+    await desk.getByRole("combobox", { name: "合规复核人", exact: true }).selectOption("audit01");
+    await click("提交预检");
     await see("请核对第 2 列的车辆键");
+    assert.equal(await $(".meta").count(), 0);
+    assert.equal(await $(".ruleopt input").isChecked(), rules === "yes");
     assert(await by("提交预检").isDisabled());
     await check(".field-check");
     assert(await by("提交预检").isEnabled());
@@ -396,11 +434,12 @@ async function test() {
     assert(await $(".field-check input").isChecked());
     if (rules === "yes") {
       await check(".ruleopt");
+      await $(".task-grading .advanced-scope > summary").click();
       const scope = desk.getByLabel("工单分级范围");
-      assert.equal(await scope.inputValue(), "pending");
+      assert.equal(await scope.inputValue(), "auto");
       await scope.selectOption("vehicle");
       const form = $(".task-grading");
-      await form.locator("summary").first().click();
+      await form.locator(".fold > summary").first().click();
       await click("按批次去重", form);
       await form.getByLabel("年度统计截止日").fill("2026-12-01");
       await form.getByLabel("批次日期").fill("2026-01-15");
@@ -493,6 +532,7 @@ async function test() {
     assert.doesNotMatch(links, /1990000|ZZZ900|示例市|WO-0000|CAR-000/);
     await layout();
     await capture("matches");
+    if (rules === "yes") await $(".ruleopt input").uncheck();
     await submit();
     await scope();
     await results();
@@ -511,6 +551,66 @@ async function test() {
     );
 
     if (media === "yes") {
+      if (rules === "yes") {
+        for (const ext of ["png", "mp4"]) {
+          await create("售后工单");
+          await check(".submitline");
+          await $("#file-sheet").setInputFiles(path.join(root, "sample." + ext));
+          const scene = desk.getByRole("combobox", { name: "采集场景", exact: true });
+          assert.equal(await scene.inputValue(), "");
+          await scene.selectOption("product_test");
+          await desk.getByRole("button", { name: /移除点击选择/ }).click();
+          await $("#file-media").setInputFiles(path.join(root, "sample." + ext));
+          assert.equal(await scene.inputValue(), "");
+          assert.equal(await $(".submitline input").isChecked(), false);
+          assert.equal(await $(".ruleopt input").isChecked(), true);
+          await scene.selectOption(ext === "png" ? "product_test" : "perception");
+          await submit();
+          assert.match(await $(".classification").innerText(), ext === "png" ? /1 张图片/ : /12 帧/);
+          await scope();
+          await inbox(applicant);
+          await see("待核查");
+          assert.equal(await $(".observed-pixels").count(), 2);
+          assert.match(await $(".class-tags").innerText(), /人脸/);
+          assert.match(await $(".class-tags").innerText(), /车牌/);
+          const pair = $(".question").filter({ has: $('[data-fact="source.area"]') });
+          assert.equal(await pair.locator("select").count(), 2);
+          await $('[data-fact="source.area"]').selectOption("true");
+          assert(await $('[data-fact="source.area_inferred"]').isHidden());
+          assert(await $('[data-fact="candidate.area_inferred"]').isVisible());
+          await $('[data-fact="source.area"]').selectOption("");
+          assert(await $('[data-fact="source.area_inferred"]').isVisible());
+          const measured = $(".batch-offer input");
+          assert(!(await measured.isChecked()));
+          await measured.check();
+          for (const key of ["source_images", "source_real_hours"])
+            assert(await $('[data-fact="' + key + '"]').isHidden());
+          const traffic = $('[data-fact="traffic"]');
+          await traffic.selectOption("false");
+          assert(await $('[data-fact="days"]').isHidden());
+          await traffic.selectOption("true");
+          assert(await $('[data-fact="days"]').isVisible());
+          await traffic.selectOption("false");
+          await layout();
+          await capture("automatic-" + ext);
+          await click("补充已核实事实");
+          await click("提交并重新预检", modal);
+          await see("待确认范围");
+          assert.match(await desk.innerText(), /确认统计范围/);
+          await scope();
+          await inbox(applicant);
+          await see("待核查");
+          assert.equal(await $(".batch-offer").count(), 0);
+          assert.equal(await $('[data-fact="source_images"]').count(), 0);
+          assert.equal(await $('[data-fact="domestic_vehicles"]').count(), 1);
+          await click("操作记录");
+          await click("清理本机任务");
+          await modal.locator("input").fill(id);
+          await click("确认清理", modal);
+          await see("新建处理任务");
+          console.log("PASS", ext, "· automatic routing, real source/copy evidence, selective confirmation");
+        }
+      }
       for (const [kind, ext] of [
         ["路测图片", "png"],
         ["路测视频", "mp4"],
@@ -521,6 +621,7 @@ async function test() {
         const scene = desk.getByRole("combobox", { name: "采集场景", exact: true });
         assert.equal(await scene.inputValue(), "");
         await scene.selectOption("product_test");
+        if (rules === "yes") await $(".ruleopt input").uncheck();
         await submit();
         await scope();
         if (ext === "mp4") await $("#progress").waitFor();
@@ -587,6 +688,7 @@ async function test() {
     await create("售后工单");
     await click("载入样例");
     await see("example.csv");
+    if (rules === "yes") await $(".ruleopt input").uncheck();
     await submit();
     const old = id;
     await inbox(business);
@@ -595,6 +697,7 @@ async function test() {
     await click("关联新申请");
     await see("整改重提");
     await $("#file-sheet").setInputFiles(path.join(root, "sample.csv"));
+    if (rules === "yes") await $(".ruleopt input").uncheck();
     await submit("02");
     assert.notEqual(id, old);
     const earlier = [business, compliance, await login("applicant", 1)];

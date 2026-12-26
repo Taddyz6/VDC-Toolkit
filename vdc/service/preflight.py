@@ -257,7 +257,7 @@ def _inspect_notes(data, job):
     }
 
 
-def inspect_job(job_path: Path, *, notes=False) -> dict:
+def inspect_job(job_path: Path, *, notes=False, classify_batch=False) -> dict:
     job, sources = read_job(job_path)
     if "inputs" in job:
         raise ValueError("inspect 只检查工单，影像请使用 run。")
@@ -272,10 +272,15 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
     assessment = assess(job, sources.get(RECORD), data if not issues else None)
     details["scope"] = assessment
     issues.extend(assessment["issues"])
-    if notes and not issues and "note" in data.layout["orders"]:
-        details["notes"] = _inspect_notes(data, job)
-        if details["notes"]["review_rows"]:
-            issues.append("部分工单备注需要复核，请按 review_rows 检查原文。")
+    if not issues and (notes or classify_batch):
+        keep_notes = "note" in data.layout["orders"]
+        preview = _inspect_notes(data, job) if classify_batch or keep_notes else None
+        if notes and keep_notes:
+            details["notes"] = preview
+            if preview["review_rows"]:
+                issues.append("部分工单备注需要复核，请按 review_rows 检查原文。")
+        if classify_batch:
+            details["classification"] = classify_orders(data, job, preview=preview)
     return {
         **details,
         "state": "NEEDS_REVIEW" if issues else "READY",
@@ -284,6 +289,26 @@ def inspect_job(job_path: Path, *, notes=False) -> dict:
         "columns": data.columns,
         "issues": issues,
     }
+
+
+def classify_orders(data, job, *, preview=None, evidence=None):
+    """Reuse verified note spans. Omitted text is still part of the source."""
+    from ..grading.observations import service_profile
+
+    if evidence is not None and "note" in data.layout["orders"]:
+        matches = (
+            {"row": cell["row"], "label": span["label"]}
+            for cell in evidence
+            if cell["field"] == "note"
+            for span in cell["spans"]
+        )
+        return service_profile(data, matches)
+    notes = preview if preview is not None else _inspect_notes(data, job)
+    profile = service_profile(data, notes["matches"])
+    if notes["review_rows"]:
+        profile["metrics"].update(personal_signals=True, distinct_ids=None)
+        profile["notes"].append("部分原件备注存在未解析片段，请核对个人信息范围。")
+    return profile
 
 
 def load_job_tables(sources: dict, job: dict) -> Inputs:

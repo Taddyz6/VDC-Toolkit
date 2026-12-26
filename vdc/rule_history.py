@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .assessment import follow_up
 from .files import parse_json, read_file, sha
+from .grading.automatic import combine
 from .policy import encode_facts, evaluate, rule_hash, valid_result
 from .storage import transaction
 
@@ -34,26 +35,29 @@ def _history(db, task, digest):
 
 
 def _record(folder, manifest, stage, key):
-    def extract(name, field):
+    def extract(name):
         filename = f"{name}.{stage}.json"
         raw = read_file(folder / filename)
         if sha(raw) != manifest["artifacts"].get(filename):
             raise ValueError("历史事实或规则结论已变化，不能回放。")
-        return parse_json(raw)[field]
+        return parse_json(raw)
 
-    facts = extract("facts", "facts")
-    decision = extract("decision", "decision")
+    snapshot = extract("facts")
+    facts = snapshot["facts"]
+    decision = extract("decision")["decision"]
     if decision != manifest[key] or (facts is None) != (decision is None):
         raise ValueError("历史事实与结论不配套。")
     if facts is not None:
-        encode_facts(facts)
+        facts = [facts, *snapshot.get("additional", [])]
+        for item in facts:
+            encode_facts(item)
         if not valid_result(decision):
             raise ValueError("当前程序不支持此历史规则结论。")
     return facts, decision
 
 
 def _diff(facts, recorded, opa):
-    current = evaluate(facts, opa=opa)
+    current = combine([evaluate(item, opa=opa) for item in facts])
     change = {
         "recorded": recorded,
         "current": current,

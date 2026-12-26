@@ -29,7 +29,7 @@ const sampleName = (kind) => "example." + suffix[kind];
 const size = (n) =>
   n > 1048576 ? (n / 1048576).toFixed(1) + " MiB" : Math.max(1, Math.ceil(n / 1024)) + " KiB";
 
-export async function intake(ctx, kind = "service", useSample = false, parent = null) {
+export async function intake(ctx, kind = "service", useSample = false, parent = null, incoming = null) {
   const state = ctx.status,
     desk = $("desk"),
     assignee = (role) => {
@@ -55,7 +55,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   let sample = false,
     submitting = false;
   const permitted = tick("我已确认有权在本机处理本批数据，仅用于内部复核。");
-  const extra = tick("启用中国数据自动分级（OPA）", Boolean(parent?.rules));
+  const extra = tick("自动分类并分级（中国）", Boolean(parent?.rules || state.rules));
   extra.i.disabled = !state.rules || Boolean(parent?.rules);
   const grading = taskFacts(ctx.catalog, extra.i, kind, scene);
   const contact = tick("确认 contact_col 字段表示回访电话");
@@ -97,6 +97,19 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   };
   function load(name, list) {
     if (submitting || !list.length) return;
+    if (!parent && (name === "sheet" || name === "media")) {
+      const detected = Object.keys(allowed).find((type) =>
+        list.every((f) => allowed[type].split(",").some((s) => f.name.toLowerCase().endsWith(s))),
+      );
+      if (!detected) return toast("请分开上传工单、图片和视频，使用支持的文件格式。", true);
+      if (detected !== kind)
+        return intake(ctx, detected, false, null, {
+          list,
+          business: business.value,
+          compliance: compliance.value,
+          rules: extra.i.checked,
+        });
+    }
     const limit = kind === "image" ? 50 : 1;
     if (list.length > limit) return toast("此处最多可选 " + limit + " 份文件。", true);
     if (list.some((f) => !allowed[kind].split(",").some((s) => f.name.toLowerCase().endsWith(s))))
@@ -117,8 +130,8 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   }
   function zone(key, name, single) {
     const file = input("", "", "file");
-    file.accept = allowed[kind];
-    file.multiple = kind === "image";
+    file.accept = single && !parent ? Object.values(allowed).join(",") : allowed[kind];
+    file.multiple = kind === "image" || (single && !parent);
     file.id = "file-" + key;
     file.hidden = true;
     file.onchange = () => load(key, Array.from(file.files));
@@ -152,6 +165,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
         "",
         () => {
           files.delete(key);
+          if (!isTable) scene.value = "";
           resetDemo();
           permitted.i.checked = false;
           redrawFiles();
@@ -207,8 +221,8 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       : multi
         ? hints.service + "。请分别提供含 VIN 的车辆表、工单表和对应故障表。"
         : isTable
-          ? "至少包含工单号、车架号（VIN）和软件版本。若使用 vehicle_id，请先检查字段。"
-          : "仅处理已授权的前视影像。画面文字、坐标与可定位场景仍需人工核对。";
+          ? "至少包含工单号、车架号（VIN）和软件版本。车辆键有歧义时会提示核对。"
+          : "仅处理已授权的前视影像。画面无法确定业务来源，请确认采集场景。";
     hint.classList.toggle("sample", sample);
   }
   schema.onchange = () => {
@@ -219,6 +233,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   };
   uploadZone.append(
     el("div", "between", el("h3", "", "上传文件"), el("div", "row links", example, template)),
+    ...(parent ? [] : [el("p", "muted", "单表或影像可直接拖入。自动切换文件类型，提交后在本机核验内容。")]),
     drop,
     hint,
     contact.box,
@@ -249,10 +264,10 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       "span",
       "muted",
       !state.rules
-        ? "本机未检测到 OPA。"
+        ? "本机未检测到 OPA，仅进行内容分类和脱敏，未执行分级。"
         : parent?.rules
           ? "原任务已启用分级，请重新核对本次的范围与事实。"
-          : "可选，命中或缺少必要事实时暂停审批。",
+          : "按实测结果匹配条件，命中或缺少必要事实时暂停审批。",
     ),
   );
   const progress = el("progress"),
@@ -304,7 +319,8 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
         fieldsOnly,
       );
       if (!form.isConnected) return;
-      if (fieldsOnly) profile.show(m);
+      $("toast").hidden = true;
+      if (fieldsOnly || m.field_review) profile.show(m.field_review || m);
       else await ctx.open(m.id, true);
     } finally {
       form.inert = false;
@@ -331,7 +347,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     grading.box,
     el("div", "submitline between", permitted.box, el("div", "row", msg, inspect, submit)),
     progress,
-    profile?.box,
+    ...(profile ? [profile.box] : []),
   );
   if (parent)
     options.before(
@@ -345,6 +361,12 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   }
   desk.replaceChildren(form);
   redrawFiles();
+  if (incoming) {
+    business.value = incoming.business;
+    compliance.value = incoming.compliance;
+    extra.i.checked = incoming.rules;
+    load(isTable ? "sheet" : "media", incoming.list);
+  }
   if (useSample) {
     const blob = await request("sample/" + kind, null, true);
     if (!form.isConnected || files.size) return;

@@ -23,6 +23,7 @@ def request(**updates):
         "authorized": True,
         "business": "biz1",
         "compliance": "law1",
+        "rules": False,
         **updates,
     }
 

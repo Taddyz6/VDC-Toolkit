@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from .. import __version__
 from ..files import TABLES
+from ..grading.explain import classification_rows
 from ..grading.explain import markdown as grading_rows
 from ..report import field_rows
 from ..service.catalog import LABELS, TABLE_NAMES
@@ -89,7 +90,10 @@ def _history(meta):
             else:
                 outcome = f"{_asset(e['asset'])} · 新增 {e['edits']:d} 个补框"
         elif action == "supplement":
-            outcome = f"补充 {len(e['fields'])} 项事实"
+            entries = [f"补充 {len(e['fields'])} 项事实"] if e["fields"] else []
+            if e.get("measured"):
+                entries.append(f"确认统计范围后计算 {len(e['measured'])} 项")
+            outcome = " · ".join(entries)
         elif action == "processed":
             outcome = "存在阻断项，需核查" if e["holds"] else "回读完成"
         elif action == "confirmed":
@@ -213,6 +217,7 @@ def internal_report(meta, result):
         "",
         *details,
         "",
+        *classification_rows(plan.get("classification")),
         "## 规则核对",
         "",
     ]

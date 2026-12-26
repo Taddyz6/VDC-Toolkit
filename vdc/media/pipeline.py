@@ -193,8 +193,11 @@ def observations(job, assets):
     """Manual additions are source evidence too, even when the model scan is reused."""
     for asset in assets:
         result = asset["observed"].copy()
-        _observe(result, corrections(job, asset))
-        yield {"observed": result}
+        manual = {}
+        _observe(manual, corrections(job, asset))
+        for key, value in manual.items():
+            result[key] = max(result.get(key, 0), value)
+        yield {"observed": result, "manual": manual}
 
 
 def _gaps(before, masks, after):

@@ -134,6 +134,21 @@ def describe(facts, decision, traces):
     }
 
 
+def classification_rows(profile):
+    if not profile:
+        return
+    yield "## 自动分类与本批事实"
+    yield ""
+    for note in profile["notes"]:
+        yield "- " + note
+    yield ""
+    yield "| 数据类别 | 本批数量 | 识别依据 |"
+    yield "| --- | ---: | --- |"
+    for item in profile["categories"]:
+        yield f"| {item['label']} | {item['count']:,} {item['unit']} | {item['source']} |"
+    yield ""
+
+
 def markdown(basis, *, links=True):
     """All labels, URLs and units come from the packaged catalog, never a file name."""
     yield f"**{basis['scene']} · {basis['item']}**　{basis['conclusion']}"
@@ -142,6 +157,12 @@ def markdown(basis, *, links=True):
     citation = f"[{title}]({basis['url']})" if links else title
     yield f"依据为{citation}。规则包 `{basis['edition']}`。"
     yield ""
+    if basis.get("observations"):
+        for item in basis["observations"]:
+            value = item["value"]
+            text = f"{value:,} 像素" if value is not None else "未检出，不推定为零"
+            yield f"- {item.get('method') or '本轮检测'} · {item['label']} · {text}"
+        yield ""
     if basis["rows"]:
         yield "| 条件 | 判定依据 | 本次事实 | 结果 |"
         yield "| --- | --- | --- | --- |"
@@ -163,3 +184,5 @@ def markdown(basis, *, links=True):
         yield f"- 待补证 · {rules} · {q['owner']} · {q['question']} {q['proof']}。"
     if basis["questions"]:
         yield ""
+    for additional in basis.get("additional", []):
+        yield from markdown(additional, links=links)

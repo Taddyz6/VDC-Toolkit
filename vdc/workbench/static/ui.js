@@ -280,7 +280,7 @@ export function upload(data, progress, fieldsOnly = false) {
     };
     xhr.onload = () => {
       checkSession(xhr.status, xhr.response?.error);
-      xhr.status === (fieldsOnly ? 200 : 202)
+      xhr.status === (fieldsOnly ? 200 : 202) || (xhr.status === 200 && xhr.response?.field_review?.proposal)
         ? resolve(xhr.response)
         : reject(Error(xhr.response?.error || "提交失败，请检查上传大小和文件格式。"));
     };

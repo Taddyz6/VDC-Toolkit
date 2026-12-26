@@ -163,6 +163,37 @@ class HttpTests(unittest.TestCase):
             self.signin(account)
             self.assertEqual(check().status_code, 403)
 
+    def test_direct_intake_returns_only_the_ambiguous_field_for_confirmation(self):
+        raw = EXAMPLE.replace("车架号".encode(), b"vehicle_id")
+        before = list(self.board.root.iterdir())
+
+        def submit(data=raw, **options):
+            return self.post(
+                "/api/tasks",
+                data={
+                    "config": json.dumps({**service(), **options}),
+                    "sheet": (io.BytesIO(data), "private.csv"),
+                },
+            )
+
+        self.assertEqual(submit(authorized=False).status_code, 400)
+        review = submit()
+        self.assertEqual(review.status_code, 200)
+        self.assertNotIn("id", review.json)
+        self.assertNotRegex(review.text, "private|199000|ZZZ900|示例市")
+        field = review.json["field_review"]
+        self.assertEqual(field["status"], "NEEDS_REVIEW")
+        self.assertEqual(field["proposal"]["column"], 2)
+        self.assertEqual(field["issue_count"], 1)
+        self.assertEqual(before, list(self.board.root.iterdir()))
+        self.assertEqual(self.get("/api/tasks").json["tasks"], [])
+        changed = raw.replace(b"Test-A", b"Test-C")
+        self.assertEqual(submit(changed, vin_definition=field["proposal"]).status_code, 400)
+        created = submit(vin_definition=field["proposal"])
+        self.assertEqual(created.status_code, 202)
+        self.board.wait(created.json["id"], 10)
+        self.assertEqual(self.get("/api/tasks/" + created.json["id"]).json["state"], "SCOPE")
+
     def test_origin_token_host_and_static_boundaries(self):
         self.assertEqual(self.shell.status_code, 200)
         self.assertIn("no-store", self.shell.headers["Cache-Control"])
@@ -252,11 +283,52 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.get(poll).json, {"tasks": [], "current": None})
         self.assertEqual(self.get(detail).status_code, 404)
 
+    def test_upload_defaults_to_automatic_when_opa_available_with_explicit_opt_out(self):
+        for enabled in (self.web.status["rules"], False):
+            self.web.status["rules"] = enabled
+            response = self.post(
+                "/api/tasks",
+                data={"config": json.dumps(service()), "sheet": (io.BytesIO(EXAMPLE), "auto.csv")},
+            )
+            self.assertEqual(response.status_code, 202)
+            key = response.json["id"]
+            self.board.wait(key, 10)
+            item = self.get("/api/tasks/" + key).json
+            self.assertEqual(item["rules"], enabled)
+            self.assertEqual(item["plan"]["classification"]["kind"], "service")
+            if enabled:
+                self.assertEqual(item["plan"]["grading_scope"]["item"], "原始 VIN")
+            else:
+                self.assertNotIn("grading_scope", item["plan"])
+
+    def test_generic_file_upload_routes_one_kind_but_never_bypasses_content_checks(self):
+        config = {**service(), "kind": "auto"}
+
+        def post(body, name):
+            return self.post(
+                "/api/tasks", data={"config": json.dumps(config), "file": (io.BytesIO(body), name)}
+            )
+
+        success = post(EXAMPLE, "private.CSV")
+        self.assertEqual(success.status_code, 202)
+        self.assertEqual(success.json["kind"], "service")
+        self.assertEqual(post(b"bad", "private.csv").status_code, 400)
+        self.assertEqual(post(EXAMPLE, "private.exe").status_code, 400)
+        self.assertNotIn("private", str(self.get("/api/tasks").json))
+        bad = self.post(
+            "/api/tasks",
+            data={
+                "config": json.dumps(config),
+                "file": [(io.BytesIO(EXAMPLE), "private.csv"), (io.BytesIO(b"x"), "private.jpg")],
+            },
+        )
+        self.assertEqual(bad.status_code, 400)
+
     def test_real_http_contract_and_safe_failures(self):
         response = self.post(
             "/api/tasks",
             data={
-                "config": json.dumps(service()),
+                "config": json.dumps(service() | {"rules": False}),
                 "sheet": (io.BytesIO(EXAMPLE), "../../sensitive.csv"),
             },
         )

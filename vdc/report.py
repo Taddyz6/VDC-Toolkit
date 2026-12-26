@@ -2,6 +2,7 @@
 
 from .assessment import follow_up
 from .files import TABLES
+from .grading.explain import classification_rows
 from .grading.explain import markdown as grading_rows
 from .service.catalog import ACTION_NAMES, LABELS, TABLE_NAMES, target
 from .service.schema import NECESSITY
@@ -326,7 +327,7 @@ def report(manifest: dict, digest: str) -> bytes:
         lines.insert(
             4, f"任务 `{scope['job_id']}` · 复现同一车辆的车机重启，保留跨表关联及相对时间。\n"
         )
-    lines += ["", "## 规则与人工复核", ""]
+    lines += ["", *classification_rows(manifest.get("classification")), "## 规则与人工复核", ""]
     if manifest["holds"]:
         lines += ["暂停原因：" + "、".join(manifest["holds"]), ""]
     if manifest.get("grading"):

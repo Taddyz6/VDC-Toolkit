@@ -25,7 +25,7 @@ import {
 } from "./ui.js";
 import { viewer } from "./review.js";
 import { basisView } from "./grading.js";
-import { control, read } from "./facts.js";
+import { classification, supplements, observedPixels } from "./evidence.js";
 import { declaredVin, fieldEvidence } from "./fields.js";
 import { inspection, loadedText, positionText } from "./inspection.js";
 
@@ -166,7 +166,13 @@ function decision(t, ctx, reader = null) {
   const comment = input("选填，请勿粘贴原始数据");
   comment.maxLength = 200;
   const checks = scope
-    ? [tick("已核对本批用途、数据范围、逐项必要性与处理方式。")]
+    ? [
+        tick(
+          t.rules
+            ? "已核对本批用途、分类和分级范围、逐项必要性与处理方式。"
+            : "已核对本批用途、数据范围、逐项必要性与处理方式。",
+        ),
+      ]
     : t.checks.map((k) => tick(checkNames[k]));
   const vin = scope && declaredVin(t.plan)?.vin_definition;
   if (vin)
@@ -343,12 +349,14 @@ function planned(t, ctx) {
         : null,
     ),
   );
-  if (p.grading_scope) {
-    const info = p.grading_scope,
-      labels = [];
+  if (p.classification) box.append(classification(p.classification));
+  const scopes = p.grading_scope ? [p.grading_scope, ...(p.grading_scope.additional || [])] : [];
+  for (const info of scopes) {
+    const labels = [];
     for (const [key, title] of [
       ["direct", "申报事实"],
       ["derived", "汇总台账"],
+      ["measured", "确认统计范围后按本批原件计算"],
       ["copy", "副本单独核实"],
     ]) {
       if (info[key]?.length) labels.push(el("p", "", title + " · " + info[key].join("、")));
@@ -357,7 +365,11 @@ function planned(t, ctx) {
       el(
         "div",
         "grade-evidence",
-        el("strong", "", "分级范围 · " + info.scene + " · " + info.item),
+        el(
+          "strong",
+          "",
+          (p.grading_scope.automatic ? "自动匹配 · " : "分级范围 · ") + info.scene + " · " + info.item,
+        ),
         el("p", "", info.reference),
         ...labels,
       ),
@@ -515,8 +527,13 @@ function rules(t, ctx) {
   );
   if (t.grading?.source) {
     box.append(el("p", "note", t.grading.source.limits));
-    for (const k of ["source", "candidate"])
-      if (t.grading[k]) box.append(basisView(t.grading[k], contents[k] + "分级依据"));
+    for (const k of ["source", "candidate"]) {
+      const basis = t.grading[k];
+      if (!basis) continue;
+      if (basis.observations) box.append(observedPixels(basis, contents[k]));
+      for (const item of [basis, ...(basis.additional || [])])
+        box.append(basisView(item, contents[k] + "分级依据"));
+    }
   }
   if (rows.some((r) => r[2] !== "—"))
     box.append(
@@ -526,67 +543,7 @@ function rules(t, ctx) {
         "amber",
       ),
     );
-  if (!t.questions.length) return box;
-  const inputs = [],
-    allowed = t.allowed.includes("supplement");
-  for (const q of t.questions) {
-    const n = q.type ? control(q.type) : null;
-    const owner = q.owner + " · " + q.channels.map((c) => contents[c]).join(" / ");
-    if (n) {
-      n.disabled = !allowed;
-      inputs.push([n, q]);
-      n.setAttribute("aria-label", owner + " · " + q.question);
-    }
-    box.append(
-      el(
-        "div",
-        "question" + (q.type === "scope" ? " scope-question" : ""),
-        el(
-          "div",
-          "grow",
-          el("strong", "", owner + (q.rules.length ? " · " + q.rules.join("、") : "")),
-          el("p", "", q.question),
-          el("p", "muted", q.proof),
-        ),
-        n || el("span", "muted", "需专项核查"),
-      ),
-    );
-  }
-  if (inputs.length && allowed)
-    box.append(
-      button(
-        "补充已核实事实",
-        () => {
-          const facts = {};
-          let pixels = false;
-          for (const [n, q] of inputs) {
-            const value = read(n, q.type);
-            if (value !== null) {
-              facts[q.key] = value;
-              pixels ||= q.pixel;
-            }
-          }
-          if (!Object.keys(facts).length) throw Error("请至少提供一项已核实的事实。");
-          const confirm = tick("已按原始尺度核实车外真实目标，并完整检查对应的原件或副本。未检出不视为零。");
-          modal(
-            "确认补充事实",
-            el(
-              "div",
-              "stack",
-              el("p", "muted", "填报账号 · " + ctx.status.me.id),
-              el("p", "", "仅填报已核实的事实。提交后创建新版本，并重新核对范围。"),
-              pixels ? confirm.box : null,
-            ),
-            "提交并重新预检",
-            () => {
-              if (pixels && !confirm.i.checked) throw Error("请先确认核查范围、真实目标和像素尺度。");
-              return ctx.act(t, "supplement", pixels ? { facts, pixels_confirmed: true } : { facts });
-            },
-          );
-        },
-        "outline",
-      ),
-    );
+  if (t.questions.length) box.append(supplements(t, ctx));
   return box;
 }
 function ledger(t) {
@@ -677,6 +634,7 @@ function history(t, ctx) {
     else if (e.opened)
       more.push("历史版本已打开 " + e.opened.length + (t.kind === "service" ? " 张表" : " 份影像"));
     if (e.checks) more.push("已核对 " + e.checks.map((k) => checkNames[k]).join("、"));
+    if (e.measured) more.push("确认统计范围后计算 " + e.measured.length + " 项");
     if (e.row) more.push("工单第 " + e.row + " 行 · " + label(e.label));
     if (e.asset || e.table)
       more.push(
@@ -684,7 +642,7 @@ function history(t, ctx) {
           (e.start != null ? " · 从第 " + (e.start + 1) + (e.asset ? " 帧" : " 行") + "开始" : ""),
       );
     if (e.edits) more.push(e.edits + " 处补框");
-    if (e.fields) more.push("已补 " + e.fields.length + " 项台账事实");
+    if (e.fields?.length) more.push("已补 " + e.fields.length + " 项事实");
     if (e.seal) more.push("范围摘要 " + e.seal.slice(0, 12));
     if (e.outputs) {
       const items = Array.isArray(e.outputs) ? e.outputs : Object.values(e.outputs).flat();
@@ -831,6 +789,7 @@ function summary(t, ctx) {
     service = t.kind === "service";
   if (!s) return null;
   const elms = el("div", "summary");
+  if (t.plan.classification) elms.append(classification(t.plan.classification, t));
   if (service) {
     const u = t.evidence.utility;
     elms.append(

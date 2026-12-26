@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, read_job
-from ..grading.task import configure, scope_info
+from ..files import SAFE_ID, TABLES, as_json, csv_bytes, csv_rows, hashes, read_job
+from ..grading.automatic import plan_for
+from ..grading.observations import media_profile
+from ..grading.task import configure
 from ..media.contract import FORMATS
 from ..service.classify import classify
 from ..service.preflight import analyze_tables, inspect_job
@@ -36,6 +38,24 @@ class Upload:
     @property
     def extension(self):
         return Path(self.name).suffix.lower()
+
+
+def route_upload(config, files):
+    """Choose a parser, never a legal scene. Preflight still validates the entire file."""
+    if config.get("kind", "auto") != "auto":
+        return
+    formats = {"service": {".csv"}, **FORMATS}
+    kinds = [
+        kind
+        for kind, extensions in formats.items()
+        if files and all(file.extension in extensions for file in files)
+    ]
+    if len(kinds) != 1:
+        raise ValueError("请分开上传工单、图片和视频，使用支持的文件格式。")
+    kind = config["kind"] = kinds[0]
+    for file in files:
+        if file.field == "file":
+            file.field = "sheet" if kind == "service" else "media"
 
 
 def actor_id(value):
@@ -175,6 +195,10 @@ def inspect_fields(config: dict, files: list[Upload]) -> dict:
         profile["issues"] = issues
         if not issues:
             profile["linked"] = len(set(data.order_vehicles.values()))
+    return _field_summary(profile)
+
+
+def _field_summary(profile):
     issues = profile["issues"]
     return {
         **profile,
@@ -184,13 +208,20 @@ def inspect_fields(config: dict, files: list[Upload]) -> dict:
     }
 
 
+class FieldClarification(ValueError):
+    """A single unresolved vehicle key. No task or source file has been saved."""
+
+    def __init__(self, profile):
+        self.profile = _field_summary(profile)
+        pos = profile["proposal"]["column"]
+        super().__init__(f"合并工单第 {pos} 列的车辆键有歧义，请核对来源定义。")
+
+
 def _service(source, config, files):
     job, tables, profile = _prepare_service(config, files)
     if not job:
-        if proposal := profile.get("proposal"):
-            raise ValueError(
-                f"合并工单第 {proposal['column']} 列的车辆键有歧义，请先点击“检查字段”并核对来源定义。"
-            )
+        if profile.get("proposal"):
+            raise FieldClarification(profile)
         raise ValueError(profile["issues"][0])
     for table, body in tables.items():
         (source / (table + ".csv")).write_bytes(body)
@@ -273,13 +304,13 @@ def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
 
 def preflight(path, progress=None):
     job, files = read_job(path)
-    grading = {"grading_scope": scope_info(job)} if "rule_facts" in job else {}
+    sums = hashes(files) if job.get("auto_grade") or len(job.get("inputs", [])) > 1 else {}
     if "inputs" not in job:
-        report = inspect_job(path, notes=True)
+        report = inspect_job(path, notes=True, classify_batch=True)
         layout = layout_for(job)
         preview = report.get("notes", {})
         return {
-            **grading,
+            **plan_for(job, report.get("classification"), sums),
             "counts": report["counts"],
             "linked": report["linked_vehicles"],
             "columns": report["columns"],
@@ -306,7 +337,7 @@ def preflight(path, progress=None):
                     progress("inspect", count)
         assets.append({"id": key, "frames": n, **shape, "inventory": info})
     return {
-        **grading,
+        **plan_for(job, media_profile(job["inputs"][0]["type"], assets, sums), sums),
         "counts": {"frames": count, "assets": len(assets)},
         "assets": assets,
         "outputs": job["retain"],

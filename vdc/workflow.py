@@ -19,6 +19,8 @@ from .files import (
     read_job,
     sha,
 )
+from .grading.automatic import combine, explain_observations, scopes
+from .grading.observations import media_profile
 from .grading.task import enrich, verify_copy
 from .media.models import DEFAULT_DIR
 from .policy import evaluate
@@ -38,34 +40,51 @@ from .revisions import (
 )
 from .service import approvals
 from .service.catalog import trace
-from .service.preflight import load_job_tables
+from .service.preflight import classify_orders, load_job_tables
 from .service.reconcile import compare
 from .service.scope import RECORD, assess, require_match
 from .service.transform import transform
 from .storage import publish, retire_reviews, transaction
 
 
-def _assessment(folder, job, opa, *, candidate=False, observations=(), decision=None):
-    observed = {}
+def _assessment(folder, jobs, opa, *, candidate=False, observations=(), decision=None):
+    observed, methods = {}, {}
     for item in observations:
         for key, value in item["observed"].items():
-            observed[key] = max(observed.get(key, 0), value)
-    facts = facts_for(job, candidate=candidate, observed=observed)
-    if decision is None and facts is not None:
-        decision = evaluate(facts, opa=opa, explain=True)
-    basis = (decision or {}).get("basis")
-    if basis:
-        enrich(basis, job, facts, observed, candidate)
-        decision = {k: decision[k] for k in ("state", "hits", "missing")}
+            if key not in observed or value > observed[key]:
+                observed[key] = value
+                methods[key] = "副本回读" if candidate else "原件检测"
+                if item.get("manual", {}).get(key) == value:
+                    methods[key] = "人工补框"
+    inputs, decisions, bases = [], [], []
+    for i, job in enumerate(jobs):
+        facts = facts_for(job, candidate=candidate, observed=observed)
+        inputs.append(facts)
+        result = decision if not i else None
+        if result is None and facts is not None:
+            result = evaluate(facts, opa=opa, explain=True)
+        if basis := (result or {}).get("basis"):
+            enrich(basis, job, facts, observed, candidate, methods)
+            explain_observations(basis, job, observed, methods)
+            bases.append(basis)
+            result = {k: result[k] for k in ("state", "hits", "missing")}
+        decisions.append(result)
+    decision = combine(decisions)
+    basis = bases[0] if bases else None
+    if len(jobs) > 1:
+        if len(bases) != len(jobs):
+            raise ValueError("自动分级缺少相应数据项的判断依据。")
+        basis["additional"] = bases[1:]
     suffix = "candidate" if candidate else "source"
     document(
         folder,
         "facts." + suffix,
         {
-            "facts": facts,
+            "facts": inputs[0],
+            **({"additional": inputs[1:]} if len(inputs) > 1 else {}),
             "observed": observed,
-            "source_batch": job.get("source_batch"),
-            "purpose": job["purpose"],
+            "source_batch": jobs[0].get("source_batch"),
+            "purpose": jobs[0]["purpose"],
         },
     )
     document(
@@ -75,7 +94,7 @@ def _assessment(folder, job, opa, *, candidate=False, observations=(), decision=
             "decision": decision,
             **({"basis": basis} if basis else {}),
             "follow_up": follow_up(decision),
-            "scope": "internal_review" if "inputs" in job else "service_review",
+            "scope": "internal_review" if "inputs" in jobs[0] else "service_review",
         },
     )
     return decision, basis
@@ -110,10 +129,10 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
     out = folder / "candidate"
     out.mkdir(mode=0o700)
     plan = {"purpose": job["purpose"], "sources": sums, "corrections": job.get("corrections", [])}
+    classification = None
     if model is None:
         if progress:
             progress("transform", 0)
-        initial, source_grade = _assessment(folder, job, opa, decision=initial)
         plan["note_profile"] = job.get("note_profile", "standard")
         document(
             folder,
@@ -129,6 +148,10 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
             profile=plan["note_profile"],
         )
         stats["note_profile"] = plan["note_profile"]
+        if "auto_grade" in job:
+            classification = classify_orders(data, job, evidence=evidence)
+        jobs = scopes(job, classification, sums)
+        initial, source_grade = _assessment(folder, jobs, opa, decision=initial)
         if outputs.keys() != set(FILENAMES):
             raise ValueError("工单候选文件与任务范围不符。")
         for name, payload in outputs.items():
@@ -144,7 +167,7 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         document(folder, "scope-check", comparison)
         document(folder, "catalog", trace(data, comparison))
         stats.update({k: v for k, v in comparison.items() if k != "issues"})
-        final, copy_grade = _assessment(folder, job, opa, candidate=True)
+        final, copy_grade = _assessment(folder, jobs, opa, candidate=True)
     else:
         from .media.pipeline import observations, render, scan
 
@@ -154,8 +177,11 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         }
         if {a["output"] for a in assets} != planned or len(assets) != len(planned):
             raise ValueError("影像资产清单与任务范围不符。")
+        if "auto_grade" in job:
+            classification = media_profile(job["inputs"][0]["type"], assets, sums)
+        jobs = scopes(job, classification, sums)
         initial, source_grade = _assessment(
-            folder, job, opa, observations=observations(job, assets)
+            folder, jobs, opa, observations=observations(job, assets)
         )
         document(
             folder,
@@ -176,7 +202,7 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         if {p.name for p in out.iterdir()} != planned:
             raise ValueError("影像候选文件与任务范围不符。")
         final, copy_grade = _assessment(
-            folder, job, opa, candidate=True, observations=checks.values()
+            folder, jobs, opa, candidate=True, observations=checks.values()
         )
     output_digests = {p.name: file_digest(p) for p in out.iterdir()}
     verify_copy(job, output_digests)
@@ -210,6 +236,7 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         "order": [a["asset_id"] for a in job.get("inputs", [])],
         "sources": sums,
         "outputs": output_digests,
+        **({"classification": classification} if classification else {}),
         **(
             {"grading": {"source": source_grade, "candidate": copy_grade}}
             if source_grade and copy_grade
@@ -263,10 +290,14 @@ def run(
                 observe_scope(task, db)
         assessment = assess(job, sources.get(RECORD), data)
         require_match(assessment)
-    source_facts = facts_for(job, candidate=False)
-    rules = source_facts is not None
+    source_facts = None if "auto_grade" in job else facts_for(job, candidate=False)
+    rules = source_facts is not None or "auto_grade" in job
     rule_hash = _rule_hash() if rules else None
-    initial = evaluate(source_facts, opa=opa, explain=True) if model is None and rules else None
+    initial = (
+        evaluate(source_facts, opa=opa, explain=True)
+        if model is None and source_facts is not None
+        else None
+    )
     scope = sha(
         as_json(
             {

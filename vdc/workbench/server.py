@@ -21,7 +21,7 @@ from ..grading.task import SERVICE_ITEMS
 from ..media.models import prepare
 from .access import Denied, Hidden, Roster
 from .board import Board
-from .intake import ITEMS, MAX_UPLOAD, MIB, Upload, inspect_fields
+from .intake import ITEMS, MAX_UPLOAD, MIB, FieldClarification, Upload, inspect_fields, route_upload
 from .login import Logins, Unauthorized
 from .records import KEY, Conflict
 from .samples import example
@@ -37,6 +37,7 @@ ASSETS = {
     "/static/fields.js": ("fields.js", "text/javascript"),
     "/static/grading.js": ("grading.js", "text/javascript"),
     "/static/facts.js": ("facts.js", "text/javascript"),
+    "/static/evidence.js": ("evidence.js", "text/javascript"),
     "/static/workflow.js": ("workflow.js", "text/javascript"),
     "/static/review.js": ("review.js", "text/javascript"),
     "/static/inspection.js": ("inspection.js", "text/javascript"),
@@ -126,12 +127,18 @@ class Web:
         uploads = [Upload(k, f.filename or "", f.stream) for k, f in req.files.items(multi=True)]
         if fields_only:
             return reply(inspect_fields(config, uploads))
+        route_upload(config, uploads)
+        config.setdefault("rules", self.status["rules"])
         parent = config.pop("parent", None)
         if config.get("rules") and not self.status["rules"]:
             return error(400, "未检测到本机 OPA，不能执行规则核对。")
         if config.get("kind") in ("image", "video") and not self.status["media"]:
             return error(400, "请核对本机影像组件和两份离线权重。")
-        return reply(self.board.submit(config, uploads, parent=parent, user=user), 202)
+        try:
+            task = self.board.submit(config, uploads, parent=parent, user=user)
+        except FieldClarification as inquiry:
+            return reply({"field_review": inquiry.profile})
+        return reply(task, 202)
 
     def _require_applicant(self, user):
         if self.board.roster.identity(user)["role"] != "applicant":

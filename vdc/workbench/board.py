@@ -14,7 +14,7 @@ from . import coverage
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import internal_report
 from .fields import matches_declaration, vin_column
-from .intake import create, preflight
+from .intake import create, preflight, route_upload
 from .records import ACTIVE, KEY, REASONS, VISIBLE, Card, Conflict, check_for, lease, now
 from .review import amend, fingerprint, preview, verified
 from .worker import Changed, Worker, check_scope, next_state
@@ -130,6 +130,8 @@ class Board:
             raise Denied
         config = config.copy()
         handlers = self.roster.route(user, config)
+        route_upload(config, files)
+        config.setdefault("rules", bool(shutil.which(self.worker.opa)))
         config["actor"] = user
         if parent is not None:
             previous = self._lookup(parent)
@@ -420,7 +422,8 @@ class Board:
             raise Conflict("版本核验未通过。")
         generation = m["generation"] + 1
         dest = card.job.parent / f"job-{generation}.json"
-        amend(card.engine, m, card.job, dest, action, args, result.get("questions", []))
+        offer = result.get("batch_offer")
+        amend(card.engine, m, card.job, dest, action, args, result.get("questions", []), offer)
         info = {"previous": m["revision"]}
         prior = {
             "generation": m["generation"],
@@ -432,6 +435,8 @@ class Board:
             info["removed"] = sorted(args["omit"])
         elif action == "supplement":
             info["fields"] = sorted(args["facts"])
+            if args.get("use_batch"):
+                info["measured"] = offer["fields"]
         elif m["kind"] == "service":
             info.update(row=args["row"], label=args["label"])
         else:

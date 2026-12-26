@@ -1345,8 +1345,123 @@ p.note {
 .question select {
   width: 138px;
 }
-.section > button {
+.section > button,
+.supplements > button {
   margin-top: 14px;
+}
+.classification,
+.batch-offer {
+  margin: 13px 0;
+  padding: 14px 16px;
+  background: #f6f9fe;
+  border: 1px solid #dbe6f5;
+  border-radius: 11px;
+  font-size: 13px;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+.classification strong,
+.batch-offer strong {
+  color: var(--navy);
+  font-size: 14px;
+}
+.class-tags,
+.observed-pixels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 9px 0;
+  gap: 6px;
+}
+.class-tags span,
+.observed-pixels span {
+  padding: 2px 9px;
+  border-radius: 6px;
+  color: #24509f;
+  background: #e6efff;
+  font-size: 12px;
+}
+.observed-pixels {
+  font-size: 13px;
+  gap: 8px;
+  margin: 16px 0 6px;
+}
+.observed-pixels span {
+  color: #16605f;
+  background: #e5f6f3;
+}
+.class-counts summary,
+.advanced-scope summary,
+.question-guide summary {
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 13px;
+}
+.class-counts summary,
+.batch-offer .tick,
+.advanced-scope .field {
+  margin-top: 8px;
+}
+.advanced-scope .field {
+  margin-bottom: 12px;
+}
+.supplements {
+  padding-top: 17px;
+}
+.batch-offer {
+  border-color: #bee1df;
+  background: #f3fbfa;
+}
+.batch-offer .tick {
+  align-items: flex-start;
+}
+.question-group h4 {
+  margin-top: 15px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  background: #f4f7fc;
+  color: var(--navy);
+}
+.question-guide summary {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.question input,
+.question select {
+  flex-shrink: 0;
+}
+.answers {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.answer {
+  display: grid;
+  gap: 4px;
+  color: var(--soft);
+  font-size: 12px;
+  min-width: 0;
+}
+.answer input,
+.answer select {
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .question {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .answers {
+    width: 100%;
+  }
+  .answer {
+    flex: 1;
+  }
+  .answer input[type="number"],
+  .answer select {
+    width: 100%;
+  }
 }
 .stack,
 .help {

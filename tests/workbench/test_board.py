@@ -19,10 +19,18 @@ from .test_intake import sheet
 
 
 def service(**opts):
-    return {"kind": "service", "authorized": True, "business": "biz", "compliance": "legal", **opts}
+    # Exercise the internal-only path independently of local OPA availability.
+    return {
+        "kind": "service",
+        "authorized": True,
+        "business": "biz",
+        "compliance": "legal",
+        "rules": False,
+        **opts,
+    }
 
 
-class BoardTests(unittest.TestCase):
+class BoardCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -72,6 +80,8 @@ class BoardTests(unittest.TestCase):
         for table in ("vehicles", "faults"):
             self.action("preview", role, table=table)
 
+
+class BoardTests(BoardCase):
     def test_declared_vin_requires_separate_verification_and_is_auditable(self):
         from vdc.workbench.intake import inspect_fields
 
@@ -551,7 +561,7 @@ class BoardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("opa"), "OPA optional")
     def test_unconfirmed_service_does_not_presume_vehicle_scene(self):
-        plan = self.new(service(rules=True))
+        plan = self.new(service(rules=True, rule_scope="pending"))
         self.assertIn("待核实", plan["plan"]["grading_scope"]["scene"])
         value = self.run_job()
         self.assertEqual(value["state"], "HOLD")

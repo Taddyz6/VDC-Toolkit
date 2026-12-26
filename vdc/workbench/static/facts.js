@@ -13,6 +13,7 @@ const modes = {
   ],
 };
 export const serviceOptions = {
+  auto: "自动匹配 · VIN 与个人信息线索",
   pending: "范围待核实，稍后补充",
   vehicle: "联网运行 · 车辆数据（VIN）",
   domestic_pi: "试行规定 · 个人信息规模",
@@ -223,15 +224,18 @@ export function factEditor(catalog, scene, item, { initial = {}, task = false, d
   };
 }
 
-// Task inputs are explicitly scoped to one data item. A changed file or scene
-// discards the old evidence, so counts cannot migrate to a different batch.
+// A changed file or scene discards the old evidence. The normal intake
+// collects no per-rule facts before validated observations become available.
 export function taskFacts(catalog, enabled, kind, scene) {
   const box = el("div", "task-grading");
   const service = kind === "service",
     scope = select(serviceOptions);
   const body = el("div");
-  if (service) box.append(field("工单分级范围", scope));
-  box.append(body);
+  const advanced = el("details", "advanced-scope", el("summary", "", "调整核对范围或提供台账"));
+  if (service) {
+    advanced.append(field("工单分级范围", scope), body);
+    box.append(advanced);
+  } else box.append(body);
   let editor;
   function refresh() {
     box.hidden = !enabled.checked;
@@ -239,6 +243,19 @@ export function taskFacts(catalog, enabled, kind, scene) {
     body.replaceChildren();
     if (box.hidden || !catalog) return;
     const name = service ? scope.value : scene.value;
+    if (service)
+      advanced.firstChild.textContent =
+        name === "auto" ? "按工单内容自动匹配 · 调整范围或提供台账" : serviceOptions[name] + " · 调整";
+    if (name === "auto") {
+      body.append(
+        el(
+          "p",
+          "muted",
+          "按实际车辆键匹配 VIN 条件。字段或备注含个人信息线索时，另核主体规模。选择单项仅核对指定范围。",
+        ),
+      );
+      return;
+    }
     const item = service ? catalog.service_items[name] : catalog.media_items[name]?.[kind];
     if (!item) {
       body.append(
@@ -268,7 +285,8 @@ export function taskFacts(catalog, enabled, kind, scene) {
   }
   scope.onchange = scene.onchange = enabled.onchange = refresh;
   function reset() {
-    scope.value = "pending";
+    scope.value = "auto";
+    advanced.open = false;
     refresh();
   }
   return {

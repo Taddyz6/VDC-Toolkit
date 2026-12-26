@@ -21,6 +21,7 @@ import {
 } from "./ui.js";
 import { alertController } from "./alerts.js";
 import { scalePage } from "./scale.js";
+import { refreshTaskReview } from "./task-scale.js";
 import { intake } from "./intake.js";
 import { gradingPage } from "./grading.js";
 import { workflow, progress } from "./workflow.js";
@@ -37,7 +38,7 @@ let list = [],
   fromAudit = false,
   showAudit = null,
   busy = false;
-const ctx = { status: null, open, create, view, act, load };
+const ctx = { status: null, open, openCase, create, view, act, load };
 const isApplicant = () => ctx.status?.me.role === "applicant";
 function sidebar() {
   const groups = {
@@ -89,6 +90,10 @@ function sidebar() {
     if (scale) b.classList.add("scale-card");
     b.setAttribute("aria-pressed", String(selection === m.id));
     const line = el("div", "between", el("strong", "", title(m)), badge(m));
+    const changed = el("time", "", fmt(m.updated));
+    changed.dateTime = m.updated;
+    changed.title = "最近更新 · " + fmt(m.updated, true) + "（北京时间）";
+    changed.setAttribute("aria-label", changed.title);
     b.append(
       el("span", "tile " + m.kind, icon(scale ? "info" : m.kind)),
       el(
@@ -109,7 +114,7 @@ function sidebar() {
           "div",
           "between muted meta2",
           el("span", "", scale ? idLabel(m) : idLabel(m) + " · V" + m.generation),
-          el("time", "", fmt(m.updated)),
+          changed,
         ),
       ),
     );
@@ -315,6 +320,8 @@ function view(t, tab = null) {
             if (task?.id === src.id && task.seq === src.seq && task.revision === src.revision) {
               const field = $("desk").querySelector(".approvals input");
               if (field) field.value = src.comment;
+              const links = $("desk").querySelector(".linked-list");
+              if (links && src.expanded) links.open = true;
             }
           }
         : null,
@@ -323,6 +330,22 @@ function view(t, tab = null) {
   workflow(t, ctx, tab);
   alerts.attach(t);
   paintGate(t);
+}
+
+function openCase(caseId) {
+  if (task && ["COMPLIANCE", "REVIEWED", "ARCHIVED"].includes(task.state)) {
+    const field = $("desk").querySelector(".approvals input");
+    originTask = {
+      caseId,
+      id: task.id,
+      seq: task.seq,
+      revision: task.revision,
+      viewer: !!field,
+      comment: field?.value || "",
+      expanded: !!$("desk").querySelector(".linked-list[open]"),
+    };
+  } else originTask = null;
+  return open(caseId);
 }
 
 function caseLink(group, key) {
@@ -343,25 +366,7 @@ function caseLink(group, key) {
       : match.state === "SCALE_MATERIAL"
         ? "查看补件进度"
         : "办理预警";
-  return button(
-    text,
-    () => {
-      if (task?.state === "COMPLIANCE") {
-        const field = $("desk").querySelector(".approvals input");
-        originTask = {
-          caseId: match.id,
-          id: task.id,
-          seq: task.seq,
-          revision: task.revision,
-          viewer: !!field,
-          comment: field?.value || "",
-        };
-      } else originTask = null;
-      return open(match.id);
-    },
-    "link case-link",
-    "right",
-  );
+  return button(text, () => openCase(match.id), "link case-link", "right");
 }
 function paintGate(t) {
   if (!t?.scale_gate || task !== t) return;
@@ -428,6 +433,8 @@ async function act(m, action, data) {
         view(current);
       else if (current?.scale_gate && task === m) {
         m.scale_gate = current.scale_gate;
+        m.scale_review = current.scale_review;
+        refreshTaskReview(m, ctx);
         paintGate(m);
       }
     }
@@ -478,7 +485,12 @@ async function load(force = false) {
       const query = watching
         ? "?current=" + encodeURIComponent(selection) + "&after=" + (force ? 0 : task.seq)
         : "";
-      const { tasks: updated, current, scale_gate: gate } = await request("tasks" + query);
+      const {
+        tasks: updated,
+        current,
+        scale_gate: gate,
+        scale_review: linked,
+      } = await request("tasks" + query);
       if (ticket !== refresh || stamp !== epoch) return;
       online(true);
       if (force || JSON.stringify(updated) !== JSON.stringify(list) || !$("filters").childElementCount) {
@@ -507,9 +519,19 @@ async function load(force = false) {
         if (current && current.id === selection && current.seq >= task.seq) {
           if ($("modal").open && !$("modal").dataset.working) $("modal").close();
           view(current);
-        } else if (gate && JSON.stringify(gate) !== JSON.stringify(task.scale_gate)) {
-          task.scale_gate = gate;
-          paintGate(task);
+        } else if ((gate || linked) && watching === task) {
+          if (gate && JSON.stringify(gate) !== JSON.stringify(task.scale_gate)) {
+            task.scale_gate = gate;
+            paintGate(task);
+          }
+          if (linked && JSON.stringify(linked) !== JSON.stringify(task.scale_review)) {
+            if (linked.unavailable || task.scale_review?.unavailable) {
+              await open(task.id);
+              return;
+            }
+            task.scale_review = linked;
+            refreshTaskReview(task, ctx);
+          }
         } else if (m.seq === task.seq && active(m)) progress(m);
       }
     } catch (e) {

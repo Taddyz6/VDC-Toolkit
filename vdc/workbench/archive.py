@@ -9,6 +9,7 @@ from ..grading.explain import classification_rows
 from ..grading.explain import markdown as grading_rows
 from ..report import field_rows
 from ..service.catalog import LABELS, TABLE_NAMES
+from . import scale_report
 from .records import Conflict
 
 TITLES = {"service": "车机重启复现", "image": "路测图片脱敏", "video": "路测视频脱敏"}
@@ -191,7 +192,72 @@ def _media(plan, result):
     yield "回读仍可能漏掉同一目标。路牌文字、地理位置及其他可关联线索需另行核实。"
 
 
-def internal_report(meta, result):
+OUTCOMES = {
+    "none": "未记录与本版本直接关联的预警",
+    "pending": "仍有未办结的关联预警",
+    "handled": "关联预警已处理",
+    "ended": "关联预警已自动结束，未作人工处置",
+    "mixed": "关联预警分别经人工处理或自动结束",
+    "legacy": "历史版本未留存关联明细，无法追溯当时的预警情况",
+    "restricted": "预警授权已变更，未展示原记录",
+}
+PHASES = {"approval": "合规通过时", "archive": "归档时"}
+
+
+def _point_text(point):
+    value = point["text"]
+    if point.get("at"):
+        value += " · " + scale_report.local(point["at"])[:19].replace("T", " ")
+    return f"{value}（预警版本 {point['seq']:d}）"
+
+
+def _scale_section(data, detailed):
+    yield "## 关联预警复核"
+    yield ""
+    required = data["approval"].get("required")
+    if required is True:
+        yield "合规通过前已完成同一授权范围、场景和批次类型的预警前置核验。"
+    elif required is False:
+        yield "合规通过时允许并行办理预警，单笔审批通过不代表预警已办结。"
+    else:
+        yield "原前置核验设置无法从当前可查记录中确认。"
+    yield ""
+    for key, title in PHASES.items():
+        yield f"- {title} · {OUTCOMES[data[key]['outcome']]}。"
+    yield ""
+    yield "仅记录当时已核验的关联情况。参与累计统计不代表本任务单独触发预警，后续变化不回写本报告。"
+    yield ""
+    if not detailed:
+        return
+    yield "### 受限附录 · 关联预警依据与处置"
+    yield ""
+    yield "仅供兼任本任务合规复核人和预警经办人的人员核对。以下时间均为北京时间。报告编号和摘要仅对应当时已生成的同版本单张报告。"
+    yield ""
+    for i, row in enumerate(data["items"], 1):
+        at = scale_report.local(row["triggered"])[:19].replace("T", " ")
+        yield f"#### {i}. {row['label']} · `{row['id']}`"
+        yield ""
+        yield f"- 首次触发 · {at}"
+        yield "- 触发依据 · " + row["basis"] + "。"
+        previous = None
+        for phase, title in PHASES.items():
+            point = row.get(phase)
+            if point is None:
+                yield f"- {title} · 未留存此项关联"
+            elif point == previous:
+                yield f"- {title} · 与合规通过时相同"
+            else:
+                yield f"- {title} · {_point_text(point)}"
+                if point.get("basis") and point["basis"] != row["basis"]:
+                    label = "处置依据" if "decision" in point else "追加触发依据"
+                    yield "  - " + label + " · " + point["basis"] + "。"
+                if ref := point.get("report"):
+                    yield f"  - 预警复核报告 `{ref['id']}` · SHA-256 `{ref['sha256']}`"
+            previous = point
+        yield ""
+
+
+def internal_report(meta, result, *, scale=None, detailed=False):
     """Render a verified, archived revision. Omit names, comments, row values and paths."""
     summary, plan = result["summary"], meta["plan"]
     archived = [e for e in meta["events"] if e["event"] == "archived"]
@@ -214,13 +280,15 @@ def internal_report(meta, result):
         kind_label = "演练批次" if plan["population"].get("exercise") else "正式批次"
         context = [
             (
-                f"企业 `{grant['org']}` · 企业授权范围 `{grant['scope']}` · "
-                f"申报部门 `{grant['department']}` · {kind_label}。"
+                f"企业 {scale_report.directory_code(grant['org'])} · 企业授权范围 {scale_report.directory_code(grant['scope'])} · "
+                f"申报部门 {scale_report.directory_code(grant['department'])} · {kind_label}。"
             ),
             "",
         ]
+    if bool(context) != bool(scale) or (detailed and not (scale and scale.get("items"))):
+        raise Conflict("缺少可供核验的本轮预警记录。")
     lines = [
-        f"# {TITLES[kind]} · 内部复核报告",
+        f"# {TITLES[kind]} · 内部复核报告" + ("（含受限预警附录）" if detailed else ""),
         "",
         f"任务 `{meta['id']}` · V{meta['generation']:d} · VDC Toolkit {__version__}",
         "",
@@ -253,6 +321,7 @@ def internal_report(meta, result):
         "",
         "规则仅核对已实现的条件。内部复核不能替代实际授权、匿名化认定或地理信息专项处理。",
         "",
+        *(_scale_section(scale, detailed) if scale else ()),
         "## 复核与整改记录",
         "",
         "| 版本 | 时间（UTC） | 环节或角色 | 处理结果 |",
@@ -280,7 +349,11 @@ def internal_report(meta, result):
         )
         lines.append(f"- 输入{name} SHA-256 `{item['sha256']}`")
     lines += ["", "摘要用于与本机记录核对。下载的副本不会随工作台清理或后续状态变化自动更新。"]
+    suffix = "-scale" if detailed else ""
+    markdown = "\n".join(lines) + "\n"
+    if len(markdown.encode("utf-8")) > scale_report.MAX_BYTES:
+        raise Conflict("内审报告过大，请先核对本机归档与关联预警。")
     return {
-        "filename": f"{meta['id']}-v{meta['generation']:d}-review.md",
-        "markdown": "\n".join(lines) + "\n",
+        "filename": f"{meta['id']}-v{meta['generation']:d}-review{suffix}.md",
+        "markdown": markdown,
     }

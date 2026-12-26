@@ -1,12 +1,15 @@
 """Local per-grant incident ledger. SQL projects inbox summaries without reading materials."""
 
 import sqlite3
+from contextlib import contextmanager
 from threading import RLock
 
 from ..files import as_json, parse_json, sha
 from . import scale_audit as audit
 from . import scale_review as review
+from . import task_scale
 from .access import Denied, Hidden
+from .organization import authorized
 from .records import Conflict
 
 _SCHEMA = """
@@ -87,7 +90,7 @@ class CaseStore:
         try:
             path.chmod(0o600)
             self.db.row_factory = sqlite3.Row
-            self.db.executescript(_SCHEMA + audit.SCHEMA)
+            self.db.executescript(_SCHEMA + audit.SCHEMA + task_scale.SCHEMA)
         except Exception:
             self.db.close()
             raise
@@ -122,7 +125,7 @@ class CaseStore:
             )
         audit.index(self.db, case, body)
 
-    def reconcile(self, overview, sources):
+    def reconcile(self, overview, sources, participants):
         day = overview["as_of"]
         current = {}
         for group in overview["groups"]:
@@ -132,7 +135,9 @@ class CaseStore:
                 scope = grant["id"]
                 binding = _binding(self.org, scope)
                 rows = self.db.execute(
-                    "SELECT * FROM scale_cases WHERE binding=? AND live=1", (binding,)
+                    "SELECT c.*, i.fingerprint AS indexed FROM scale_cases c "
+                    "LEFT JOIN scale_audit_index i ON c.id=i.id WHERE c.binding=? AND c.live=1",
+                    (binding,),
                 ).fetchall()
                 for row in rows:
                     case = _record(row)
@@ -140,11 +145,19 @@ class CaseStore:
                         raise Conflict("预警范围与索引不一致。")
                     key = (scope, row["scene"], bool(row["exercise"]), row["metric"], row["period"])
                     sample = current.pop(key, None)
+                    if row["indexed"] is None:
+                        audit.index(self.db, case, row["body"])
                     if review.observe(case, sample, sources.get(key[:3]), day):
+                        if row["indexed"] is not None and row["indexed"] != sha(row["body"]):
+                            raise Conflict(task_scale.MISMATCH)
                         self._save(case, previous=row["seq"])
+                    if case["live"] and sample["lines"]:
+                        task_scale.register(self.db, case, participants[key[:3]].get(key[3]))
             for key, sample in current.items():
                 if sample["lines"]:
-                    self._save(review.new_review(key, sample, sources[key[:3]]))
+                    case = review.new_review(key, sample, sources[key[:3]])
+                    self._save(case)
+                    task_scale.register(self.db, case, participants[key[:3]].get(key[3]))
 
     def _grant(self, row, user):
         if not row or row["binding"] not in self.bindings:
@@ -268,6 +281,43 @@ class CaseStore:
                 raise Conflict("匹配的预警记录已变化，请重新查询并核对后导出。")
             rows = audit.matches(self.db, bindings, filters)
             return audit.generate(self.db, user, self._verified_matches(rows, user), filters)
+
+    def _linked_case(self, row):
+        case = _record(row)
+        self._check_index(case, row["body"])
+        return case
+
+    def task_view(self, meta, user):
+        if user not in meta["handlers"].values() or not authorized(meta, self.org):
+            raise Hidden
+        scope = meta["authority"]["scope"]
+        grant = self.org.grants[scope]
+        detailed = user == meta["handlers"]["compliance"] == grant.alert_reviewer
+        with self.lock:
+            return task_scale.project(
+                self.db,
+                meta,
+                _binding(self.org, scope),
+                grant,
+                self._linked_case,
+                detailed=detailed,
+            )
+
+    @contextmanager
+    def checkpoint(self, meta, phase):
+        scope = meta["authority"]["scope"]
+        binding = _binding(self.org, scope)
+        grant = self.org.grants[scope]
+        with self.lock, self.db:
+            if phase == "archive":
+                self.task_view(meta, meta["actor"])
+            cases = task_scale.related(self.db, meta, binding, self._linked_case)
+            marks = task_scale.freeze(self.db, meta, phase, binding, grant, cases)
+            yield {"scale_proofs": marks}
+
+    def forget_task(self, meta):
+        with self.lock, self.db:
+            task_scale.forget(self.db, meta)
 
     def gate(self, scope, scene, exercise):
         with self.lock:

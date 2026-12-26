@@ -3547,3 +3547,118 @@ textarea.case-comment {
     grid-column: 1/-1;
   }
 }
+
+/* Per-task evidence stays separate from the full-scope gate. */
+.task-scale {
+  margin: 0 0 16px;
+  padding: 15px 18px;
+  border: 1px solid var(--line);
+  background: linear-gradient(105deg, #f6f9ff 0%, #fafcfe 85%);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.task-scale .between,
+.task-scale .row {
+  flex-wrap: wrap;
+}
+.task-scale .row svg {
+  color: var(--blue);
+  flex: none;
+}
+.task-scale > .note {
+  margin: 6px 0 0;
+}
+.task-phases {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 11px;
+}
+.record-phase {
+  display: grid;
+  border-left: 3px solid #c8d3e4;
+  padding-left: 11px;
+  gap: 1px;
+}
+.record-phase.green {
+  border-color: #4bb79c;
+  color: var(--green);
+}
+.record-phase.amber {
+  border-color: #e9ac5a;
+  color: var(--amber);
+}
+.linked-list {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.linked-list > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--blue);
+  font-size: 13px;
+}
+.linked-list > .note {
+  margin-top: 8px;
+}
+.linked-case {
+  margin-top: 10px;
+  padding: 13px 16px;
+  border-radius: 9px;
+  background: white;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--soft);
+}
+.linked-case strong {
+  color: var(--ink);
+}
+.linked-basis {
+  margin: 10px 0;
+  padding: 9px 12px;
+  background: #f4f7fc;
+  border-radius: 7px;
+}
+.linked-step {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 8px;
+  padding: 3px 0;
+}
+.linked-step p {
+  margin: 3px 0;
+}
+.linked-update {
+  color: var(--amber);
+  margin-top: 4px;
+}
+.linked-receipt summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.linked-receipt {
+  color: var(--blue);
+  font-size: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+  margin-top: 8px;
+}
+.scale-option {
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--sky);
+}
+@media (max-width: 640px) {
+  .task-scale,
+  .linked-case {
+    padding: 12px;
+  }
+  .linked-step {
+    grid-template-columns: 1fr;
+    gap: 1px;
+  }
+  .linked-case .between {
+    gap: 4px;
+  }
+}

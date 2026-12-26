@@ -78,7 +78,7 @@ def _quantity(value, metric):
     return number + " " + suffix
 
 
-def _scope(identifier):
+def directory_code(identifier):
     if not re.fullmatch("[a-z][a-z0-9_-]{0,31}", identifier):
         raise Conflict("授权范围代号异常。")
     if residuals(identifier, {}) or re.search(r"[0-9]{7}", identifier):
@@ -86,7 +86,7 @@ def _scope(identifier):
     return f"`{identifier}`"
 
 
-def _basis(sample, metric):
+def basis(sample, metric):
     if sample is None:
         return "此轮统计已结束"
     row = sample["row"]
@@ -128,14 +128,14 @@ def _event(e, actor, metric):
             " · "
             + DECISIONS[e["decision"]]
             + "，已记录复核意见。处置时的统计口径 · "
-            + _basis(e["basis"], metric)
+            + basis(e["basis"], metric)
         )
     elif event == "ended":
         text += " · " + ENDINGS[e["reason"]]
     elif event == "material":
         text += " · " + ("含文本附件" if "file" in e else "材料说明")
     elif event == "escalated":
-        text += " · " + _basis(e["basis"], metric)
+        text += " · " + basis(e["basis"], metric)
     return f"| {_time(e['at'])} | {role} | {text} |"
 
 
@@ -157,13 +157,13 @@ def _section(case, actor, i):
     yield f"## {i}. {LABELS[metric]} · {STATES[state]}"
     yield ""
     yield (
-        f"- 预警单 `{case['id']}` · 记录版本 {case['seq']:d} · 授权范围 {_scope(case['scope'])} · "
+        f"- 预警单 `{case['id']}` · 记录版本 {case['seq']:d} · 授权范围 {directory_code(case['scope'])} · "
         + SCENES[case["scene"]]
     )
     yield "- 首次触发 · " + _time(case["created"])
-    yield "- 触发依据 · " + _basis(case["trigger"], metric) + "。"
+    yield "- 触发依据 · " + basis(case["trigger"], metric) + "。"
     if case["current"] != case["trigger"]:
-        yield "- 最近统计 · " + _basis(case["current"], metric) + "。"
+        yield "- 最近统计 · " + basis(case["current"], metric) + "。"
     if not case["live"] and state == review.CLOSED:
         result += "。此轮统计已结束"
     yield "- 处置结果 · " + result + "。"
@@ -191,7 +191,7 @@ def _selection(query):
         window = f"自 {start} 起" if start else f"截至 {end}"
     else:
         window = "不限" if query["by"] == "created" else "不限，仅含有处置记录的预警单"
-    scope = _scope(query["scope"]) if query["scope"] else "本人经办的全部范围"
+    scope = directory_code(query["scope"]) if query["scope"] else "本人经办的全部范围"
     return " · ".join(
         [
             scope,

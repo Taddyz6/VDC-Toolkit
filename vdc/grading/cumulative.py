@@ -62,6 +62,24 @@ def _year(batch, day):
     return when.year == day.year
 
 
+def measured_fields(batch, day, *, fleet_comparable):
+    """Metrics with verified input in this batch, not necessarily a unique increment."""
+    if batch.kind == "service":
+        if batch.vehicles:
+            yield "vehicles"
+        if batch.people:
+            yield "domestic_people"
+            if _year(batch, day):
+                yield "outbound_ytd_people"
+    else:
+        if batch.fleet and fleet_comparable:
+            yield "domestic_vehicles"
+        if batch.images:
+            yield "source_images"
+        if batch.video and batch.video[1] > 0:
+            yield "source_real_hours"
+
+
 def _service(previous, current, day):
     ledger = [*previous, current]
     years = [_year(item, day) for item in ledger]

@@ -25,6 +25,7 @@ import {
   toast,
 } from "./ui.js";
 import { viewer } from "./review.js";
+import { taskReview } from "./task-scale.js";
 import { basisView } from "./grading.js";
 import { historyView, scopeLine } from "./history.js";
 import { classification, supplements, observedPixels } from "./evidence.js";
@@ -640,6 +641,7 @@ function history(t, ctx) {
       more.push("历史版本已打开 " + e.opened.length + (t.kind === "service" ? " 张表" : " 份影像"));
     if (e.checks) more.push("已核对 " + e.checks.map((k) => checkNames[k]).join("、"));
     if (e.scale_checked) more.push("已完成规模预警前置核验");
+    if (e.restricted) more.push("含受限预警附录");
     if (e.measured) more.push("确认统计范围后计算 " + e.measured.length + " 项");
     if (e.recount?.length) more.push("重新核对 " + e.recount.length + " 项累计统计");
     if (e.history_fields?.length) more.push("采用跨批统计 " + e.history_fields.length + " 项");
@@ -878,6 +880,8 @@ function summary(t, ctx) {
   return elms;
 }
 function downloadReport(t, ctx) {
+  const option = t.scale_review?.items?.length ? tick("附带受限预警明细，仅供本人核对") : null;
+  option?.box.classList.add("scale-option");
   modal(
     "下载内审报告",
     el(
@@ -889,6 +893,17 @@ function downloadReport(t, ctx) {
         "",
         "报告包含本轮范围、实际处理、规则核对、整改历史、双人复核进度和版本摘要。不会附带原件、副本、经办账号或自由填写的意见。",
       ),
+      t.scale_review
+        ? el("p", "", "默认只记录合规通过和归档时的预警复核状态，不包含预警单号、累计规模和具体处置结论。")
+        : null,
+      option?.box,
+      option
+        ? el(
+            "p",
+            "note",
+            "勾选后另附预警单号、触发值、处置依据与结论，以及当时已生成的同版单张报告编号和摘要。请单独保管，勿转发给其他任务参与人。",
+          )
+        : null,
       notice(
         "仅限内部留存",
         "下载的 Markdown 文件需单独保管。清理工作台任务时，已下载的文件不会一并删除。",
@@ -897,7 +912,7 @@ function downloadReport(t, ctx) {
     ),
     "下载 Markdown",
     async () => {
-      const report = await ctx.act(t, "report", {});
+      const report = await ctx.act(t, "report", option?.i.checked ? { include_scale: true } : {});
       if (!report) return;
       downloadMarkdown(report);
       toast("已生成内审报告，请在浏览器下载记录中查看。");
@@ -1012,6 +1027,7 @@ export function workflow(t, ctx, choice = null) {
     return;
   }
   if (which === "viewer") {
+    if (t.scale_review) main.append(taskReview(t, ctx));
     if (t.state === "HOLD") main.append(noticeFor(t, ctx));
     const container = el("div", "review"),
       reader = inspection(t);
@@ -1040,6 +1056,7 @@ export function workflow(t, ctx, choice = null) {
   if (diff) main.append(diff);
   if (problems.includes(t.state)) main.append(failure(t, ctx));
   if (banner) main.append(banner);
+  if (t.scale_review) main.append(taskReview(t, ctx));
   if (t.state === "SCOPE") main.append(planned(t, ctx));
   if (t.allowed.includes("scope")) main.append(decision(t, ctx));
   if (t.summary) main.append(summary(t, ctx));

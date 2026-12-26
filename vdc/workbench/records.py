@@ -104,7 +104,11 @@ class Card:
         if self.removed:
             raise Conflict("任务已清理。")
         return deepcopy(
-            {k: v for k, v in m.items() if k not in ("stamp", "receipt", "read_windows")}
+            {
+                k: v
+                for k, v in m.items()
+                if k not in ("stamp", "receipt", "read_windows", "scale_proofs")
+            }
             | {"checks": check_for(m)}
         )
 

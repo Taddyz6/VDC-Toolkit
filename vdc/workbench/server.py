@@ -40,6 +40,7 @@ ASSETS = {
     "/static/facts.js": ("facts.js", "text/javascript"),
     "/static/alerts.js": ("alerts.js", "text/javascript"),
     "/static/scale.js": ("scale.js", "text/javascript"),
+    "/static/task-scale.js": ("task-scale.js", "text/javascript"),
     "/static/audit.js": ("audit.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
@@ -238,7 +239,7 @@ class Web:
         if match:
             key, action = match.groups()
             scale = SCALE_KEY.fullmatch(key)
-            if scale and req.query_string:
+            if (scale or action == "report") and req.query_string:
                 return error(400, "预警办理范围由当前账号决定。")
             if not action and method == "GET":
                 return reply(self.board.detail(key, user))
@@ -247,9 +248,7 @@ class Web:
                     return error(405, "需要明确提交操作。")
                 if req.mimetype != "application/json":
                     return error(415, "请使用 JSON 提交本次操作。")
-                req.max_content_length = (
-                    4 if scale and action == "report" else 192 if scale else 64
-                ) * 1024
+                req.max_content_length = (4 if action == "report" else 192 if scale else 64) * 1024
                 data = parse_json(req.get_data(cache=False))
                 return reply(self.board.action(key, action, data, user=user))
         return error(404, "没有这个本地接口。")

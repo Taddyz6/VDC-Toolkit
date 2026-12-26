@@ -313,7 +313,7 @@ class History:
                 self._drop(next(iter(self.cache)))
         return result
 
-    def collect(self, records, *, strict=False):
+    def collect(self, records, *, strict=False, accepted=None):
         previous = []
         namespaces = set()
         unverified = 0
@@ -324,6 +324,8 @@ class History:
                 unverified += 1
                 continue
             previous.append(batch)
+            if accepted is not None:
+                accepted.append((meta, batch))
             if namespace:
                 namespaces.add(namespace)
         return previous, namespaces, unverified

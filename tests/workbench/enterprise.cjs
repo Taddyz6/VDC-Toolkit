@@ -200,7 +200,25 @@ module.exports = async function run({
     await $(".review:not([data-loading]) .coverage").waitFor();
   }
   assert(await approve.isDisabled());
-  await $(".scale-gate .case-link").click();
+  assert.equal(await $(".task-scale .linked-case").count(), 1);
+  await $(".task-scale summary").first().click();
+  await click("查看预警复核记录", $(".linked-case"));
+  await see("规模预警复核");
+  await click("返回原任务");
+  await $(".review:not([data-loading]) .coverage").waitFor();
+  assert.equal(await $(".approvals input").inputValue(), "请核对规模适用范围");
+  assert(await $(".linked-case").isVisible());
+  const [caseResponse] = await Promise.all([
+    compliance.waitForResponse((resp) => {
+      const url = new URL(resp.url());
+      return (
+        url.pathname === "/api/tasks" &&
+        url.searchParams.get("current")?.startsWith("wrn-") &&
+        !url.searchParams.has("after")
+      );
+    }),
+    $(".scale-gate .case-link").click(),
+  ]);
   await see("规模预警复核");
   await see("触发依据");
   const fixedTime = await compliance.evaluate(async () => {
@@ -208,10 +226,16 @@ module.exports = async function run({
     return fmt("2025-12-31T16:02:00Z", true);
   });
   assert.equal(fixedTime, "2026-01-01 00:02:00");
-  assert.equal(
-    await $("#tasks .selected time").innerText(),
-    (await $(".scale-figure .note").first().innerText()).slice(5, 16),
-  );
+  // The inbox shows the last update. The first trigger can be much earlier.
+  const { current: shown, tasks: queue } = await caseResponse.json();
+  const updated = queue.find((row) => row.id === shown.id).updated;
+  const beijing = (value) =>
+    new Date(Date.parse(value) + 8 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
+  const clock = $("#tasks .selected time");
+  assert.equal(await clock.innerText(), beijing(updated).slice(5, 16));
+  assert.equal(await clock.getAttribute("datetime"), updated);
+  assert.match(await clock.getAttribute("title"), /最近更新/);
+  assert.equal((await $(".scale-figure .note").first().innerText()).slice(0, 19), beijing(shown.created));
   assert.match(await $(".scale-cause").innerText(), /内部管理线 3 人/);
   assert.match(await $(".scale-cause").innerText(), /未达到 PI 规模条件/);
   assert.match(await $(".scale-page").innerText(), /演练批次/);
@@ -395,6 +419,90 @@ module.exports = async function run({
   use(compliance);
   console.log(
     "PASS review history filters, paging safety, single and filtered Markdown downloads, private receipts, separate scopes",
+  );
+  await inbox(other, second);
+  await see("完成归档");
+  assert.match(await $(".task-scale").innerText(), /已处理/);
+  assert.equal(await $(".linked-case").count(), 0);
+  await click("完成归档");
+  await click("确认归档", $("#modal"));
+  await $("#modal").waitFor({ state: "hidden" });
+  await see("已完成内部归档");
+  const downloadInternal = async (withDetails, mayInclude = false) => {
+    await click("下载内审报告");
+    const dialog = $("#modal");
+    const option = dialog.locator(".scale-option input");
+    assert.equal(await option.count(), mayInclude ? 1 : 0);
+    if (mayInclude) {
+      assert(!(await option.isChecked()));
+      if (withDetails) await option.check();
+    }
+    if (withDetails) await capture("task-export");
+    const [file] = await Promise.all([
+      dialog.page().waitForEvent("download"),
+      click("下载 Markdown", dialog),
+    ]);
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(file.suggestedFilename().includes("-scale.md"), withDetails);
+    const content = await fs.readFile(await file.path(), "utf8");
+    assert.match(content, /关联预警复核/);
+    assert.match(content, /关联预警已处理/);
+    assert.doesNotMatch(
+      content,
+      /独立意见|核对范围说明|有效标识去重|已核对台账并记录处置|audit0|apply0|biz0|ZZZ900|990000|hidden-original|undefined|NaN/,
+    );
+    if (!withDetails) assert.doesNotMatch(content, /内部管理线|已核实并处置|sra-|wrn-/);
+    return content;
+  };
+  const ordinary = await downloadInternal(false);
+  const openArchive = async (page) => {
+    use(page);
+    await $("#filters button").last().click();
+    await $("#tasks .task").filter({ hasText: second }).click();
+    await see("已完成内部归档");
+  };
+  await openArchive(reviewer);
+  assert.equal(await $(".linked-case").count(), 0);
+  assert.equal(await downloadInternal(false), ordinary);
+  await openArchive(compliance);
+  await $(".task-scale details > summary").first().click();
+  const linked = $(".linked-case");
+  assert.equal(await linked.count(), 1);
+  const excerpt = await linked.innerText();
+  assert.match(excerpt, /触发依据/);
+  assert.match(excerpt, /已核实并处置/);
+  assert.match(excerpt, /内部管理线 3 人/);
+  const caseId = caseMarkdown.match(/wrn-[a-f0-9]{16}/)[0];
+  const receipt = caseMarkdown.match(/sra-[a-f0-9]{16}/)[0];
+  assert(excerpt.includes(receipt));
+  assert.doesNotMatch(excerpt, /独立意见|有效标识去重|hidden-original|apply0|biz0/);
+  assert.equal(await linked.locator(".verify-report input").count(), 1);
+  compliance.on("request", record);
+  await verify(groupMarkdown, "未匹配");
+  await verify(caseMarkdown, receipt);
+  compliance.off("request", record);
+  assert.equal(transfers.length, 0);
+  await layout();
+  await $("#toast").waitFor({ state: "hidden" });
+  await capture("task-linked");
+  await compliance.setViewportSize({ width: 390, height: 875 });
+  await capture("task-linked-mobile");
+  await compliance.setViewportSize({ width: 1410, height: 950 });
+  await click("查看预警复核记录", linked);
+  await see("规模预警复核");
+  await see(caseId.slice(4).toUpperCase());
+  await see("已核对台账并记录处置");
+  await click("返回原任务");
+  await see("已完成内部归档");
+  assert(await $(".linked-case").isVisible());
+  assert.equal(await downloadInternal(false, true), ordinary);
+  const extra = await downloadInternal(true, true);
+  assert(extra.includes(receipt) && extra.includes(caseId));
+  assert(!extra.includes(groupMarkdown.match(/sra-[a-f0-9]{16}/)[0]));
+  assert.match(extra, /内部管理线 3 人/);
+  assert.match(extra, /已核实并处置/);
+  console.log(
+    "PASS task-specific basis, protected return, default report for three assignees and restricted appendix with exact version receipt",
   );
   if (media === "yes") {
     use(applicant);

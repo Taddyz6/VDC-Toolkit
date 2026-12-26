@@ -5,8 +5,9 @@ from copy import deepcopy
 from threading import Lock
 
 from ..grading.alerts import RANK, indicators
-from ..grading.cumulative import Batch, summarize
+from ..grading.cumulative import Batch, measured_fields, summarize
 from .history import ELIGIBLE, files_stamp, stamp
+from .task_scale import identity
 
 
 def version(groups):
@@ -15,7 +16,16 @@ def version(groups):
 
 def _summary(history, key, grant, records, day):
     scope, scene, exercise = key
-    batches, namespaces, failed = history.collect(records)
+    accepted = []
+    batches, namespaces, failed = history.collect(records, accepted=accepted)
+    contributors = {}
+    for meta, batch in accepted:
+        if meta["state"] == "ARCHIVED":
+            # Archived tasks still count, but later warnings cannot change their review.
+            continue
+        ref = identity(meta)
+        for field in measured_fields(batch, day, fleet_comparable=len(namespaces) <= 1):
+            contributors.setdefault(field, []).append(ref)
     if batches:
         data = summarize(batches[:-1], batches[-1], day, exact_seconds=True)
     else:
@@ -49,11 +59,11 @@ def _summary(history, key, grant, records, day):
         "notes": data["notes"],
         "rows": amounts,
         "level": max((r["level"] for r in amounts.values()), key=RANK.get),
-    }
+    }, {key: tuple(refs) for key, refs in contributors.items()}
 
 
 class Totals:
-    """Keep only aggregate projections. Reuse never applies to adoption or approval."""
+    """Cache totals and opaque version tags, never subjects or task metadata."""
 
     def __init__(self):
         self._entries = OrderedDict()
@@ -70,23 +80,25 @@ class Totals:
             old = self._entries.get(key)
             if digest and old and old[0] == version:
                 self._entries.move_to_end(key)
-                return deepcopy(old[1])
-        item = _summary(history, key, grant, records, day)
+                return deepcopy(old[1]), old[2]
+        item, members = _summary(history, key, grant, records, day)
         if digest and not item["unverified"] and files_stamp(records) == digest:
             with self._lock:
-                self._entries[key] = (version, deepcopy(item))
+                self._entries[key] = (version, deepcopy(item), members)
                 self._entries.move_to_end(key)
                 if len(self._entries) > 64:
                     self._entries.popitem(last=False)
-        return item
+        return item, members
 
 
-def overview(history, grants, grouped, day, cache):
+def overview(history, grants, grouped, day, cache, *, participants=None):
     normal = dict.fromkeys(("reached", "near", "review"), 0)
     demo = normal.copy()
     items = []
     for key, records in sorted(grouped.items()):
-        summary = cache.get(history, key, grants[key[0]], records, day)
+        summary, members = cache.get(history, key, grants[key[0]], records, day)
+        if participants is not None:
+            participants[key] = members
         items.append(summary)
         counts = demo if summary["exercise"] else normal
         for row in summary["rows"].values():

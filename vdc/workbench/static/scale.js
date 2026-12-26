@@ -314,13 +314,13 @@ function eventRow(e, t) {
   );
 }
 
-function verifyReport(records) {
+export function verifyReport(records, linked = false) {
   const choose = input("", "", "file"),
     result = el("span", "note", "文件仅在本页核对，不上传。");
   choose.hidden = true;
   choose.accept = ".md";
   result.setAttribute("role", "status");
-  const pick = button("核对报告文件", () => choose.click(), "outline", "file");
+  const pick = button(linked ? "核对关联报告" : "核对报告文件", () => choose.click(), "outline", "file");
   choose.onchange = async () => {
     const file = choose.files[0];
     choose.value = "";
@@ -339,9 +339,11 @@ function verifyReport(records) {
       result.classList.add(matched ? "matched" : "unmatched");
       result.textContent = matched
         ? "摘要匹配 · " + matched.id + " · 记录版本 " + matched.seq
-        : "未匹配最近 10 次记录，请核对预警单和文件版本。";
+        : linked
+          ? "未匹配本任务留存的单张报告，请核对版本并排除批量报告。"
+          : "未匹配最近 10 次记录，请核对预警单和文件版本。";
     } catch {
-      result.textContent = "无法读取或计算文件摘要，可手动比对下方 SHA-256。";
+      result.textContent = "无法读取或计算文件摘要，可手动比对报告的 SHA-256。";
     } finally {
       pick.disabled = false;
     }

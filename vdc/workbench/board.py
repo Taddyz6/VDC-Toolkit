@@ -3,7 +3,7 @@
 import secrets
 import shutil
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from threading import RLock
 from time import monotonic
@@ -177,11 +177,14 @@ class Board:
             day = history.today()
             with self.lock:
                 groups = history.groups(self.cards.values(), org, grants)
-            result = monitor.overview(self.history, grants, groups, day, self.alert_totals)
+            participants = {}
+            result = monitor.overview(
+                self.history, grants, groups, day, self.alert_totals, participants=participants
+            )
             with self.lock:
                 latest = history.groups(self.cards.values(), org, grants)
                 if day == history.today() and monitor.version(groups) == monitor.version(latest):
-                    return result, monitor.version(groups)
+                    return result, monitor.version(groups), participants
         raise Conflict("授权范围的统计正在变化，请重新刷新预警。")
 
     def _sync(self, scopes, *, force=True):
@@ -195,9 +198,9 @@ class Board:
                     grants[scope] = self.roster.enterprise.grants[scope]
                     self._due.pop(scope, None)
             if grants:
-                snapshot, versions = self._overview(grants)
+                snapshot, versions, participants = self._overview(grants)
                 self.reviews.reconcile(
-                    snapshot, {key: sha(as_json(v)) for key, v in versions.items()}
+                    snapshot, {key: sha(as_json(v)) for key, v in versions.items()}, participants
                 )
                 self._due.update(dict.fromkeys(grants, (day, clock + 12)))
 
@@ -260,17 +263,29 @@ class Board:
         if (
             self.reviews
             and selected
-            and selected["state"] == "COMPLIANCE"
-            and selected["mine"]
             and current is None
+            and selected["state"] in ("COMPLIANCE", "REVIEWED", "ARCHIVED")
         ):
-            # Another reviewer can finish a scope review without editing this
-            # source task. Send only the gate, not a replacement approval form.
-            with self.lock:
-                card = self.cards.get(key)
-                m = card.meta if card else None
-            if m and m.get("authority") and selected["seq"] == m["seq"]:
-                response["scale_gate"] = self._gate(m, force=False)
+            # A linked case can change while the task's own revision stays fixed.
+            # Refresh just this panel so review drafts and loaded pages survive.
+            with self.reviews.lock:
+                with self.lock:
+                    card = self.cards.get(key)
+                    m = card.meta if card else None
+                if (
+                    not m
+                    or not m.get("authority")
+                    or selected["seq"] != m["seq"]
+                    or m["handlers"]["compliance"] != user
+                ):
+                    return response
+                if m["state"] == "COMPLIANCE":
+                    response["scale_gate"] = self._gate(m, force=False)
+                if m["authority"]["scope"] in self.roster.enterprise.reviewable(user):
+                    try:
+                        response["scale_review"] = self.reviews.task_view(m, user)
+                    except Conflict:
+                        response["scale_review"] = {"unavailable": True}
         return response
 
     def submit(self, config, files, *, user, parent=None):
@@ -429,7 +444,18 @@ class Board:
             if card.meta.get("authority"):
                 data.pop("batch_offer", None)
                 if who["role"] == "compliance" and data["state"] == "COMPLIANCE":
-                    data["scale_gate"] = self._gate(card.meta)
+                    with self.reviews.lock:
+                        data["scale_gate"] = self._gate(card.meta)
+                        if review := self.reviews.task_view(card.meta, user):
+                            data["scale_review"] = review
+                elif data["state"] in ("REVIEWED", "ARCHIVED"):
+                    try:
+                        data["scale_review"] = self.reviews.task_view(card.meta, user)
+                    except Conflict:
+                        data["scale_review"] = {"unavailable": True}
+                        data["allowed"] = [
+                            a for a in data["allowed"] if a not in ("archive", "report")
+                        ]
             if who["role"] == "applicant":
                 if data["state"] in {
                     "SCOPE",
@@ -468,13 +494,8 @@ class Board:
                 if state not in VISIBLE - {"ARCHIVED"} or not m["revision"]:
                     raise Conflict("当前没有可查看的副本。")
                 return self._preview(card, actor, args)
-            if action == "report" and state == "ARCHIVED" and not args:
-                result = self._result(card)
-                if not result:
-                    raise Conflict("归档版本核验失败，已停止生成报告。")
-                report = internal_report(m, result)
-                card.change("report", actor, advance=False)
-                return report
+            if action == "report" and state == "ARCHIVED":
+                return self._report(card, who, args)
             if action == "cancel" and state in ACTIVE - {"CANCELLING"} and not args:
                 if m["committing"]:
                     raise Conflict("已进入最终核验，请等待结果。")
@@ -502,7 +523,18 @@ class Board:
             elif action == "archive" and state == "REVIEWED" and not args:
                 if not self._result(card):
                     raise Conflict("复核版本已变化，无法归档。")
-                card.change("archived", actor, state="ARCHIVED")
+                checkpoint = nullcontext({})
+                if m.get("authority"):
+                    self._sync([m["authority"]["scope"]])
+                    checkpoint = self.reviews.checkpoint(m, "archive")
+                with checkpoint as proof:
+                    card.change(
+                        "archived",
+                        actor,
+                        state="ARCHIVED",
+                        info={"scale_recorded": True} if proof else None,
+                        **proof,
+                    )
             elif action in ("correct", "supplement", "narrow"):
                 self._revise(card, actor, action, args)
             elif action == "purge" and state not in ACTIVE and args == {"confirm": key}:
@@ -510,6 +542,30 @@ class Board:
             else:
                 raise Conflict("当前步骤不允许这项操作。")
             return self.detail(key, user)
+
+    def _report(self, card, who, args):
+        m = card.meta
+        if args and (args.keys() != {"include_scale"} or args["include_scale"] is not True):
+            raise Denied
+        detailed = bool(args)
+        grant = m.get("authority")
+        if detailed and (
+            not grant
+            or who["role"] != "compliance"
+            or grant["scope"] not in self.roster.enterprise.reviewable(who["id"])
+        ):
+            raise Denied
+        result = self._result(card)
+        if not result:
+            raise Conflict("归档版本核验失败，已停止生成报告。")
+        data = self.reviews.task_view(m, who["id"]) if grant else None
+        if detailed and not data.get("items"):
+            raise Denied
+        report = internal_report(m, result, scale=data, detailed=detailed)
+        card.change(
+            "report", who["id"], advance=False, info={"restricted": True} if detailed else None
+        )
+        return report
 
     def _scope(self, card, actor, args):
         if actor == card.meta["actor"]:
@@ -598,29 +654,33 @@ class Board:
         if not self._result(card):
             raise Conflict("版本核验未通过，已阻止复核。")
         receipt = {}
+        checkpoint = nullcontext({})
         if role == "compliance" and decision == "approve" and card.meta.get("authority"):
             gate = self._gate(card.meta)
             if gate["required"] and gate["pending"]:
                 raise Conflict("同一授权范围及场景仍有待处理的规模预警，请先完成预警复核。")
             if gate["required"]:
-                # Source task readers do not inherit access to a case or its contents.
                 receipt["scale_checked"] = True
-        result = workflow.review(card.engine, card.meta["revision"], role, actor, decision)
-        card.change(
-            "decision",
-            actor,
-            state=next_state(result),
-            opened=[],
-            info={
-                "role": role,
-                "comment": comment,
-                "opened": card.meta.get("opened", []),
-                "coverage": loaded,
-                **receipt,
-                **location,
-                **args,
-            },
-        )
+            receipt["scale_recorded"] = True
+            checkpoint = self.reviews.checkpoint(card.meta, "approval")
+        with checkpoint as proof:
+            result = workflow.review(card.engine, card.meta["revision"], role, actor, decision)
+            card.change(
+                "decision",
+                actor,
+                **proof,
+                state=next_state(result),
+                opened=[],
+                info={
+                    "role": role,
+                    "comment": comment,
+                    "opened": card.meta.get("opened", []),
+                    "coverage": loaded,
+                    **receipt,
+                    **location,
+                    **args,
+                },
+            )
 
     def _revise(self, card, actor, action, args):
         m = card.meta
@@ -718,4 +778,6 @@ class Board:
             del self.cards[key]
             self.history.forget(key)
             self.alert_totals.clear()
+        if self.reviews and card.meta.get("authority"):
+            self.reviews.forget_task(card.meta)
         return {"deleted": key}

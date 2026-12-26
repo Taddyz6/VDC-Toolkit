@@ -35,6 +35,22 @@ CREATE TABLE IF NOT EXISTS deliveries(
 
 
 @contextlib.contextmanager
+def read_snapshot(task: Path):
+    """Check another task without retiring reviews or touching its workflow state."""
+    store = task / "state.sqlite3"
+    if task.is_symlink() or store.is_symlink() or not store.is_file():
+        raise ValueError("无法读取历史任务状态库。")
+    try:
+        with contextlib.closing(
+            sqlite3.connect(store.absolute().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            db.execute("BEGIN")
+            yield db
+    except sqlite3.Error:
+        raise ValueError("历史任务状态库无法核验。") from None
+
+
+@contextlib.contextmanager
 def transaction(task: Path, *, new=False):
     store = task / "state.sqlite3"
     if task.is_symlink() or store.is_symlink():

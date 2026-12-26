@@ -291,7 +291,12 @@ async function act(m, action, data) {
   } catch (e) {
     if (e.status === 409 && stamp === epoch && action !== "preview") {
       const { current } = await request("tasks?current=" + encodeURIComponent(m.id));
-      if (stamp === epoch && current && current.seq !== m.seq) view(current);
+      if (
+        stamp === epoch &&
+        current &&
+        (current.seq !== m.seq || current.history?.token !== m.history?.token)
+      )
+        view(current);
     }
     throw e;
   } finally {
@@ -389,7 +394,12 @@ function help() {
       el(
         "p",
         "",
-        "本机有 OPA 时默认启用分级。原件和副本分别核对，命中或缺证会暂停审批。申请人在复核摘要补充未决事实。仅在已核实覆盖全部统计范围时采用本批计算值。",
+        "本机有 OPA 时默认启用分级。原件和副本分别核对，命中或缺证会暂停审批。申请人在复核摘要补充未决事实。核对同一范围的历史批次后，可选择已覆盖完整口径的统计值。",
+      ),
+      el(
+        "p",
+        "",
+        "可在新建工单的“跨批统计”中依次载入两批合成样例。第一批经业务确认并处理后，再提交第二批，即可核对重复车辆和主体。",
       ),
       el("h3", "", "3  检查结果与退回整改"),
       el(

@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..files import TABLES, as_json, csv_rows, hashes, read_file, read_job, sha
+from ..grading import confirmed
 from ..grading.automatic import batch_digest, batch_offer
 from ..grading.task import PIXELS, SEPARATE, service_scope
 from ..policy import encode_facts
@@ -12,6 +13,7 @@ from ..review.revision import identity, publish_file, revise, snapshot
 from ..revisions import review_log, session, verify_current
 from ..service.preflight import load_job_tables, note_corrections
 from ..service.schema import OPTIONAL_OUTPUT, PRIVATE
+from ..storage import read_snapshot
 from .coverage import check_receipt
 from .fields import matches_declaration, vin_column
 from .records import check_for
@@ -145,8 +147,9 @@ def _check_receipts(db, state, meta):
         check_receipt(meta, event, check_for({**meta, "state": event["role"].upper()}))
 
 
-def verified(task, meta):
-    with session(task) as db:
+def verified(task, meta, *, historical=False):
+    reader = read_snapshot if historical else session
+    with reader(task) as db:
         state, manifest = verify_current(task, db)
         _check_receipts(db, state, meta)
         summary = project(state, manifest)
@@ -249,12 +252,28 @@ def preview(task, path, meta, args):
         return {**result, "revision": rev}
 
 
-def supplement(task, job, args, prompts, offer=None):
+def supplement(task, job, args, prompts, offer=None, history=None):
+    if "refresh_history" in args:
+        if (
+            args.keys() != {"refresh_history"}
+            or not history
+            or not history.get("changed")
+            or args["refresh_history"] != history["token"]
+            or "auto_grade" not in job
+        ):
+            raise ValueError("只可对发生变化的统计范围重新核对。")
+        # Start a new version without the affected confirmations. Keep all
+        # independent, manually supplied evidence and the old signed bundle.
+        mode = job["auto_grade"]
+        mode.pop("batch_digest", None)
+        for key in history["changed"]:
+            mode.get("history", {}).pop(key, None)
+        return
     allowed = {q["key"]: q for q in prompts if q["type"]}
     facts = args.get("facts")
     if (
         not isinstance(facts, dict)
-        or (not facts and "use_batch" not in args)
+        or (not facts and "use_batch" not in args and "use_history" not in args)
         or facts.keys() - allowed.keys()
         or any(v is None or (type(v) in (float, int) and v >= 2**53) for v in facts.values())
     ):
@@ -265,6 +284,21 @@ def supplement(task, job, args, prompts, offer=None):
         if args["use_batch"] is not True or not offer or facts.keys() & set(offer["fields"]):
             raise ValueError("本批统计范围无法确认，或与已填写的事实冲突。")
         expected.add("use_batch")
+    if "use_history" in args:
+        claim = args["use_history"]
+        if (
+            "use_batch" in args
+            or not history
+            or "auto_grade" not in job
+            or not isinstance(claim, dict)
+            or claim.keys() != {"token", "choices"}
+            or claim["token"] != history["token"]
+            or not isinstance(claim["choices"], dict)
+            or facts.keys() & claim["choices"].keys()
+            or claim["choices"].keys() - allowed.keys()
+        ):
+            raise ValueError("跨批口径、申请范围或补证内容冲突，请重新核对。")
+        expected.add("use_history")
     if args.keys() != expected or (pixels and args["pixels_confirmed"] is not True):
         raise ValueError("像素补证须单独确认真实目标、原始尺度和完整核查范围。")
     original = job.setdefault("rule_facts", {})
@@ -283,9 +317,11 @@ def supplement(task, job, args, prompts, offer=None):
         else:
             original[field] = value
             job.get("rule_evidence", {}).pop(field, None)
-    if supplied or "use_batch" in args:
+    if supplied or "use_batch" in args or "use_history" in args:
         with session(task) as db:
             _, manifest = verify_current(task, db)
+    if "use_history" in args:
+        confirmed.confirm(job, manifest["sources"], history, args["use_history"]["choices"])
     if "use_batch" in args:
         job["auto_grade"]["batch_digest"] = batch_digest(
             job["job_id"], manifest["sources"], manifest["classification"]
@@ -311,7 +347,9 @@ def correct_note(job, sources, args):
     note_corrections(orders, edits)
 
 
-def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts, offer=None):
+def amend(
+    task: Path, meta, path: Path, dest: Path, action, args, prompts, offer=None, history=None
+):
     if fingerprint(path) != meta["stamp"]:
         raise ValueError("输入已变化，不能沿用当前版本。")
     job, sources = read_job(path)
@@ -332,13 +370,14 @@ def amend(task: Path, meta, path: Path, dest: Path, action, args, prompts, offer
         if "note" in omit and "auto_grade" not in job:
             job.pop("corrections", None)
     elif action == "supplement":
-        supplement(task, job, args, prompts, offer)
+        supplement(task, job, args, prompts, offer, history)
     elif meta["kind"] == "service":
         correct_note(job, sources, args)
         # Recheck any shortcut based on one identifier per person. A separate
         # declaration for the whole processing scope still covers the same uploads.
         if "auto_grade" in job and args["label"] in PRIVATE:
             job["auto_grade"].pop("batch_digest", None)
+            job["auto_grade"].pop("history", None)
     else:
         key, edits = args.get("asset"), args.get("edits")
         if (

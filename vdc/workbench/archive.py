@@ -93,6 +93,10 @@ def _history(meta):
             entries = [f"补充 {len(e['fields'])} 项事实"] if e["fields"] else []
             if e.get("measured"):
                 entries.append(f"确认统计范围后计算 {len(e['measured'])} 项")
+            if e.get("recount"):
+                entries.append(f"重新核对 {len(e['recount'])} 项累计统计")
+            if e.get("history_fields"):
+                entries.append(f"采用跨批统计 {len(e['history_fields'])} 项")
             outcome = " · ".join(entries)
         elif action == "processed":
             outcome = "存在阻断项，需核查" if e["holds"] else "回读完成"

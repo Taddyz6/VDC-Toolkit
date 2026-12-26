@@ -37,6 +37,7 @@ ASSETS = {
     "/static/fields.js": ("fields.js", "text/javascript"),
     "/static/grading.js": ("grading.js", "text/javascript"),
     "/static/facts.js": ("facts.js", "text/javascript"),
+    "/static/history.js": ("history.js", "text/javascript"),
     "/static/evidence.js": ("evidence.js", "text/javascript"),
     "/static/workflow.js": ("workflow.js", "text/javascript"),
     "/static/review.js": ("review.js", "text/javascript"),
@@ -194,7 +195,7 @@ class Web:
                         return error(400, "请核对待办刷新参数。")
                     return reply(self.board.updates(user, keys[0], int(after[0])))
                 return reply({"tasks": self.board.tasks(user)})
-            if match := re.fullmatch(r"/api/sample/(service|image|video)", path):
+            if match := re.fullmatch(r"/api/sample/(service|image|video|orders-a|orders-b)", path):
                 self._require_applicant(user)
                 ext, blob = example(match[1], self.fixtures)
                 response = Response(blob, mimetype=SAMPLE_TYPES[ext])

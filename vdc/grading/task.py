@@ -2,6 +2,7 @@
 
 from ..files import as_json, sha
 from ..policy import encode_facts
+from . import confirmed
 from .cases import prepare
 from .dictionary import FIELDS, fields_for, lookup, reference
 from .explain import actual
@@ -66,8 +67,12 @@ def scope_info(job):
             if facts.get(k) is not None and k not in job.get("measured", ())
         ],
         "measured": [
-            actual(k, facts[k]) for k in fields_for(group) if k in job.get("measured", ())
+            actual(k, facts[k])
+            for k in fields_for(group)
+            if k in job.get("measured", ())
+            and k not in job.get("auto_grade", {}).get("history", {})
         ],
+        "history": [c["label"] + " · " + c["explanation"] for c in confirmed.calculations(job)],
         "derived": [c["label"] + " · " + c["explanation"] for c in calculations(job)[1]],
         "copy": [actual(k, v) for k, v in job.get("copy_review", {}).get("facts", {}).items()],
     }
@@ -120,7 +125,7 @@ def verify_copy(job, outputs):
 
 
 def enrich(basis, job, facts, observed, candidate, methods):
-    basis["calculations"] = calculations(job)[1]
+    basis["calculations"] = calculations(job)[1] + confirmed.calculations(job)
     if candidate and independent(job):
         basis["calculations"] = [
             entry for entry in basis["calculations"] if entry["field"] not in SEPARATE
@@ -138,6 +143,8 @@ def enrich(basis, job, facts, observed, candidate, methods):
                 )
             elif key == "recoverable" and candidate:
                 method = "引擎保留受限映射"
+            elif key in job.get("auto_grade", {}).get("history", {}):
+                method = "跨批统计 · 已核实范围与口径"
             elif key in job.get("measured", ()):
                 method = "确认统计范围后按本批原件计算"
             elif key in job.get("rule_evidence", {}) and not (

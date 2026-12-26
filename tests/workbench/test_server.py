@@ -7,7 +7,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from vdc.workbench.board import Board
-from vdc.workbench.samples import EXAMPLE
+from vdc.workbench.samples import EXAMPLE, OVERLAP
 
 
 def service():
@@ -65,6 +65,8 @@ class HttpTests(unittest.TestCase):
         self.signin("biz01")
         self.assertEqual(self.get("/api/status").json["assignees"], {})
         self.assertEqual(self.get("/api/sample/service").status_code, 403)
+        for name in OVERLAP:
+            self.assertEqual(self.get("/api/sample/" + name).status_code, 403)
         self.assertEqual(self.post("/api/tasks").status_code, 403)
 
     def get(self, url, **extra):
@@ -230,12 +232,15 @@ class HttpTests(unittest.TestCase):
             "/static/review.js",
             "/static/inspection.js",
             "/static/fields.js",
+            "/static/history.js",
         ):
             r = self.get(url)
             self.assertEqual(r.status_code, 200)
             self.assertNotIn(self.token, r.text)
         self.assertEqual(self.get("/api/tasks").json["tasks"], [])
         self.assertEqual(self.get("/api/sample/service").data, EXAMPLE)
+        for name, content in OVERLAP.items():
+            self.assertEqual(self.get("/api/sample/" + name).data, content)
         self.assertTrue(self.get("/api/status").json["local"])
 
     def test_poll_merges_visibility_and_current_task_without_invalidating_detail_access(self):

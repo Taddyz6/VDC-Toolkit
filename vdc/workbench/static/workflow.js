@@ -25,6 +25,7 @@ import {
 } from "./ui.js";
 import { viewer } from "./review.js";
 import { basisView } from "./grading.js";
+import { historyView, scopeLine } from "./history.js";
 import { classification, supplements, observedPixels } from "./evidence.js";
 import { declaredVin, fieldEvidence } from "./fields.js";
 import { inspection, loadedText, positionText } from "./inspection.js";
@@ -350,12 +351,15 @@ function planned(t, ctx) {
     ),
   );
   if (p.classification) box.append(classification(p.classification));
+  if (p.population) box.append(scopeLine(p.population));
+  if (t.history && !t.summary) box.append(historyView(t, ctx));
   const scopes = p.grading_scope ? [p.grading_scope, ...(p.grading_scope.additional || [])] : [];
   for (const info of scopes) {
     const labels = [];
     for (const [key, title] of [
       ["direct", "申报事实"],
       ["derived", "汇总台账"],
+      ["history", "已确认累计口径"],
       ["measured", "确认统计范围后按本批原件计算"],
       ["copy", "副本单独核实"],
     ]) {
@@ -635,6 +639,8 @@ function history(t, ctx) {
       more.push("历史版本已打开 " + e.opened.length + (t.kind === "service" ? " 张表" : " 份影像"));
     if (e.checks) more.push("已核对 " + e.checks.map((k) => checkNames[k]).join("、"));
     if (e.measured) more.push("确认统计范围后计算 " + e.measured.length + " 项");
+    if (e.recount?.length) more.push("重新核对 " + e.recount.length + " 项累计统计");
+    if (e.history_fields?.length) more.push("采用跨批统计 " + e.history_fields.length + " 项");
     if (e.row) more.push("工单第 " + e.row + " 行 · " + label(e.label));
     if (e.asset || e.table)
       more.push(
@@ -790,6 +796,7 @@ function summary(t, ctx) {
   if (!s) return null;
   const elms = el("div", "summary");
   if (t.plan.classification) elms.append(classification(t.plan.classification, t));
+  if (t.history) elms.append(historyView(t, ctx));
   if (service) {
     const u = t.evidence.utility;
     elms.append(

@@ -10,7 +10,7 @@ from .. import workflow
 from ..files import as_json, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
-from . import coverage
+from . import coverage, history
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import internal_report
 from .fields import matches_declaration, vin_column
@@ -51,6 +51,7 @@ class Board:
         self.lock = RLock()
         self.worker = Worker(models, opa)
         self.cards = {}
+        self.history = history.History()
         try:
             for folder in self.root.iterdir():
                 if KEY.fullmatch(folder.name):
@@ -159,7 +160,7 @@ class Board:
             folder = Path(tmp) / key
             source = folder / "source"
             source.mkdir(mode=0o700, parents=True)
-            job = create(source, key, config, files)
+            job = create(source, key, config, files, root=self.root)
             actor = handlers["applicant"]
             initial = {
                 "id": key,
@@ -173,7 +174,7 @@ class Board:
                 "plan": {},
                 "revision": None,
                 "stamp": fingerprint(job),
-                "receipt": [file.receipt for file in files],
+                "receipt": [file.receipt for file in files if file.field != "collectors"],
                 "opened": [],
                 "progress": None,
                 "committing": False,
@@ -218,6 +219,23 @@ class Board:
             )
             return {}
 
+    def _history(self, card, result, *, strict=False):
+        with self.lock:
+            members = history.members(self.cards.values(), card.meta)
+        try:
+            view = self.history.build(card, members, result, strict=strict)
+            with self.lock:
+                latest = history.members(self.cards.values(), card.meta)
+                if history.stamp(members) != history.stamp(latest):
+                    raise Conflict("统计批次已变化，请刷新后重新核对。")
+        except (OSError, KeyError, TypeError, IndexError, ArithmeticError, ValueError):
+            if strict:
+                raise Conflict("统计依据已变化，请刷新后重新核对。") from None
+            view = {"unavailable": True}
+        if members or view.get("unavailable") or view.get("changed"):
+            result.pop("batch_offer", None)
+        return view
+
     def detail(self, key, user):
         card = self._lookup(key)
         who = self.roster.identity(user)
@@ -230,6 +248,8 @@ class Board:
             # Never offer a link to an unrelated reviewer's task, or to a
             # linked record already removed by the applicant.
             if who["role"] == "applicant":
+                if data["state"] in {"SCOPE", "BUSINESS", "COMPLIANCE", "HOLD", "REVIEWED"}:
+                    data["history"] = self._history(card, data)
                 with self.lock:
                     for field in ("parent", "superseded_by"):
                         linked = self.cards.get(data.get(field))
@@ -422,8 +442,28 @@ class Board:
             raise Conflict("版本核验未通过。")
         generation = m["generation"] + 1
         dest = card.job.parent / f"job-{generation}.json"
+        history_view = None
+        if action == "supplement" and args.keys() & {"use_history", "use_batch", "refresh_history"}:
+            history_view = self._history(card, result, strict=True)
+            if "refresh_history" in args and args["refresh_history"] != history_view["token"]:
+                raise Conflict("历史统计已更新，请刷新后重新核对。")
+            claim = args.get("use_history")
+            if "use_history" in args and (
+                not isinstance(claim, dict) or claim.get("token") != history_view["token"]
+            ):
+                raise Conflict("历史批次或统计日期已变化，请刷新后重新核对。")
         offer = result.get("batch_offer")
-        amend(card.engine, m, card.job, dest, action, args, result.get("questions", []), offer)
+        amend(
+            card.engine,
+            m,
+            card.job,
+            dest,
+            action,
+            args,
+            result.get("questions", []),
+            offer,
+            history_view,
+        )
         info = {"previous": m["revision"]}
         prior = {
             "generation": m["generation"],
@@ -434,9 +474,13 @@ class Board:
         if action == "narrow":
             info["removed"] = sorted(args["omit"])
         elif action == "supplement":
-            info["fields"] = sorted(args["facts"])
+            info["fields"] = sorted(args.get("facts", {}))
+            if "refresh_history" in args:
+                info["recount"] = history_view["changed"]
             if args.get("use_batch"):
                 info["measured"] = offer["fields"]
+            if args.get("use_history"):
+                info["history_fields"] = sorted(args["use_history"]["choices"])
         elif m["kind"] == "service":
             info.update(row=args["row"], label=args["label"])
         else:
@@ -470,4 +514,5 @@ class Board:
             shutil.rmtree(card.folder)
             card.removed = True
             del self.cards[key]
+            self.history.forget(key)
         return {"deleted": key}

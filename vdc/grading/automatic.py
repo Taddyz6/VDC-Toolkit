@@ -2,6 +2,7 @@
 
 from ..files import as_json, sha
 from ..policy import encode_facts
+from . import confirmed
 from .dictionary import BOOK, FIELDS, fields_for, lookup
 from .observations import batch_facts
 from .task import scope_info, service_scope
@@ -50,6 +51,10 @@ def scopes(job, profile, sums):
             or measured.keys() & (declared.keys() | job.get("rule_evidence", {}).keys())
         ):
             raise ValueError("本批原件、统计口径或补证已变化，请重新确认统计范围。")
+    history = confirmed.values(job, sums)
+    if history.keys() & (declared.keys() | job.get("rule_evidence", {}).keys() | measured.keys()):
+        raise ValueError("相同条件不可同时采用跨批统计和其他事实。")
+    measured.update(history)
     declared.update(measured)
     if "inputs" in job:
         return [{**job, "rule_facts": declared, "measured": measured}]

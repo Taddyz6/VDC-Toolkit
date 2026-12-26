@@ -550,6 +550,54 @@ async function test() {
       "PASS service · separate roles, inboxes, review, return, revision, archive, tables · OPA " + rules,
     );
 
+    // Two overlapping work orders in a cohort isolated from the single demo.
+    const sendBatch = async (key) => {
+      await create("售后工单");
+      await $(".history-intake summary").click();
+      await click(key === "a" ? "载入第一批" : "载入第二批");
+      await see("orders-" + key + ".csv");
+      assert.equal(await $(".population-inputs select").inputValue(), "internal");
+      assert(await $(".population-inputs select").isDisabled());
+      await layout();
+      await submit();
+    };
+    await sendBatch("a");
+    await scope();
+    if (rules === "yes") await inbox(applicant);
+    else await see("查看脱敏结果");
+    await sendBatch("b");
+    await see("跨批统计与关联");
+    assert.match(await $(".history-summary").innerText(), /演练样例.*共 2 批/);
+    assert.match(await $('[data-scale="vehicles"]').innerText(), /3 台/);
+    assert.match(await $('[data-scale="domestic_people"]').innerText(), /重复 1/);
+    assert.doesNotMatch(await $(".history-summary").innerText(), /ZZZ900|990000/);
+    await scope();
+    assert.equal(await $(".history-summary").count(), 0);
+    if (rules === "yes") {
+      await inbox(applicant);
+      await see("待核查");
+      await $(".history-more summary").click();
+      await $('[data-history="outbound_ytd_people"]').check();
+      assert.equal(await $(".question:visible").count(), 1);
+      await $('[data-history="domestic_people"]').check();
+      assert.equal(await $(".question:visible").count(), 0);
+      await $('[data-history="outbound_ytd_people"]').uncheck();
+      assert.equal(await $(".question:visible").count(), 3);
+      await $('[data-history="outbound_ytd_people"]').check();
+      await layout();
+      await capture("cross-orders");
+      await click("补充已核实事实");
+      await click("提交并重新预检", modal);
+      await modal.getByText("请确认跨批统计范围和去重口径。", { exact: true }).waitFor();
+      await check("#modal");
+      await click("提交并重新预检", modal);
+      await see("待确认范围");
+      assert.match(await desk.innerText(), /跨批统计.*2 批/);
+      await scope();
+      await see("查看脱敏结果");
+    }
+    console.log("PASS cross-batch union, applicant-only linkage, scope and selective confirmation");
+
     if (media === "yes") {
       if (rules === "yes") {
         for (const ext of ["png", "mp4"]) {
@@ -610,6 +658,69 @@ async function test() {
           await see("新建处理任务");
           console.log("PASS", ext, "· automatic routing, real source/copy evidence, selective confirmation");
         }
+        // Equal files, distinct uploads. The operator has to confirm whether
+        // they are two independent captures or the same original submitted twice.
+        let priorUpload;
+        for (const n of [1, 2]) {
+          await create("路测图片");
+          await $("#file-media").setInputFiles(path.join(root, "sample.png"));
+          await desk.getByRole("combobox", { name: "采集场景", exact: true }).selectOption("perception");
+          await $(".history-intake summary").click();
+          await $(".population-inputs input[type=number]").fill("72");
+          await $("#file-collectors").setInputFiles({
+            name: "fleet.csv",
+            mimeType: "text/csv",
+            buffer: Buffer.from("vin,domestic\nZZZ90000000000001,yes\nZZZ9000000000000" + n + ",yes\n"),
+          });
+          await layout();
+          await submit();
+          await scope();
+          await inbox(applicant);
+          await see("待核查");
+          if (n === 1) priorUpload = id;
+        }
+        assert.match(await $('[data-scale="domestic_vehicles"]').innerText(), /2 台/);
+        assert.match(await $('[data-scale="source_images"]').innerText(), /同内容 1 张/);
+        const duplicate = $('[data-history="source_images"]');
+        assert.equal(await duplicate.inputValue(), "");
+        assert(await $('[data-fact="source_images"]').isVisible());
+        await duplicate.selectOption("unique");
+        assert(await $('[data-fact="source_images"]').isHidden());
+        await $('[data-history="domestic_vehicles"]').check();
+        await layout();
+        await capture("cross-images");
+        await click("补充已核实事实");
+        await check("#modal");
+        await click("提交并重新预检", modal);
+        await see("待确认范围");
+        assert.match(await desk.innerText(), /重复提交.*合计 1 张/);
+        await scope();
+        await inbox(applicant);
+        await see("待核查");
+        assert.equal(await $('[data-fact="domestic_vehicles"]').count(), 0);
+        assert.equal(await $('[data-fact="source_images"]').count(), 0);
+        assert.equal(await $('[data-fact="source_real_hours"]').count(), 1);
+        assert.equal(await $(".scope-change").count(), 0);
+        await inbox(applicant, priorUpload);
+        await click("操作记录");
+        await click("清理本机任务");
+        await modal.locator("input").fill(priorUpload);
+        await click("确认清理", modal);
+        await see("新建处理任务");
+        await inbox(applicant);
+        await see("本次分级依据与当前汇总有变化");
+        await layout();
+        await capture("cross-changed");
+        await click("重新核对统计");
+        await click("创建新版本", modal);
+        await see("待确认范围");
+        await scope();
+        await inbox(applicant);
+        await see("待核查");
+        assert.equal(await $(".scope-change").count(), 0);
+        assert.equal(await $('[data-fact="domestic_vehicles"]').count(), 1);
+        assert.equal(await $('[data-fact="source_images"]').count(), 1);
+        console.log("PASS cumulative images, fleet, repeated uploads and rechecking after history changes");
       }
       for (const [kind, ext] of [
         ["路测图片", "png"],

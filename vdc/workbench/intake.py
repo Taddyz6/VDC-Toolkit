@@ -15,6 +15,8 @@ from ..service.preflight import analyze_tables, inspect_job
 from ..service.schema import ALLOW, NECESSITY, OPTIONAL_INPUT, OPTIONAL_OUTPUT, PRIVATE
 from ..service.scope import layout_for
 from .fields import inspect_sheet
+from .registration import public_scope, register
+from .samples import PAIR_DIGESTS
 
 MIB = 1024 * 1024
 MAX_UPLOAD = 512 * MIB
@@ -44,6 +46,7 @@ def route_upload(config, files):
     """Choose a parser, never a legal scene. Preflight still validates the entire file."""
     if config.get("kind", "auto") != "auto":
         return
+    files = [f for f in files if f.field != "collectors"]
     formats = {"service": {".csv"}, **FORMATS}
     kinds = [
         kind
@@ -268,12 +271,12 @@ def _media(source, key, config, files):
     }
 
 
-def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
+def create(source: Path, key: str, config: dict, files: list[Upload], *, root=None) -> Path:
     if not isinstance(config, dict) or config.get("authorized") is not True:
         raise ValueError("提交前请确认有权在本机处理这批数据。")
     actor_id(config.get("actor"))
     kind = config.get("kind")
-    allowed = {"kind", "actor", "authorized", "rules"}
+    allowed = {"kind", "actor", "authorized", "rules", "population"}
     allowed |= FIELD_OPTIONS if kind == "service" else {"scene"}
     if config.get("rules") is True:
         allowed.add("rule_inputs")
@@ -285,9 +288,15 @@ def create(source: Path, key: str, config: dict, files: list[Upload]) -> Path:
         or type(config.get("rules", False)) is not bool
     ):
         raise ValueError("任务类型或处理范围无效。")
+    rosters = [f for f in files if f.field == "collectors"]
+    files = [f for f in files if f.field != "collectors"]
     job = (
         _service(source, config, files) if kind == "service" else _media(source, key, config, files)
     )
+    if rosters or "population" in config:
+        job["population"] = register(config, rosters, root)
+    if kind == "service" and len(files) == 1 and files[0].receipt["sha256"] in PAIR_DIGESTS:
+        job["population"] = {"group": 0, "exercise": True, "outbound": "internal"}
     if config.get("rules"):
         configure(job, config)
     job.update(
@@ -311,6 +320,7 @@ def preflight(path, progress=None):
         preview = report.get("notes", {})
         return {
             **plan_for(job, report.get("classification"), sums),
+            "population": public_scope(job),
             "counts": report["counts"],
             "linked": report["linked_vehicles"],
             "columns": report["columns"],
@@ -338,6 +348,7 @@ def preflight(path, progress=None):
         assets.append({"id": key, "frames": n, **shape, "inventory": info})
     return {
         **plan_for(job, media_profile(job["inputs"][0]["type"], assets, sums), sums),
+        "population": public_scope(job),
         "counts": {"frames": count, "assets": len(assets)},
         "assets": assets,
         "outputs": job["retain"],

@@ -17,6 +17,7 @@ import {
 } from "./ui.js";
 import { fieldCheck } from "./fields.js";
 import { taskFacts } from "./facts.js";
+import { populationInput } from "./history.js";
 
 const allowed = { service: ".csv", image: ".jpg,.jpeg,.png", video: ".mp4,.mov,.avi,.mkv" };
 const suffix = { service: "csv", image: "png", video: "mp4" };
@@ -51,10 +52,11 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     perception: "联网运行 · 车路感知",
   });
   const isTable = kind === "service";
+  const population = populationInput(isTable, parent);
   const files = new Map();
   let sample = false,
     submitting = false;
-  const permitted = tick("我已确认有权在本机处理本批数据，仅用于内部复核。");
+  const permitted = tick("我已确认有权在本机处理本批数据及核对同范围历史记录，仅用于内部复核。");
   const extra = tick("自动分类并分级（中国）", Boolean(parent?.rules || state.rules));
   extra.i.disabled = !state.rules || Boolean(parent?.rules);
   const grading = taskFacts(ctx.catalog, extra.i, kind, scene);
@@ -120,10 +122,11 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     )
       return toast("文件为空或超过上限。" + hints[kind], true);
     if (!isTable && files.has(name)) scene.value = "";
+    const replaced = files.has(name);
     resetDemo();
     files.set(name, list);
     permitted.i.checked = false;
-    redrawFiles();
+    redrawFiles(replaced);
   }
   function resetDemo() {
     sample = false;
@@ -189,6 +192,16 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   }
   const hint = el("p", "muted"),
     example = button("载入样例", () => ctx.create(kind, true, parent), "link", "file");
+  if (isTable && !parent)
+    population.box.append(
+      el(
+        "div",
+        "row demo-pair",
+        el("span", "muted", "跨批演练 · 两批各 2 台车，重复 1 台"),
+        button("载入第一批", () => ctx.create("service", "orders-a"), "link"),
+        button("载入第二批", () => ctx.create("service", "orders-b"), "link"),
+      ),
+    );
   const template = button(
     "下载模板",
     async () => {
@@ -201,9 +214,10 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     "link",
     "down",
   );
-  function redrawFiles() {
+  function redrawFiles(resetPopulation = true) {
     profile?.clear();
     grading.reset();
+    if (resetPopulation) population.reset(sample);
     contact.i.checked = false;
     const multi = isTable && schema.value === "tables";
     example.hidden = multi || (!isTable && !state.examples);
@@ -285,6 +299,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
         rules: extra.i.checked,
       });
       if (parent) config.parent = parent.id;
+      population.attach(config);
       if (extra.i.checked) Object.assign(config, grading.read());
     }
     if (!isTable) {
@@ -303,6 +318,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     }
     const data = new FormData();
     data.append("config", JSON.stringify(config));
+    if (!fieldsOnly) population.upload(data);
     for (const [k, list] of files) for (const f of list) data.append(k, f, f.name);
     progress.value = 0;
     progress.hidden = false;
@@ -345,6 +361,7 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     scope,
     rules,
     grading.box,
+    population.box,
     el("div", "submitline between", permitted.box, el("div", "row", msg, inspect, submit)),
     progress,
     ...(profile ? [profile.box] : []),
@@ -368,10 +385,14 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     load(isTable ? "sheet" : "media", incoming.list);
   }
   if (useSample) {
-    const blob = await request("sample/" + kind, null, true);
+    const paired = typeof useSample === "string";
+    const blob = await request("sample/" + (paired ? useSample : kind), null, true);
     if (!form.isConnected || files.size) return;
-    files.set(isTable ? "sheet" : "media", [new File([blob], sampleName(kind), { type: blob.type })]);
-    sample = true;
+    files.set(isTable ? "sheet" : "media", [
+      new File([blob], paired ? useSample + ".csv" : sampleName(kind), { type: blob.type }),
+    ]);
+    sample = useSample;
+    if (paired) population.box.open = true;
     if (!isTable) scene.value = "product_test";
     redrawFiles();
     permitted.i.focus({ preventScroll: true });

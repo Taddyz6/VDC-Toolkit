@@ -67,18 +67,29 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
             "inputs",
             "retain",
         }
-    optional = {"rule_facts", "rule_evidence", "copy_review", "corrections", "auto_grade"} | (
-        set() if media else {"comments", "note_profile", "request", "internal"}
-    )
+    optional = {
+        "rule_facts",
+        "rule_evidence",
+        "copy_review",
+        "corrections",
+        "auto_grade",
+        "population",
+    } | (set() if media else {"comments", "note_profile", "request", "internal"})
     if not required <= job.keys() or job.keys() - required - optional:
         raise ValueError("任务字段缺失或未支持，请对照示例清单。")
     if ("rule_evidence" in job or "copy_review" in job) and "rule_facts" not in job:
         raise ValueError("提供台账或副本补证时须声明规则核对范围。")
+    if "population" in job and (
+        not isinstance(job["population"], dict)
+        or (not media and "internal" not in job)
+        or job["recipient"] != "internal-review"
+    ):
+        raise ValueError("统计范围仅用于本机内部复核。")
     if "auto_grade" in job:
         mode = job["auto_grade"]
         if (
             not isinstance(mode, dict)
-            or mode.keys() - {"batch_digest"}
+            or mode.keys() - {"batch_digest", "history"}
             or "copy_review" not in job
             or (
                 media
@@ -89,7 +100,7 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
             )
             or (not media and "internal" not in job)
         ):
-            raise ValueError("自动分类分级仅接受本机内审任务和经确认的本批统计范围。")
+            raise ValueError("自动分类分级仅接受本机内审任务和经确认的统计范围。")
     if not isinstance(job["job_id"], str) or not SAFE_ID.fullmatch(job["job_id"]):
         raise ValueError(
             "任务编号应为 1 到 64 个英文字母、数字、短横线或下划线，以字母或数字开头。"

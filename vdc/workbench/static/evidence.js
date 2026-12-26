@@ -1,6 +1,7 @@
 // Only server-verified aggregates appear here. Form hints never decide a grade.
 import { button, el, modal, table, tick } from "./ui.js";
 import { control, read } from "./facts.js";
+import { historyChoices } from "./history.js";
 
 const names = { source: "原件", candidate: "副本" };
 
@@ -72,7 +73,8 @@ export function observedPixels(basis, title) {
   );
 }
 
-function resolvedBy(hint, controls) {
+function resolvedBy(hint, controls, selected) {
+  if (Object.hasOwn(selected, hint.key)) return selected[hint.key] >= hint.min === hint.match;
   const n = controls.get(hint.key)?.node;
   if (!n || !n.value || !n.checkValidity()) return false;
   const meets = hint.min === undefined ? n.value === "true" : Number(n.value) >= hint.min;
@@ -87,7 +89,9 @@ export function supplements(t, ctx) {
     total = el("span", "muted");
   total.setAttribute("aria-live", "polite");
   const box = el("div", "supplements", el("div", "between", label, total));
-  const offer = t.batch_offer;
+  const cross = historyChoices(t, refresh);
+  if (cross) box.append(cross.box);
+  const offer = cross ? null : t.batch_offer;
   const useBatch = tick(offer?.statement || "");
   if (allowed && offer)
     box.append(
@@ -152,9 +156,11 @@ export function supplements(t, ctx) {
     }
   }
   function refresh() {
+    const selected = cross?.read().values || {};
     let count = 0;
     for (const { node, q, slot } of controls.values()) {
-      const calculated = useBatch.i.checked && offer.fields.includes(q.key);
+      const calculated =
+        Object.hasOwn(selected, q.key) || (useBatch.i.checked && offer.fields.includes(q.key));
       // Only collapse an unanswered control when every affected rule on
       // every affected stage is resolved by another entry. Keep explicit input.
       slot.hidden =
@@ -162,7 +168,7 @@ export function supplements(t, ctx) {
         Boolean(
           !node?.value &&
             q.unless?.length &&
-            q.unless.every((alternatives) => alternatives.some((h) => resolvedBy(h, controls))),
+            q.unless.every((alternatives) => alternatives.some((h) => resolvedBy(h, controls, selected))),
         );
       if (!slot.hidden) count++;
     }
@@ -190,7 +196,12 @@ export function supplements(t, ctx) {
             }
           }
           const use = useBatch.i.checked;
-          if (!Object.keys(facts).length && !use) throw Error("请至少提供一项已核实的事实。");
+          const adopted = cross?.read();
+          const statement = tick(
+            "已核实所选项目的统计主体、期间和去重依据，确认未遗漏适用批次，也未计入无关任务。",
+          );
+          if (!Object.keys(facts).length && !use && !adopted?.payload)
+            throw Error("请至少提供一项已核实的事实。");
           const confirm = tick("已按原始尺度核实车外真实目标，并完整检查对应的原件或副本。未检出不视为零。");
           modal(
             "确认补充事实",
@@ -202,15 +213,26 @@ export function supplements(t, ctx) {
               use
                 ? el("div", "grade-evidence", el("strong", "", offer.title), el("p", "", offer.statement))
                 : null,
+              adopted?.payload
+                ? el(
+                    "div",
+                    "grade-evidence",
+                    el("strong", "", "采用跨批统计 · " + t.history.as_of + " · " + t.history.batches + " 批"),
+                    adopted.labelsSelected.map((label) => el("p", "", label)),
+                    statement.box,
+                  )
+                : null,
               pixels ? confirm.box : null,
             ),
             "提交并重新预检",
             () => {
+              if (adopted?.payload && !statement.i.checked) throw Error("请确认跨批统计范围和去重口径。");
               if (pixels && !confirm.i.checked) throw Error("请先确认核查范围、真实目标和像素尺度。");
               return ctx.act(t, "supplement", {
                 facts,
                 ...(pixels ? { pixels_confirmed: true } : {}),
                 ...(use ? { use_batch: true } : {}),
+                ...(adopted?.payload ? { use_history: adopted.payload } : {}),
               });
             },
           );

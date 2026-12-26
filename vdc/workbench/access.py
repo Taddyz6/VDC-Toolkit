@@ -88,7 +88,10 @@ class Roster:
             if who["role"] == "applicant":
                 return {"me": who, **self.enterprise.profile(user)}
             if who["role"] == "compliance" and self.enterprise.monitored(user):
-                return {"me": who, "assignees": {}, "alerts": True}
+                profile = {"me": who, "assignees": {}, "alerts": True}
+                if self.enterprise.reviewable(user):
+                    profile["scale_audit"] = True
+                return profile
         assignment = {}
         if who["role"] == "applicant":
             assignment = {role: self.groups[role].copy() for role in ("business", "compliance")}

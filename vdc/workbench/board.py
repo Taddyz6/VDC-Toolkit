@@ -12,7 +12,7 @@ from .. import workflow
 from ..files import as_json, parse_json, read_file, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
-from . import coverage, history, monitor
+from . import coverage, history, monitor, scale_audit
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import internal_report
 from .fields import matches_declaration, vin_column
@@ -138,6 +138,35 @@ class Board:
         ):
             raise Denied
         return self._overview(grants)[0]
+
+    def scale_audit(self, user, query):
+        return self._query_reviews(user, query)
+
+    def audit_report(self, user, payload):
+        if (
+            not isinstance(payload, dict)
+            or payload.keys() != {"filters", "snapshot"}
+            or not isinstance(payload["snapshot"], str)
+            or len(payload["snapshot"]) != 64
+        ):
+            raise ValueError("请按已核对的历史预警查询结果导出。")
+        return self._query_reviews(user, payload["filters"], payload["snapshot"])
+
+    def _query_reviews(self, user, query, snapshot=None):
+        org = self.roster.enterprise
+        if (
+            self.roster.identity(user)["role"] != "compliance"
+            or not org
+            or not (owned := org.reviewable(user))
+        ):
+            raise Denied
+        filters, page = scale_audit.filters(query, listing=snapshot is None)
+        scope = filters["scope"]
+        if scope and scope not in owned:
+            raise Hidden
+        with self.reviews.lock:
+            self._sync([scope] if scope else owned)
+            return self.reviews.search(user, filters, page, snapshot)
 
     def _overview(self, grants):
         org = self.roster.enterprise

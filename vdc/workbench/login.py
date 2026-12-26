@@ -76,7 +76,7 @@ class Logins:
         elif org and role == "compliance" and org.monitored(name):
             duty = "可查看授权范围的规模预警。" + duty
             if any(g.alert_reviewer == name for g in org.grants.values()):
-                duty += "办理规模预警复核。"
+                duty += "办理规模预警复核，按经办范围查阅历史并导出报告。"
         return (
             f'<article class="{role}"><span class="tag">{ROLE_NAMES[role]}</span>'
             f"<h2>{escape(name)}</h2><p>{escape(duty)}</p>"

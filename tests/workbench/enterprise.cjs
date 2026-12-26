@@ -1,5 +1,6 @@
 // The enterprise fixture is isolated from the personal workbench and all network calls.
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
 const path = require("node:path");
 module.exports = async function run({
   applicant,
@@ -23,6 +24,7 @@ module.exports = async function run({
   const independent = await login("compliance", 1);
   for (const page of [applicant, other, business, reviewer]) {
     assert(await page.locator("#alerts").isHidden());
+    assert(await page.locator("#audit").isHidden());
   }
   for (const page of [compliance, independent]) {
     use(page);
@@ -233,6 +235,7 @@ module.exports = async function run({
   await $("#filters button").first().click();
   await $("#tasks .scale-card").click({ timeout: 14000 });
   await see("请补充核对范围说明");
+  assert.equal(await $(".scale-page .case-report").count(), 0);
   assert.doesNotMatch(
     await $(".scale-page").innerText(),
     /内部管理线|独立意见|3 人|个人信息主体|触发依据|audit01/,
@@ -268,8 +271,12 @@ module.exports = async function run({
   await $("#modal .case-comment").fill("已核对台账并记录处置");
   await check("#modal");
   await click("确认处理", $("#modal"));
+  // The case can render its decision behind the dialog before the server's
+  // refreshed inbox arrives. The dialog closes only after both have completed.
+  await $("#modal").waitFor({ state: "hidden" });
   await see("已核对台账并记录处置");
   assert.equal(await $("#tasks .scale-card").count(), 1);
+  assert.equal(await $("#tasks .scale-card").filter({ hasText: "演练" }).count(), 0);
   await capture("scale-complete");
   await click("返回原任务");
   await see("待合规复核");
@@ -282,6 +289,112 @@ module.exports = async function run({
   assert.equal(await $("#tasks .scale-card").count(), 1);
   console.log(
     "PASS trigger, owner-only notes, scoped evidence request, UTF-8 attachment, final decision and same-scope approval gate",
+  );
+  const reviewReport = async (label, multi) => {
+    await click(label);
+    const dialog = $("#modal");
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /不含.*意见.*附件/);
+    const [download] = await Promise.all([
+      compliance.waitForEvent("download"),
+      click("下载 Markdown", dialog),
+    ]);
+    assert.match(download.suggestedFilename(), /^sra-[a-f0-9]{16}\.md$/);
+    const md = await fs.readFile(await download.path(), "utf8");
+    assert.match(md, /规模预警复核报告 · 演练批次/);
+    assert.match(md, /内部管理线 3 人/);
+    assert.match(md, /已核实并处置/);
+    assert.match(md, /发起补件 1 次/);
+    assert.match(md, /记录复核意见 2 条/);
+    assert.match(md, multi ? /最近处置日期/ : /单张预警单/);
+    assert.doesNotMatch(
+      md,
+      /正式批次|audit0|apply0|biz0|ZZZ900|990000|独立意见|核对范围说明|有效标识去重|已核对台账并记录处置|hidden-original/,
+    );
+    await dialog.waitFor({ state: "hidden" });
+    return md;
+  };
+  await $("#audit").click();
+  await see("历史预警");
+  await $('.audit-entry[data-state="SCALE_REVIEW"]').waitFor();
+  assert.equal(await $(".audit-entry").count(), 1);
+  await click("演练批次");
+  await $('.audit-entry[data-state="SCALE_CLOSED"]').waitFor();
+  assert.equal(await $(".audit-entry").count(), 1);
+  await $("#audit-scope").selectOption("joint");
+  assert.equal(await $("#audit-scope option").count(), 2);
+  await $("#audit-scene").selectOption("product_test");
+  await click("查询预警");
+  await see("没有符合条件的预警");
+  assert(await $(".audit-export").isDisabled());
+  await $("#audit-scene").selectOption("service");
+  await $("#audit-state").selectOption("SCALE_CLOSED");
+  await $("#audit-by").selectOption("resolved");
+  await $("#audit-start").fill("2001-01-01");
+  await $("#audit-end").fill("2000-01-01");
+  await click("查询预警");
+  await see("起始日期不能晚于结束日期。");
+  await $("#audit-end").fill("2099-12-31");
+  await click("查询预警");
+  await $(".audit-entry").waitFor();
+  assert.doesNotMatch(
+    await $(".audit-entry").innerText(),
+    /独立意见|已核对台账并记录处置|有效标识去重|hidden-original/,
+  );
+  await layout();
+  await capture("audit-history");
+  await compliance.setViewportSize({ width: 390, height: 860 });
+  await capture("audit-mobile");
+  await compliance.setViewportSize({ width: 1410, height: 950 });
+  const groupMarkdown = await reviewReport("导出查询结果", true);
+  await $(".audit-entry button").click();
+  await see("触发依据");
+  await see("仅供合规复核的独立意见");
+  await see("已核对台账并记录处置");
+  await $(".case-attachment summary").click();
+  assert.match(await $(".case-attachment").innerText(), /已按有效标识去重/);
+  const caseMarkdown = await reviewReport("导出复核报告", false);
+  await $(".case-receipts summary").filter({ hasText: "2 次" }).waitFor();
+  await $(".case-receipts summary").click();
+  assert.match(await $(".case-receipts").innerText(), /SHA-256/);
+  const transfers = [];
+  const record = (req) => {
+    if (req.method() !== "GET") transfers.push(req.method());
+  };
+  compliance.on("request", record);
+  const verify = async (text, expected) => {
+    await $(".verify-report input").setInputFiles({
+      name: "ignored-local-name.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from(text),
+    });
+    await $(".verify-report [role=status]").filter({ hasText: expected }).waitFor();
+    assert.doesNotMatch(await $(".verify-report").innerText(), /ignored-local-name/);
+  };
+  await verify(groupMarkdown, groupMarkdown.match(/sra-[a-f0-9]{16}/)[0]);
+  await verify(caseMarkdown + "x", "未匹配");
+  await verify(caseMarkdown, caseMarkdown.match(/sra-[a-f0-9]{16}/)[0]);
+  compliance.off("request", record);
+  assert.equal(transfers.length, 0);
+  await layout();
+  await capture("audit-case");
+  await click("返回历史预警");
+  await $(".audit-entry").waitFor();
+  assert.equal(await $("#audit-state").inputValue(), "SCALE_CLOSED");
+  assert.equal(await $("#audit-end").inputValue(), "2099-12-31");
+  await $("#audit-start").fill("2002-01-01");
+  assert(await $(".audit-export").isDisabled());
+  use(independent);
+  await $("#audit").click();
+  await see("没有符合条件的预警");
+  assert.doesNotMatch(await $("#desk").innerText(), /joint|联合核查|复核意见甲/);
+  await click("演练批次");
+  await see("没有符合条件的预警");
+  assert.equal(await $(".audit-entry").count(), 0);
+  assert.equal(await $("#audit-scope option").count(), 2);
+  use(compliance);
+  console.log(
+    "PASS review history filters, paging safety, single and filtered Markdown downloads, private receipts, separate scopes",
   );
   if (media === "yes") {
     use(applicant);

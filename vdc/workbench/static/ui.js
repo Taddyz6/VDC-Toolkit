@@ -296,6 +296,43 @@ export function upload(data, progress, fieldsOnly = false) {
     xhr.send(data);
   });
 }
+export function downloadMarkdown(report) {
+  const a = el("a");
+  a.href = URL.createObjectURL(new Blob([report.markdown], { type: "text/markdown;charset=utf-8" }));
+  a.download = report.filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+export function confirmScaleReport(description, generate, after) {
+  modal(
+    "导出预警复核报告",
+    el(
+      "div",
+      "stack",
+      notice("仅限内部审计", description, "blue"),
+      el(
+        "p",
+        "",
+        "报告包含触发依据、复核进度、补件次数和处置结论。不含意见原文、附件内容、经办账号或来源任务明细。",
+      ),
+      el(
+        "p",
+        "note",
+        "生成操作将记入预警单。下载的文件须单独保管，后续变更或权限调整不会更新或收回已下载的副本。",
+      ),
+    ),
+    "下载 Markdown",
+    async () => {
+      const result = await generate();
+      if (!result) return;
+      downloadMarkdown(result);
+      toast("已生成 " + result.receipt.count + " 张预警单的复核报告，请查看浏览器下载记录。");
+      if (after) await after();
+    },
+  );
+}
+
 export function modal(title, body, submit = null, action = null, danger = false) {
   const dialog = $("modal"),
     buttons = $("dialog-actions"),

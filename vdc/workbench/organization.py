@@ -157,6 +157,10 @@ class Organization:
     def monitored(self, user):
         return {key: g for key, g in self.grants.items() if user in g.compliance}
 
+    def reviewable(self, user):
+        """Only the assigned reviewer may access the history of a grant."""
+        return {k: g for k, g in self.monitored(user).items() if g.alert_reviewer == user}
+
     def resolve(self, scope, handlers):
         if not isinstance(scope, str) or scope not in self.grants:
             return None

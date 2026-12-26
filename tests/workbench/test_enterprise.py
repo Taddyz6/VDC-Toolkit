@@ -541,6 +541,21 @@ class ComplianceAlertsTests(EnterpriseCase):
             self.assertEqual(info["current"]["row"], view["rows"][item["metric"]])
             self.assertEqual(info["trigger"]["lines"], ["internal"])
         self.assertFalse(self.board.tasks("audit2"))
+        history = self.board.scale_audit("audit1", {"scene": "perception"})
+        self.assertEqual(history["total"], 3)
+        self.assertEqual(self.board.scale_audit("audit1", {"scene": "product_test"})["total"], 0)
+        report = self.board.audit_report("audit1", {k: history[k] for k in ("filters", "snapshot")})
+        for phrase in (
+            "联网运行 · 车路感知",
+            "图片数量",
+            "视频时长",
+            "境内采集车",
+            "唯一内容",
+            "待核实",
+        ):
+            self.assertIn(phrase, report["markdown"])
+        for forbidden in ("ZZZ900", "vin.csv", img["id"], "产品测试", "audit1"):
+            self.assertNotIn(forbidden, report["markdown"])
         job = parse_json(self.board.cards[img["id"]].job.read_bytes())
         for key in (img["id"], job["population"]["fleet"]["members"][0], "ZZZ900", "applicant"):
             self.assertNotIn(key, str(view))

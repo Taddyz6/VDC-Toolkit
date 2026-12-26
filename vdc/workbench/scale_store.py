@@ -4,8 +4,9 @@ import sqlite3
 from threading import RLock
 
 from ..files import as_json, parse_json, sha
+from . import scale_audit as audit
 from . import scale_review as review
-from .access import Hidden
+from .access import Denied, Hidden
 from .records import Conflict
 
 _SCHEMA = """
@@ -86,7 +87,7 @@ class CaseStore:
         try:
             path.chmod(0o600)
             self.db.row_factory = sqlite3.Row
-            self.db.executescript(_SCHEMA)
+            self.db.executescript(_SCHEMA + audit.SCHEMA)
         except Exception:
             self.db.close()
             raise
@@ -106,19 +107,20 @@ class CaseStore:
             )
             if cursor.rowcount != 1:
                 raise Conflict("预警已由其他会话更新，请重新核对。")
-            return
-        self.db.execute(
-            "INSERT INTO scale_cases(live,seq,state,summary,body,id,binding,scene,exercise,metric,period)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                *values,
-                _binding(self.org, case["scope"]),
-                case["scene"],
-                case["exercise"],
-                case["metric"],
-                case["period"],
-            ),
-        )
+        else:
+            self.db.execute(
+                "INSERT INTO scale_cases(live,seq,state,summary,body,id,binding,scene,exercise,metric,period)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    *values,
+                    _binding(self.org, case["scope"]),
+                    case["scene"],
+                    case["exercise"],
+                    case["metric"],
+                    case["period"],
+                ),
+            )
+        audit.index(self.db, case, body)
 
     def reconcile(self, overview, sources):
         day = overview["as_of"]
@@ -186,15 +188,86 @@ class CaseStore:
         with self.lock, self.db:
             row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (key,)).fetchone()
             scope, grant = self._grant(row, user)
+            if action == "report" and user != grant.alert_reviewer:
+                raise Denied
             case = _record(row)
             if case["scope"] != scope:
                 raise Hidden
+            if action == "report":
+                if not isinstance(args, dict) or args.keys() != {"seq", "revision"}:
+                    raise ValueError("仅支持核对预警单的当前版本。")
+                if (
+                    type(args["seq"]) is not int
+                    or args["seq"] != case["seq"]
+                    or args["revision"] is not None
+                ):
+                    raise Conflict("预警已更新，请重新查看后导出。")
+                self._ensure_index({row["binding"]: scope})
+                self._check_index(case, row["body"])
+                return audit.generate(self.db, user, [case])
             if action is not None:
                 review.apply_action(case, grant, user, action, args)
                 self._save(case, previous=row["seq"])
                 if user == grant.evidence_contact:
                     return {"submitted": True}
-            return review.project(review.brief(case), grant, user, case)
+            result = review.project(review.brief(case), grant, user, case)
+            if user == grant.alert_reviewer:
+                result["reports"] = audit.receipts(self.db, key, user)
+            return result
+
+    def _ensure_index(self, bindings):
+        # Populate old ledgers in place without writing to any case, note or decision.
+        for binding, scope in bindings.items():
+            missing = self.db.execute(
+                "SELECT c.* FROM scale_cases c LEFT JOIN scale_audit_index i ON c.id=i.id "
+                "WHERE c.binding=? AND (i.id IS NULL OR c.seq!=i.seq)",
+                (binding,),
+            )
+            for row in missing:
+                case = _record(row)
+                if case["scope"] != scope:
+                    raise Hidden
+                audit.index(self.db, case, row["body"])
+
+    def _check_index(self, case, body):
+        current = self.db.execute(
+            "SELECT * FROM scale_audit_index WHERE id=?", (case["id"],)
+        ).fetchone()
+        if not current or tuple(current) != audit.facts(case, body):
+            raise Conflict("预警依据与查询索引不一致，已暂停导出。")
+
+    def _verified_matches(self, rows, user):
+        for entry in rows:
+            row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (entry["id"],)).fetchone()
+            scope, grant = self._grant(row, user)
+            if user != grant.alert_reviewer or entry["binding"] != row["binding"]:
+                raise Hidden
+            case = _record(row)
+            if case["scope"] != scope:
+                raise Hidden
+            self._check_index(case, row["body"])
+            yield case
+
+    def search(self, user, filters, page, snapshot):
+        with self.lock, self.db:
+            grants = self.org.reviewable(user)
+            bindings = {
+                token: scope
+                for token, scope in self.bindings.items()
+                if scope in grants
+                and (not filters["scope"] or scope == filters["scope"])
+                and _binding(self.org, scope) == token
+            }
+            if not bindings:
+                raise Hidden
+            self._ensure_index(bindings)
+            result = audit.page(self.db, bindings, grants, filters, page)
+            if snapshot is None:
+                return result
+            if result["snapshot"] != snapshot:
+                raise Conflict("匹配的预警记录已变化，请重新查询并核对后导出。")
+            rows = audit.matches(self.db, bindings, filters)
+            return audit.generate(self.db, user, self._verified_matches(rows, user), filters)
 
     def gate(self, scope, scene, exercise):
         with self.lock:

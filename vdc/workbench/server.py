@@ -40,6 +40,7 @@ ASSETS = {
     "/static/facts.js": ("facts.js", "text/javascript"),
     "/static/alerts.js": ("alerts.js", "text/javascript"),
     "/static/scale.js": ("scale.js", "text/javascript"),
+    "/static/audit.js": ("audit.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
     "/static/evidence.js": ("evidence.js", "text/javascript"),
@@ -149,6 +150,22 @@ class Web:
         if self.board.roster.identity(user)["role"] != "applicant":
             raise Denied
 
+    def _scale_audit(self, req, user):
+        if req.path == "/api/scale-audit":
+            if req.method != "GET":
+                return error(405, "历史预警仅支持查询。")
+            if len(req.query_string) > 2048 or any(len(v) != 1 for _, v in req.args.lists()):
+                return error(400, "查询条件重复或过长。")
+            return reply(self.board.scale_audit(user, req.args.to_dict()))
+        if req.method != "POST":
+            return error(405, "请确认后再生成预警复核报告。")
+        if req.query_string:
+            return error(400, "请仅提交已核对的查询条件。")
+        if req.mimetype != "application/json":
+            return error(415, "请使用 JSON 提交本次操作。")
+        req.max_content_length = 4096
+        return reply(self.board.audit_report(user, parse_json(req.get_data(cache=False))))
+
     def _api(self, req):
         path, method = req.path, req.method
         if path == "/api/login" and method == "POST":
@@ -159,6 +176,8 @@ class Web:
             return reply({"session": self.logins.enter(data)})
         session = req.headers.get("X-VDC-Session", "")
         user = self.logins.resolve(session)
+        if path in ("/api/scale-audit", "/api/scale-audit/report"):
+            return self._scale_audit(req, user)
         if path == "/api/alerts":
             if method != "GET":
                 return error(405, "累计规模预警仅支持查看。")
@@ -223,12 +242,14 @@ class Web:
                 return error(400, "预警办理范围由当前账号决定。")
             if not action and method == "GET":
                 return reply(self.board.detail(key, user))
-            if action in (SCALE_ACTIONS if scale else ACTIONS):
+            if action in (SCALE_ACTIONS | {"report"} if scale else ACTIONS):
                 if method != "POST":
                     return error(405, "需要明确提交操作。")
                 if req.mimetype != "application/json":
                     return error(415, "请使用 JSON 提交本次操作。")
-                req.max_content_length = (192 if scale else 64) * 1024
+                req.max_content_length = (
+                    4 if scale and action == "report" else 192 if scale else 64
+                ) * 1024
                 data = parse_json(req.get_data(cache=False))
                 return reply(self.board.action(key, action, data, user=user))
         return error(404, "没有这个本地接口。")

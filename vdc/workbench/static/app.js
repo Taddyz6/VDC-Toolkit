@@ -34,6 +34,8 @@ let list = [],
   refresh = 0,
   loading = null,
   originTask = null,
+  fromAudit = false,
+  showAudit = null,
   busy = false;
 const ctx = { status: null, open, create, view, act, load };
 const isApplicant = () => ctx.status?.me.role === "applicant";
@@ -254,7 +256,8 @@ async function create(kind = "service", demo = false, parent = null) {
   move();
 }
 async function open(id, created = false, tab = null) {
-  if (id !== originTask?.caseId) originTask = null;
+  fromAudit = tab === "audit";
+  if (fromAudit || id !== originTask?.caseId) originTask = null;
   const stamp = ++epoch;
   selection = id;
   mode = "task";
@@ -301,6 +304,7 @@ function view(t, tab = null) {
   if (!t || selection !== t.id) return;
   task = t;
   if (t.kind === "scale") {
+    if (fromAudit && showAudit && t.reports) return scalePage(t, ctx, () => showAudit(true), "返回历史预警");
     const src = originTask?.caseId === t.id ? originTask : null;
     return scalePage(
       t,
@@ -449,6 +453,16 @@ async function load(force = false) {
       if (!ctx.status) {
         const status = await request("status");
         if (status.rules) ctx.catalog = await request("grading");
+        if (status.scale_audit) {
+          const { auditController } = await import("./audit.js");
+          showAudit = auditController(
+            (panel) => workspacePanel("audit", panel),
+            home,
+            (id) => open(id, false, "audit"),
+          );
+          $("audit").onclick = () => showAudit();
+          $("audit").hidden = false;
+        }
         ctx.status = status;
         $("version").textContent = "VDC Toolkit " + ctx.status.version + " · 本地 CPU";
         const me = ctx.status.me;
@@ -538,6 +552,13 @@ function help() {
           ? "在“规模预警”核对累计规模。达线后，经办人可在“我的待办”核对依据、要求补件并记录处置。启用审批联动的范围须先处理相关预警，再通过单笔合规复核。演练与正式批次分开办理。"
           : "可在新建工单的“跨批统计”中依次载入两批合成样例。业务确认范围并完成处理后，获授权的账号可核对去重后的累计规模。",
       ),
+      ctx.status?.scale_audit
+        ? el(
+            "p",
+            "",
+            "在“历史预警”按范围、场景、状态和日期查找本人经办的预警。核对补件和意见后，可导出单张或符合筛选条件的全部预警。正式与演练记录分开。",
+          )
+        : null,
       el("h3", "", "3  检查结果与退回整改"),
       el(
         "p",
@@ -568,18 +589,15 @@ function help() {
     ),
   );
 }
-const alerts = alertController(
-  (panel) => {
-    ++epoch;
-    selection = task = null;
-    mode = "alerts";
-    sidebar();
-    $("desk").replaceChildren(panel);
-    move();
-  },
-  home,
-  caseLink,
-);
+function workspacePanel(name, panel) {
+  ++epoch;
+  selection = task = null;
+  mode = name;
+  sidebar();
+  $("desk").replaceChildren(panel);
+  move();
+}
+const alerts = alertController((panel) => workspacePanel("alerts", panel), home, caseLink);
 $("new").onclick = () => create();
 $("grade").onclick = () => {
   if (mode === "grading") return move();

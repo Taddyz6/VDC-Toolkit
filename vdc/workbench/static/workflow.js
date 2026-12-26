@@ -4,6 +4,7 @@ import {
   badge,
   button,
   cues,
+  downloadMarkdown,
   el,
   field,
   fmt,
@@ -898,11 +899,7 @@ function downloadReport(t, ctx) {
     async () => {
       const report = await ctx.act(t, "report", {});
       if (!report) return;
-      const a = el("a");
-      a.href = URL.createObjectURL(new Blob([report.markdown], { type: "text/markdown;charset=utf-8" }));
-      a.download = report.filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      downloadMarkdown(report);
       toast("已生成内审报告，请在浏览器下载记录中查看。");
     },
   );

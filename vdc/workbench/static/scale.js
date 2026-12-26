@@ -1,5 +1,20 @@
 // Only the assigned reviewer receives a trigger snapshot. Contacts receive a separate projection.
-import { $, badge, button, el, field, fmt, icon, idLabel, input, modal, notice, select, tick } from "./ui.js";
+import {
+  $,
+  badge,
+  button,
+  confirmScaleReport,
+  el,
+  field,
+  fmt,
+  icon,
+  idLabel,
+  input,
+  modal,
+  notice,
+  select,
+  tick,
+} from "./ui.js";
 import { metric, qty, scenes } from "./alerts.js";
 
 const captions = {
@@ -17,7 +32,7 @@ const endings = {
   period: "原年度统计期间已结束。",
   removed: "该范围内已无参与统计的有效批次。",
 };
-const outcomes = { verified: "已核实并处置", dismissed: "核实后排除" };
+export const outcomes = { verified: "已核实并处置", dismissed: "核实后排除" };
 const time = (v) => fmt(v, true);
 const value = (s) => (s ? qty(s.row.value, s.row.unit) : "暂无批次");
 function limits(s) {
@@ -299,7 +314,67 @@ function eventRow(e, t) {
   );
 }
 
-export function scalePage(t, ctx, back) {
+function verifyReport(records) {
+  const choose = input("", "", "file"),
+    result = el("span", "note", "文件仅在本页核对，不上传。");
+  choose.hidden = true;
+  choose.accept = ".md";
+  result.setAttribute("role", "status");
+  const pick = button("核对报告文件", () => choose.click(), "outline", "file");
+  choose.onchange = async () => {
+    const file = choose.files[0];
+    choose.value = "";
+    if (!file) return;
+    result.className = "note";
+    if (!file.size || file.size > 8 * 1024 * 1024 || !file.name.toLowerCase().endsWith(".md")) {
+      result.textContent = "请选择不超过 8 MiB 的 Markdown 报告。";
+      return;
+    }
+    pick.disabled = true;
+    result.textContent = "正在本机核对…";
+    try {
+      const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+      const matched = records.find((r) => r.sha256 === digest);
+      result.classList.add(matched ? "matched" : "unmatched");
+      result.textContent = matched
+        ? "摘要匹配 · " + matched.id + " · 记录版本 " + matched.seq
+        : "未匹配最近 10 次记录，请核对预警单和文件版本。";
+    } catch {
+      result.textContent = "无法读取或计算文件摘要，可手动比对下方 SHA-256。";
+    } finally {
+      pick.disabled = false;
+    }
+  };
+  return el("div", "row verify-report", choose, pick, result);
+}
+
+function reportTrail(t) {
+  if (!t.reports?.count) return null;
+  return el(
+    "details",
+    "case-receipts",
+    el("summary", "", "报告生成记录 · " + t.reports.count + " 次"),
+    el("p", "note", "可核对最近 10 次生成的报告。摘要匹配仅说明文件与对应版本一致，不能证明已审批。"),
+    verifyReport(t.reports.recent),
+    t.reports.recent.map((x) =>
+      el(
+        "section",
+        "receipt-line",
+        el(
+          "div",
+          "between",
+          el("strong", "", x.mode === "single" ? "单张复核报告" : "查询结果报告"),
+          el("time", "note", time(x.at) + " · 北京时间"),
+        ),
+        el("div", "note", x.id + " · 记录版本 " + x.seq + " · " + x.actor),
+        el("p", "note", "SHA-256 · " + x.sha256),
+      ),
+    ),
+  );
+}
+
+export function scalePage(t, ctx, back, backLabel = "返回原任务") {
   const contact = !!t.request;
   const header = el(
     "div",
@@ -321,7 +396,31 @@ export function scalePage(t, ctx, back) {
         t.scope_name + " · " + t.scope + " / " + scenes[t.scene] + (contact ? "" : " / " + t.label),
       ),
     ),
-    back ? button("返回原任务", back, "outline", "right") : null,
+    el(
+      "div",
+      "row case-nav",
+      back ? button(backLabel, back, "link", "right") : null,
+      !contact && t.reports
+        ? button(
+            "导出复核报告",
+            () =>
+              confirmScaleReport(
+                (t.exercise ? "演练批次" : "正式批次") +
+                  " · " +
+                  t.scope_name +
+                  " · " +
+                  t.label +
+                  " · 记录版本 " +
+                  t.seq +
+                  "。仅导出当前预警单。",
+                () => ctx.act(t, "report", {}),
+                () => ctx.load(true),
+              ),
+            "outline case-report",
+            "down",
+          )
+        : null,
+    ),
   );
   $("desk").replaceChildren(
     el(
@@ -336,6 +435,7 @@ export function scalePage(t, ctx, back) {
             "scale-body",
             evidence(t),
             controls(t, ctx),
+            reportTrail(t),
             el(
               "section",
               "scale-log",

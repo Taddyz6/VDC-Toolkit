@@ -1,4 +1,4 @@
-"""Compliance-only projections. Never include contributors, identifiers or task links."""
+"""Scope totals and a separate, server-only set of per-metric version tags."""
 
 from collections import OrderedDict
 from copy import deepcopy
@@ -20,10 +20,9 @@ def _summary(history, key, grant, records, day):
     batches, namespaces, failed = history.collect(records, accepted=accepted)
     contributors = {}
     for meta, batch in accepted:
-        if meta["state"] == "ARCHIVED":
-            # Archived tasks still count, but later warnings cannot change their review.
-            continue
-        ref = identity(meta)
+        # An earlier archive may count towards a later warning without acquiring
+        # a new forward link in its frozen internal report.
+        ref = (*identity(meta), meta["state"] == "ARCHIVED")
         for field in measured_fields(batch, day, fleet_comparable=len(namespaces) <= 1):
             contributors.setdefault(field, []).append(ref)
     if batches:

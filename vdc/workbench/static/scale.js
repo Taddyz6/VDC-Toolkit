@@ -16,6 +16,7 @@ import {
   tick,
 } from "./ui.js";
 import { metric, qty, scenes } from "./alerts.js";
+import { sourcePanel } from "./scale-sources.js";
 
 const captions = {
   triggered: "自动生成复核待办",
@@ -436,6 +437,7 @@ export function scalePage(t, ctx, back, backLabel = "返回原任务") {
             "div",
             "scale-body",
             evidence(t),
+            sourcePanel(t, ctx),
             controls(t, ctx),
             reportTrail(t),
             el(

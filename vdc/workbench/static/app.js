@@ -24,7 +24,7 @@ import { scalePage } from "./scale.js";
 import { refreshTaskReview } from "./task-scale.js";
 import { intake } from "./intake.js";
 import { gradingPage } from "./grading.js";
-import { workflow, progress } from "./workflow.js";
+import { workflow, progress, downloadReport } from "./workflow.js";
 
 let list = [],
   filter = "mine",
@@ -35,10 +35,11 @@ let list = [],
   refresh = 0,
   loading = null,
   originTask = null,
+  sourceTrip = null,
   fromAudit = false,
   showAudit = null,
   busy = false;
-const ctx = { status: null, open, openCase, create, view, act, load };
+const ctx = { status: null, open, openCase, openSource, create, view, act, load };
 const isApplicant = () => ctx.status?.me.role === "applicant";
 function sidebar() {
   const groups = {
@@ -164,6 +165,7 @@ function sidebar() {
     " 项处理中";
 }
 function waiting() {
+  sourceTrip = originTask = null;
   ++epoch;
   selection = task = null;
   mode = "waiting";
@@ -260,9 +262,28 @@ async function create(kind = "service", demo = false, parent = null) {
   await intake(ctx, kind, demo, parent);
   move();
 }
-async function open(id, created = false, tab = null) {
-  fromAudit = tab === "audit";
-  if (fromAudit || id !== originTask?.caseId) originTask = null;
+async function openSource(t, row, report = false) {
+  if (task !== t || t.kind !== "scale") return;
+  const trip = {
+    caseId: t.id,
+    target: row.id,
+    generation: row.generation,
+    scope: t.scope,
+    fromAudit,
+    originTask,
+    position: { ...ctx.sourcePosition },
+  };
+  return open(row.id, false, report ? "report" : null, trip);
+}
+
+async function open(id, created = false, tab = null, trip = null) {
+  const returning = trip?.caseId === id;
+  ctx.sourcePosition = returning ? trip.position : null;
+  fromAudit = returning ? trip.fromAudit : tab === "audit";
+  if (returning) originTask = trip.originTask;
+  else if (fromAudit || id !== originTask?.caseId) originTask = null;
+  if (trip?.target === id) sourceTrip = trip;
+  else if (sourceTrip?.target !== id) sourceTrip = null;
   const stamp = ++epoch;
   selection = id;
   mode = "task";
@@ -279,6 +300,16 @@ async function open(id, created = false, tab = null) {
     if (stamp !== epoch) return;
     list = tasks;
     sidebar();
+    if (
+      sourceTrip &&
+      (!current ||
+        current.generation !== sourceTrip.generation ||
+        current.authority?.scope !== sourceTrip.scope)
+    ) {
+      await open(sourceTrip.caseId, false, null, sourceTrip);
+      toast("原任务版本已变化，请重新核对预警来源。");
+      return;
+    }
     if (!current) {
       await home();
       toast("任务已清理或已转入新一轮审批。");
@@ -286,6 +317,10 @@ async function open(id, created = false, tab = null) {
     }
     view(current, tab);
     move();
+    if (tab === "report" && sourceTrip) {
+      if (current.allowed.includes("report")) downloadReport(current, ctx);
+      else toast("本版本暂时无法下载内审报告，请在任务中核对。", true);
+    }
   } catch (e) {
     if (stamp !== epoch) return;
     $("desk").replaceChildren(
@@ -328,6 +363,16 @@ function view(t, tab = null) {
     );
   }
   workflow(t, ctx, tab);
+  if (sourceTrip?.target === t.id && sourceTrip.generation === t.generation) {
+    const back = sourceTrip;
+    const link = button(
+      "返回预警详情",
+      () => open(back.caseId, false, null, back),
+      "link back-to-warning",
+      "right",
+    );
+    $("desk").querySelector(".heading .scope-tag")?.before(link);
+  }
   alerts.attach(t);
   paintGate(t);
 }
@@ -498,6 +543,10 @@ async function load(force = false) {
         sidebar();
         alerts.relink();
         paintGate(task);
+        // Business approval and archiving can change task access without a new case revision.
+        if (!current && watching === task && task?.kind === "scale") {
+          $("desk").querySelector(".scale-sources[open]")?.dispatchEvent(new Event("sourceschange"));
+        }
       }
       if (!$("desk").dataset.ready) {
         $("desk").dataset.ready = "true";
@@ -578,7 +627,7 @@ function help() {
         ? el(
             "p",
             "",
-            "在“历史预警”按范围、场景、状态和日期查找本人经办的预警。核对补件和意见后，可导出单张或符合筛选条件的全部预警。正式与演练记录分开。",
+            "在“历史预警”查询本人经办的预警。展开“参与统计的任务与去重明细”，按时点核对可见批次、打开任务或已归档的内审报告。跨批重复仅在可见任务之间计算。可另行导出单张或全部匹配的预警复核报告。",
           )
         : null,
       el("h3", "", "3  检查结果与退回整改"),
@@ -612,6 +661,7 @@ function help() {
   );
 }
 function workspacePanel(name, panel) {
+  sourceTrip = originTask = null;
   ++epoch;
   selection = task = null;
   mode = name;

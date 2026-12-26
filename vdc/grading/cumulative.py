@@ -146,17 +146,86 @@ def _amount(value):
     return int(value) if value.denominator == 1 else float(value)
 
 
+def _files(batch, hours):
+    if hours:
+        if batch.video:
+            yield batch.video
+    else:
+        for key in batch.images:
+            yield key, 1
+
+
+def _file_counts(batches, hours):
+    """Classify every upload just once, including duplicates within a batch."""
+    seen = {}
+    for batch in batches:
+        local = set()
+        quantity = within = overlap = 0
+        for key, value in _files(batch, hours):
+            quantity += value
+            if key in local:
+                within += value
+            elif key in seen:
+                if seen[key] != value:
+                    raise ValueError("相同视频的时长记录不一致，须核对原件。")
+                overlap += value
+            else:
+                seen[key] = value
+            local.add(key)
+        yield {"quantity": quantity, "overlap": overlap, "within": within}
+
+
+def _identifier_counts(metric, batches):
+    seen = set()
+    for batch in batches:
+        if metric in SERVICE:
+            keys = batch.people
+        elif metric == "vehicles":
+            keys = batch.vehicles
+        else:
+            keys = batch.fleet or ()
+        # The batch already contains distinct keys. A single union suffices.
+        before = len(seen)
+        seen.update(keys)
+        yield {"quantity": len(keys), "overlap": len(keys) - (len(seen) - before)}
+
+
+def breakdown(metric, batches):
+    """Reconcile only the caller's verified visible contributors, in display order.
+
+    Keep exact durations until display. Upload totals still drive media alerts.
+    """
+    if metric not in SERVICE | MEDIA | {"vehicles", "domestic_vehicles"}:
+        raise ValueError("不支持的规模指标。")
+    hours = metric == "source_real_hours"
+    rows = []
+    totals = {"quantity": 0, "overlap": 0, "unique": 0}
+    if metric in MEDIA:
+        totals["within"] = 0
+        counts = _file_counts(batches, hours)
+    else:
+        counts = _identifier_counts(metric, batches)
+
+    def amounts(row):
+        if hours:
+            return {k: _amount(Fraction(v, 3600)) for k, v in row.items()}
+        return row
+
+    for row in counts:
+        for k, value in row.items():
+            totals[k] += value
+        added = row["quantity"] - row["overlap"] - row.get("within", 0)
+        totals["unique"] += added
+        rows.append(amounts({**row, "added": added, "cumulative": totals["unique"]}))
+    return {"totals": amounts(totals), "rows": rows}
+
+
 def _sources(ledger, *, hours, exact=False):
     seen = {}
     total = Fraction()
     for batch in ledger:
         before = total
-        items = (
-            ([batch.video] if batch.video else [])
-            if hours
-            else ((name, 1) for name in batch.images)
-        )
-        for name, amount in items:
+        for name, amount in _files(batch, hours):
             if seen.setdefault(name, amount) != amount:
                 raise ValueError("相同视频的时长记录不一致，须核对原件。")
             total += amount

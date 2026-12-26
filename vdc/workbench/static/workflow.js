@@ -879,7 +879,7 @@ function summary(t, ctx) {
   if (policy) elms.append(policy);
   return elms;
 }
-function downloadReport(t, ctx) {
+export function downloadReport(t, ctx) {
   const option = t.scale_review?.items?.length ? tick("附带受限预警明细，仅供本人核对") : null;
   option?.box.classList.add("scale-option");
   modal(

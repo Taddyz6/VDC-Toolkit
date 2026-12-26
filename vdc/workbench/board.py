@@ -203,6 +203,8 @@ class Board:
                     snapshot, {key: sha(as_json(v)) for key, v in versions.items()}, participants
                 )
                 self._due.update(dict.fromkeys(grants, (day, clock + 12)))
+                return participants
+            return {}
 
     @contextmanager
     def _changes(self, card, *, enabled=True):
@@ -233,8 +235,15 @@ class Board:
             raise Hidden
         with self.reviews.lock:
             scope = self.reviews.scope_for(key, user)
-            self._sync([scope])
-            return self.reviews.view(key, user, action, args)
+            participants = self._sync([scope])
+            if action == "sources":
+                who = self.roster.principal(user)
+                if scope not in self.roster.enterprise.reviewable(user):
+                    raise Hidden
+                with self.lock:
+                    groups = history.groups(self.cards.values(), self.roster.enterprise, {scope})
+                return self.reviews.sources(key, who, args, participants, groups, self.history)
+            return self.reviews.view(key, user, action, args, participants=participants)
 
     def _gate(self, m, *, force=True):
         scope = m["authority"]["scope"]

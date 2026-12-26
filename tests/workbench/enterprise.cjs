@@ -204,6 +204,30 @@ module.exports = async function run({
   await $(".task-scale summary").first().click();
   await click("查看预警复核记录", $(".linked-case"));
   await see("规模预警复核");
+  const sources = $(".scale-sources");
+  const source = $(".source-row");
+  const chooseSources = async () => {
+    assert.equal(await sources.count(), 1);
+    await sources.locator("summary").click();
+    await source.first().waitFor({ timeout: 7000 });
+    assert.equal(await source.count(), 1);
+    assert((await source.innerText()).includes(second));
+    assert(!(await sources.innerText()).includes(first));
+    assert.doesNotMatch(
+      await sources.innerText(),
+      /ZZZ900|990000|audit0|biz0|apply0|undefined|NaN|null|hidden-original/,
+    );
+    assert.match(await sources.innerText(), /仅在可见批次/);
+    assert.match(await source.innerText(), /证件号/);
+    assert.match(await source.innerText(), /2 人/);
+    assert.match(await source.innerText(), /0 人/);
+  };
+  await chooseSources();
+  assert.equal(await source.locator(".source-report").count(), 0);
+  await click("查看任务", source);
+  await see("待合规复核");
+  await click("返回预警详情");
+  await source.waitFor();
   await click("返回原任务");
   await $(".review:not([data-loading]) .coverage").waitFor();
   assert.equal(await $(".approvals input").inputValue(), "请核对规模适用范围");
@@ -260,6 +284,8 @@ module.exports = async function run({
   await $("#tasks .scale-card").click({ timeout: 14000 });
   await see("请补充核对范围说明");
   assert.equal(await $(".scale-page .case-report").count(), 0);
+  assert.equal(await other.locator(".scale-sources").count(), 0);
+  assert.equal(await compliance.locator(".scale-sources").count(), 1);
   assert.doesNotMatch(
     await $(".scale-page").innerText(),
     /内部管理线|独立意见|3 人|个人信息主体|触发依据|audit01/,
@@ -402,6 +428,17 @@ module.exports = async function run({
   assert.equal(transfers.length, 0);
   await layout();
   await capture("audit-case");
+  await chooseSources();
+  const point = sources.locator("select");
+  const last = await point.locator("option").last().getAttribute("value");
+  assert.notEqual(last, "0");
+  await point.selectOption(last);
+  await source.waitFor();
+  await click("查看任务", source);
+  await see("待归档");
+  await click("返回预警详情");
+  await source.waitFor();
+  assert.equal(await point.inputValue(), last);
   await click("返回历史预警");
   await $(".audit-entry").waitFor();
   assert.equal(await $("#audit-state").inputValue(), "SCALE_CLOSED");
@@ -492,7 +529,30 @@ module.exports = async function run({
   await see("规模预警复核");
   await see(caseId.slice(4).toUpperCase());
   await see("已核对台账并记录处置");
+  await chooseSources();
+  assert.equal(await source.locator(".source-report").count(), 1);
+  await layout();
+  await capture("case-sources");
+  await compliance.setViewportSize({ width: 390, height: 875 });
+  await capture("case-sources-mobile");
+  assert(await $(".scale-heading h2").evaluate((node) => node.offsetHeight < 40));
+  assert(await $(".scale-heading .grow").evaluate((node) => node.offsetWidth > 235));
+  await compliance.setViewportSize({ width: 1410, height: 950 });
+  await click("内审报告", source);
+  await $("#modal .scale-option input").waitFor();
+  assert(!(await $("#modal .scale-option input").isChecked()));
+  const [viaCase] = await Promise.all([
+    compliance.waitForEvent("download"),
+    click("下载 Markdown", $("#modal")),
+  ]);
+  await $("#modal").waitFor({ state: "hidden" });
+  assert.equal(await fs.readFile(await viaCase.path(), "utf8"), ordinary);
+  await click("返回预警详情");
+  await source.waitFor();
   await click("返回原任务");
+  console.log(
+    "PASS authorized source drilldown, visible-only overlap, return navigation, guarded report and mobile",
+  );
   await see("已完成内部归档");
   assert(await $(".linked-case").isVisible());
   assert.equal(await downloadInternal(false, true), ordinary);

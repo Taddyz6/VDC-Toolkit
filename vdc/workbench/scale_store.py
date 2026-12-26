@@ -7,7 +7,7 @@ from threading import RLock
 from ..files import as_json, parse_json, sha
 from . import scale_audit as audit
 from . import scale_review as review
-from . import task_scale
+from . import scale_sources, task_scale
 from .access import Denied, Hidden
 from .organization import authorized
 from .records import Conflict
@@ -90,7 +90,7 @@ class CaseStore:
         try:
             path.chmod(0o600)
             self.db.row_factory = sqlite3.Row
-            self.db.executescript(_SCHEMA + audit.SCHEMA + task_scale.SCHEMA)
+            self.db.executescript(_SCHEMA + audit.SCHEMA + task_scale.SCHEMA + scale_sources.SCHEMA)
         except Exception:
             self.db.close()
             raise
@@ -147,15 +147,22 @@ class CaseStore:
                     sample = current.pop(key, None)
                     if row["indexed"] is None:
                         audit.index(self.db, case, row["body"])
+                    before = len(case["events"])
                     if review.observe(case, sample, sources.get(key[:3]), day):
                         if row["indexed"] is not None and row["indexed"] != sha(row["body"]):
                             raise Conflict(task_scale.MISMATCH)
+                        if (
+                            len(case["events"]) > before
+                            and case["events"][-1]["event"] == "escalated"
+                        ):
+                            scale_sources.remember(self.db, case, participants[key[:3]][key[3]])
                         self._save(case, previous=row["seq"])
                     if case["live"] and sample["lines"]:
                         task_scale.register(self.db, case, participants[key[:3]].get(key[3]))
             for key, sample in current.items():
                 if sample["lines"]:
                     case = review.new_review(key, sample, sources[key[:3]])
+                    scale_sources.remember(self.db, case, participants[key[:3]][key[3]])
                     self._save(case)
                     task_scale.register(self.db, case, participants[key[:3]].get(key[3]))
 
@@ -197,7 +204,7 @@ class CaseStore:
             ).fetchone()
             return self._grant(row, user)[0]
 
-    def view(self, key, user, action=None, args=None):
+    def view(self, key, user, action=None, args=None, *, participants=None):
         with self.lock, self.db:
             row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (key,)).fetchone()
             scope, grant = self._grant(row, user)
@@ -219,7 +226,13 @@ class CaseStore:
                 self._check_index(case, row["body"])
                 return audit.generate(self.db, user, [case])
             if action is not None:
+                self._check_index(case, row["body"])
                 review.apply_action(case, grant, user, action, args)
+                if action == "resolve":
+                    group = scope, case["scene"], case["exercise"]
+                    scale_sources.remember(
+                        self.db, case, participants[group].get(case["metric"], ())
+                    )
                 self._save(case, previous=row["seq"])
                 if user == grant.evidence_contact:
                     return {"submitted": True}
@@ -286,6 +299,21 @@ class CaseStore:
         case = _record(row)
         self._check_index(case, row["body"])
         return case
+
+    def sources(self, key, who, args, participants, groups, history):
+        with self.lock:
+            row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (key,)).fetchone()
+            scope, grant = self._grant(row, who["id"])
+            if who["role"] != "compliance" or who["id"] != grant.alert_reviewer:
+                raise Hidden
+            case = self._linked_case(row)
+            if case["scope"] != scope:
+                raise Hidden
+            group = scope, case["scene"], case["exercise"]
+            members = participants.get(group, {}).get(case["metric"], ())
+            return scale_sources.page(
+                self.db, case, who, args, members, groups.get(group, ()), history, self.task_view
+            )
 
     def task_view(self, meta, user):
         if user not in meta["handlers"].values() or not authorized(meta, self.org):

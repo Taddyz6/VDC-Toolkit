@@ -44,7 +44,11 @@ def register(db, case, members):
         db.executemany(
             "INSERT INTO scale_participation(source_tag,version_tag,case_id,first_events) VALUES(?,?,?,?) "
             "ON CONFLICT(version_tag,case_id) DO NOTHING",
-            ((tag, version, case["id"], len(case["events"])) for tag, version in members),
+            (
+                (tag, version, case["id"], len(case["events"]))
+                for tag, version, archived in members
+                if not archived
+            ),
         )
 
 

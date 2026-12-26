@@ -1,7 +1,7 @@
 // Compliance sees only the aggregate projection from its own session.
 import { $, button, el, errorText, field, notice, request, select, toast } from "./ui.js";
 
-const scenes = {
+export const scenes = {
   service: "售后工单",
   product_test: "研发设计 · 产品测试",
   perception: "联网运行 · 车路感知",
@@ -16,7 +16,7 @@ const labels = {
 const priority = Object.keys(labels);
 const refreshMs = 12000;
 const n = (x) => x.toLocaleString("zh-CN", { maximumFractionDigits: 9 });
-function qty(x, unit) {
+export function qty(x, unit) {
   if (x == null) return "待核实";
   if (unit === "小时" && x > 0 && x < 1 / 60) return x * 3600 < 0.001 ? "不足 1 毫秒" : n(x * 3600) + " 秒";
   return n(x) + " " + unit;
@@ -49,7 +49,7 @@ function measureLine(row, source, line) {
   );
 }
 
-function metric(key, row) {
+export function metric(key, row, link = null) {
   const tag = row.uncertain && ["reached", "near"].includes(row.level) ? " · 待核实" : "";
   const lines = el("div", "watch-lines");
   if (row.internal) lines.append(measureLine(row, "internal", row.internal));
@@ -62,6 +62,7 @@ function metric(key, row) {
     el("strong", "metric-number", row.value == null ? "—" : qty(row.value, row.unit)),
     el("span", "watch-state " + row.level, labels[row.level] + tag),
     row.unique != null ? el("p", "note", "唯一内容 " + qty(row.unique, row.unit)) : null,
+    link,
   );
   const hint = row.reason || row.reference;
   const item = el(
@@ -76,7 +77,7 @@ function metric(key, row) {
   return item;
 }
 
-function groupPanel(g, filter) {
+function groupPanel(g, filter, linkFor) {
   const items = Object.entries(g.rows).filter(([, r]) => !filter || r.level === filter);
   if (!items.length) return null;
   items.sort((a, b) => priority.indexOf(a[1].level) - priority.indexOf(b[1].level));
@@ -101,7 +102,7 @@ function groupPanel(g, filter) {
     "section",
     "watch-group",
     head,
-    items.map(([key, row]) => metric(key, row)),
+    items.map(([key, row]) => metric(key, row, linkFor(g, key))),
     g.notes.length
       ? el(
           "div",
@@ -112,7 +113,7 @@ function groupPanel(g, filter) {
   );
 }
 
-function screen(back, refresh) {
+function screen(back, refresh, linkFor) {
   let data = null,
     filter = "",
     demo = false;
@@ -165,7 +166,7 @@ function screen(back, refresh) {
       el(
         "p",
         "",
-        "预警按规模指标计数。同一指标触及多条线只计一次。请结合实际适用范围、累计来源、关联条件及其他证据复核，预警不会自动更改分级结果或审批状态。",
+        "同一指标触及多条线只计一次。达线后系统向指定经办人派发复核待办。办理记录与规模值分开，处置完成后达线数仍反映当前规模。启用联动的范围需先完成预警复核才能通过合规审批。",
       ),
     ),
   );
@@ -207,7 +208,7 @@ function screen(back, refresh) {
       amount.textContent = String(metrics.filter((r) => r.level === level).length);
       b.setAttribute("aria-pressed", String(filter === level));
     }
-    const nodes = groups.map((g) => groupPanel(g, filter)).filter(Boolean);
+    const nodes = groups.map((g) => groupPanel(g, filter, linkFor)).filter(Boolean);
     body.replaceChildren(
       ...(nodes.length
         ? nodes
@@ -240,10 +241,10 @@ function screen(back, refresh) {
     render();
   }
   controls.hidden = filters.hidden = caveat.hidden = true;
-  return { panel, update };
+  return { panel, update, render };
 }
 
-export function alertController(open, back) {
+export function alertController(open, back, linkFor) {
   const launch = $("alerts"),
     badge = $("alert-count");
   let ui = null,
@@ -282,7 +283,7 @@ export function alertController(open, back) {
     );
     host.dataset.level = group?.level || "review";
     host.replaceChildren(summary);
-    if (group) host.append(groupPanel(group, ""));
+    if (group) host.append(groupPanel(group, "", linkFor));
     host.append(el("p", "note", "显示本范围同场景的当前累计值。请单独核对本任务采用的历史版本和适用条件。"));
   }
   function refresh() {
@@ -339,13 +340,20 @@ export function alertController(open, back) {
   launch.onclick = () => {
     if (!enabled) return;
     if (!ui?.panel.isConnected) {
-      ui = screen(back, refresh);
+      ui = screen(back, refresh, linkFor);
       open(ui.panel);
       if (snapshot) ui.update(snapshot, text);
     }
     refresh();
   };
   return {
+    relink() {
+      if (ui?.panel.isConnected) ui.render();
+      if (bound?.host.isConnected) {
+        bound.signature = null;
+        paintTask();
+      }
+    },
     attach(t) {
       bound = null;
       if (!enabled || t.state !== "COMPLIANCE" || !t.authority) return;

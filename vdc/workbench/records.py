@@ -12,6 +12,13 @@ from threading import Event, RLock
 from ..files import as_json, parse_json, read_file
 
 KEY = re.compile(r"vdc-[0-9a-f]{12}")
+SCALE_KEY = re.compile(r"wrn-[0-9a-f]{16}")
+
+
+def inbox_key(key):
+    return isinstance(key, str) and bool(KEY.fullmatch(key) or SCALE_KEY.fullmatch(key))
+
+
 ACTIVE = {"PREFLIGHT", "QUEUED", "RUNNING", "CANCELLING"}
 VISIBLE = {"BUSINESS", "COMPLIANCE", "HOLD", "REVIEWED", "RETURNED", "ARCHIVED"}
 BRIEF = (

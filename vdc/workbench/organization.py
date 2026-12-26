@@ -60,6 +60,9 @@ class Grant:
     readers: tuple
     near_percent: int
     limits: dict
+    alert_reviewer: str
+    evidence_contact: str | None
+    review_before_approval: bool
 
 
 class Organization:
@@ -88,25 +91,44 @@ class Organization:
         for key, data in cfg["scopes"].items():
             _code(key)
             _schema(
-                data, {"name", "departments", "compliance"}, {"readers", "limits", "near_percent"}
+                data,
+                {"name", "departments", "compliance"},
+                {
+                    "readers",
+                    "limits",
+                    "near_percent",
+                    "alert_reviewer",
+                    "evidence_contact",
+                    "review_before_approval",
+                },
             )
             depts = _list(data["departments"], self.departments, code=_code)
             used.update(depts)
-            readers = _list(
-                data.get("readers", []),
-                [u for u, d in self.employees.items() if d in depts],
-                empty=True,
-            )
+            applicants = [u for u, d in self.employees.items() if d in depts]
+            readers = _list(data.get("readers", []), applicants, empty=True)
+            monitors = _list(data["compliance"], groups["compliance"])
+            reviewer = data.get("alert_reviewer", monitors[0])
+            contact = data.get("evidence_contact")
+            required = data.get("review_before_approval", False)
+            if (
+                reviewer not in monitors
+                or ("evidence_contact" in data and contact not in applicants)
+                or type(required) is not bool
+            ):
+                raise ValueError("请核对预警经办人、补件联系人和审批联动设置。")
             limits = data.get("limits", {})
             percent = data.get("near_percent", 80)
             validate_limits(limits, percent)
             self.grants[key] = Grant(
                 _name(data["name"]),
                 depts,
-                _list(data["compliance"], groups["compliance"]),
+                monitors,
                 readers,
                 percent,
                 limits.copy(),
+                reviewer,
+                contact,
+                required,
             )
         if used != set(self.departments):
             raise ValueError("每个部门须至少加入一个授权范围。")

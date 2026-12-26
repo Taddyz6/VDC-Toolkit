@@ -1,0 +1,206 @@
+"""Local per-grant incident ledger. SQL projects inbox summaries without reading materials."""
+
+import sqlite3
+from threading import RLock
+
+from ..files import as_json, parse_json, sha
+from . import scale_review as review
+from .access import Hidden
+from .records import Conflict
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scale_cases (
+ id TEXT PRIMARY KEY,
+ binding TEXT NOT NULL,
+ scene TEXT NOT NULL,
+ exercise INTEGER NOT NULL,
+ metric TEXT NOT NULL,
+ period TEXT NOT NULL,
+ live INTEGER NOT NULL,
+ seq INTEGER NOT NULL,
+ state TEXT NOT NULL,
+ summary BLOB NOT NULL,
+ body BLOB NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_episode ON scale_cases
+ (binding,scene,exercise,metric,period) WHERE live=1;
+CREATE INDEX IF NOT EXISTS by_grant ON scale_cases(binding,state);
+"""
+
+
+def _binding(org, scope):
+    grant = org.grants[scope]
+    # Changing a reviewer or a material recipient must not transfer private history.
+    return sha(
+        as_json(
+            [
+                org.id,
+                scope,
+                sorted(grant.departments),
+                grant.alert_reviewer,
+                grant.evidence_contact,
+                org.employees.get(grant.evidence_contact),
+            ]
+        )
+    )
+
+
+def _measurements(group, day):
+    for key, row in group["rows"].items():
+        period = day[:4] if key == "outbound_ytd_people" else ""
+        identity = (group["scope"], group["scene"], group["exercise"], key, period)
+        sample = {
+            k: group[k]
+            for k in ("batches", "departments", "pending", "unverified", "near_percent", "notes")
+        }
+        lines = [k for k in ("rule", "internal") if row[k] and row[k]["level"] == "reached"]
+        yield identity, {**sample, "as_of": day, "lines": lines, "row": row}
+
+
+def _record(row, summary=False):
+    data = parse_json(row["summary"] if summary else row["body"])
+    if any(row[k] != data[k] for k in ("id", "metric", "state", "seq", "scene", "exercise")):
+        raise Conflict("预警记录不一致，请核对本机台账。")
+    if not summary:
+        if (
+            data["period"] != row["period"]
+            or data["live"] != row["live"]
+            or review.brief(data) != parse_json(row["summary"])
+        ):
+            raise Conflict("预警状态与索引不一致，请核对本机台账。")
+        for event in data["events"]:
+            if "file" in event and sha(event["file"]["text"].encode()) != event["file"]["sha256"]:
+                raise Conflict("材料校验不一致，已暂停查看和办理。")
+    return data
+
+
+class CaseStore:
+    def __init__(self, root, org):
+        self.lock = RLock()
+        self.org = org
+        self.bindings = {_binding(org, k): k for k in org.grants}
+        path = root / ".scale-reviews.sqlite3"
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("预警台账须为本机普通文件。")
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        try:
+            path.chmod(0o600)
+            self.db.row_factory = sqlite3.Row
+            self.db.executescript(_SCHEMA)
+        except Exception:
+            self.db.close()
+            raise
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    def _save(self, case, *, previous=None):
+        body = as_json(case)
+        summary = as_json(review.brief(case))
+        values = (case["live"], case["seq"], case["state"], summary, body, case["id"])
+        if previous is not None:
+            cursor = self.db.execute(
+                "UPDATE scale_cases SET live=?,seq=?,state=?,summary=?,body=? WHERE id=? AND seq=?",
+                (*values, previous),
+            )
+            if cursor.rowcount != 1:
+                raise Conflict("预警已由其他会话更新，请重新核对。")
+            return
+        self.db.execute(
+            "INSERT INTO scale_cases(live,seq,state,summary,body,id,binding,scene,exercise,metric,period)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                *values,
+                _binding(self.org, case["scope"]),
+                case["scene"],
+                case["exercise"],
+                case["metric"],
+                case["period"],
+            ),
+        )
+
+    def reconcile(self, overview, sources):
+        day = overview["as_of"]
+        current = {}
+        for group in overview["groups"]:
+            current.update(_measurements(group, day))
+        with self.lock, self.db:
+            for grant in overview["scopes"]:
+                scope = grant["id"]
+                binding = _binding(self.org, scope)
+                rows = self.db.execute(
+                    "SELECT * FROM scale_cases WHERE binding=? AND live=1", (binding,)
+                ).fetchall()
+                for row in rows:
+                    case = _record(row)
+                    if case["scope"] != scope:
+                        raise Conflict("预警范围与索引不一致。")
+                    key = (scope, row["scene"], bool(row["exercise"]), row["metric"], row["period"])
+                    sample = current.pop(key, None)
+                    if review.observe(case, sample, sources.get(key[:3]), day):
+                        self._save(case, previous=row["seq"])
+            for key, sample in current.items():
+                if sample["lines"]:
+                    self._save(review.new_review(key, sample, sources[key[:3]]))
+
+    def _grant(self, row, user):
+        if not row or row["binding"] not in self.bindings:
+            raise Hidden
+        scope = self.bindings[row["binding"]]
+        g = self.org.grants[scope]
+        if _binding(self.org, scope) != row["binding"] or (
+            user != g.alert_reviewer and (user != g.evidence_contact or row["state"] != review.WAIT)
+        ):
+            raise Hidden
+        return scope, g
+
+    def inbox(self, user):
+        result = []
+        with self.lock:
+            for binding, scope in self.bindings.items():
+                grant = self.org.grants[scope]
+                if user not in (grant.alert_reviewer, grant.evidence_contact):
+                    continue
+                query = "SELECT id,metric,state,seq,scene,exercise,binding,summary FROM scale_cases WHERE binding=?"
+                params = (binding,)
+                if user == grant.evidence_contact:
+                    query += " AND state=?"
+                    params += (review.WAIT,)
+                for row in self.db.execute(query, params):
+                    self._grant(row, user)
+                    item = _record(row, summary=True)
+                    if item["scope"] != scope:
+                        raise Hidden
+                    result.append(review.project(item, grant, user))
+        return result
+
+    def scope_for(self, key, user):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT binding,state FROM scale_cases WHERE id=?", (key,)
+            ).fetchone()
+            return self._grant(row, user)[0]
+
+    def view(self, key, user, action=None, args=None):
+        with self.lock, self.db:
+            row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (key,)).fetchone()
+            scope, grant = self._grant(row, user)
+            case = _record(row)
+            if case["scope"] != scope:
+                raise Hidden
+            if action is not None:
+                review.apply_action(case, grant, user, action, args)
+                self._save(case, previous=row["seq"])
+                if user == grant.evidence_contact:
+                    return {"submitted": True}
+            return review.project(review.brief(case), grant, user, case)
+
+    def gate(self, scope, scene, exercise):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT COUNT(*) FROM scale_cases WHERE binding=? AND scene=? AND exercise=? "
+                "AND live=1 AND state!=?",
+                (_binding(self.org, scope), scene, exercise, review.CLOSED),
+            ).fetchone()
+            return {"required": self.org.grants[scope].review_before_approval, "pending": row[0]}

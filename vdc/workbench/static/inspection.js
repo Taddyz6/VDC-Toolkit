@@ -34,8 +34,13 @@ export function inspection(t) {
     loading = true;
   function updateButton() {
     if (!approval) return;
-    approval.disabled = loading || !t.coverage?.complete;
-    approval.title = approval.disabled ? "需先载入本轮全部副本，再逐项核对。" : "";
+    const blocked = t.scale_gate?.required && t.scale_gate.pending > 0;
+    approval.disabled = blocked || loading || !t.coverage?.complete;
+    approval.title = blocked
+      ? "请先完成同一范围和场景的规模预警复核。"
+      : approval.disabled
+        ? "需先载入本轮全部副本，再逐项核对。"
+        : "";
   }
   const reader = {
     panel,
@@ -45,6 +50,7 @@ export function inspection(t) {
     pause: () => {},
     bind(b) {
       approval = b;
+      b.addEventListener("scalegate", updateButton);
       updateButton();
     },
     locationPicker() {

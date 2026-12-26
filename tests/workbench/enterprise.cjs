@@ -135,7 +135,12 @@ module.exports = async function run({
   // Automatic refresh must discover a risk without assignment, reload or forced refresh.
   await $('[data-indicator="domestic_people"][data-level="reached"]').waitFor({ timeout: 30000 });
   assert.equal(await $("#alert-count").textContent(), "3");
-  assert.equal(await $("#tasks .task").count(), 0);
+  await $("#tasks .scale-card").nth(1).waitFor({ timeout: 10000 });
+  assert.equal(await $("#tasks .task:not(.scale-card)").count(), 0);
+  assert.equal(await $("#tasks .scale-card").count(), 2);
+  assert.equal(await $("#tasks .scale-card").filter({ hasText: "演练" }).count(), 1);
+  await $(".watch-metric .case-link").waitFor();
+  assert.equal(await $(".watch-metric .case-link").count(), 1);
   assert.equal(await $('[data-indicator="vehicles"]').getAttribute("data-level"), "near");
   assert.match(await $('[data-indicator="outbound_ytd_people"]').innerText(), /待核实/);
   assert.doesNotMatch(await $("#desk").innerText(), /ZZZ900|990000|apply0|biz0|vdc-|undefined|NaN/);
@@ -152,9 +157,10 @@ module.exports = async function run({
   await click("刷新预警");
   await see("暂无已处理批次");
   assert.doesNotMatch(await $("#desk").innerText(), /售后与研发|joint/);
+  assert.equal(await $("#tasks .scale-card").count(), 0);
   use(compliance);
   await click("返回待办");
-  await see("暂无待办任务");
+  await see("规模预警复核");
   assert.equal(await $("#alert-count").textContent(), "3");
   console.log(
     "PASS read-only enterprise warning badge, threshold separation, mobile and unauthorized scopes",
@@ -186,6 +192,97 @@ module.exports = async function run({
   await banner.locator("summary").click();
   assert.equal(await $(".approvals input").inputValue(), "请核对规模适用范围");
   console.log("PASS compliance sees current scope warnings without losing the review form");
+  const approve = compliance.getByRole("button", { name: "通过合规复核", exact: true });
+  for (let i = 0; i < 5 && (await $(".coverage:not(.complete)").count()); i++) {
+    await click("下一处未载入");
+    await $(".review:not([data-loading]) .coverage").waitFor();
+  }
+  assert(await approve.isDisabled());
+  await $(".scale-gate .case-link").click();
+  await see("规模预警复核");
+  await see("触发依据");
+  const fixedTime = await compliance.evaluate(async () => {
+    const { fmt } = await import("/static/ui.js");
+    return fmt("2025-12-31T16:02:00Z", true);
+  });
+  assert.equal(fixedTime, "2026-01-01 00:02:00");
+  assert.equal(
+    await $("#tasks .selected time").innerText(),
+    (await $(".scale-figure .note").first().innerText()).slice(5, 16),
+  );
+  assert.match(await $(".scale-cause").innerText(), /内部管理线 3 人/);
+  assert.match(await $(".scale-cause").innerText(), /未达到 PI 规模条件/);
+  assert.match(await $(".scale-page").innerText(), /演练批次/);
+  assert.match(await $(".scale-page").innerText(), /3 人/);
+  assert.doesNotMatch(await $(".scale-page").innerText(), /ZZZ900|990000|undefined|NaN|biz0/);
+  await layout();
+  await capture("scale-review");
+  await click("记录意见");
+  await $("#modal .case-comment").fill("仅供合规复核的独立意见");
+  await click("保存意见", $("#modal"));
+  await see("仅供合规复核的独立意见");
+  await click("要求补件");
+  await $("#modal .case-comment").fill("请补充核对范围说明");
+  await click("发送补件要求", $("#modal"));
+  await see("等待补充材料");
+  assert.equal(await compliance.getByRole("button", { name: "完成复核", exact: true }).count(), 0);
+  use(applicant);
+  await $("#refresh").click();
+  assert.equal(await $("#tasks .scale-card").count(), 0);
+  use(other);
+  await $("#filters button").first().click();
+  await $("#tasks .scale-card").click({ timeout: 14000 });
+  await see("请补充核对范围说明");
+  assert.doesNotMatch(
+    await $(".scale-page").innerText(),
+    /内部管理线|独立意见|3 人|个人信息主体|触发依据|audit01/,
+  );
+  await layout();
+  await capture("scale-request");
+  await $(".case-comment").fill("已覆盖当期两部门台账");
+  await $(".case-file").setInputFiles({
+    name: "non-text.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from([0xff, 0xd8, 0xfe]),
+  });
+  await click("提交补充材料");
+  await $("#toast").filter({ hasText: "UTF-8" }).waitFor();
+  assert.equal(await $(".case-comment").inputValue(), "已覆盖当期两部门台账");
+  await $(".case-file").setInputFiles({
+    name: "hidden-original.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("已按有效标识去重。\n已复核所属范围。"),
+  });
+  await click("提交补充材料");
+  await $("#tasks .scale-card").waitFor({ state: "detached" });
+  use(compliance);
+  await compliance.bringToFront();
+  await see("已覆盖当期两部门台账");
+  await $(".case-attachment summary").click();
+  assert.match(await $(".case-attachment").innerText(), /已按有效标识去重/);
+  assert.doesNotMatch(await $(".case-attachment").innerText(), /hidden-original/);
+  await layout();
+  await capture("scale-recheck");
+  await click("完成复核");
+  await $("#modal select").selectOption("verified");
+  await $("#modal .case-comment").fill("已核对台账并记录处置");
+  await check("#modal");
+  await click("确认处理", $("#modal"));
+  await see("已核对台账并记录处置");
+  assert.equal(await $("#tasks .scale-card").count(), 1);
+  await capture("scale-complete");
+  await click("返回原任务");
+  await see("待合规复核");
+  await $(".review:not([data-loading]) .coverage").waitFor();
+  assert.equal(await $(".approvals input").inputValue(), "请核对规模适用范围");
+  assert(await approve.isEnabled());
+  await check(".decisionbox");
+  await click("通过合规复核");
+  await see("待归档");
+  assert.equal(await $("#tasks .scale-card").count(), 1);
+  console.log(
+    "PASS trigger, owner-only notes, scoped evidence request, UTF-8 attachment, final decision and same-scope approval gate",
+  );
   if (media === "yes") {
     use(applicant);
     await click("新建任务", applicant);

@@ -67,12 +67,16 @@ class Logins:
         org = self.roster.enterprise
         if org and role == "applicant":
             duty = f"所属部门 · {org.departments[org.employees[name]].name}。{duty}"
+            if any(g.evidence_contact == name for g in org.grants.values()):
+                duty += "按要求补充预警材料。"
         elif org and role == "business":
             names = [d.name for d in org.departments.values() if name in d.business]
             if names:
                 duty = f"负责部门 · {'、'.join(names)}。{duty}"
         elif org and role == "compliance" and org.monitored(name):
             duty = "可查看授权范围的规模预警。" + duty
+            if any(g.alert_reviewer == name for g in org.grants.values()):
+                duty += "办理规模预警复核。"
         return (
             f'<article class="{role}"><span class="tag">{ROLE_NAMES[role]}</span>'
             f"<h2>{escape(name)}</h2><p>{escape(duty)}</p>"

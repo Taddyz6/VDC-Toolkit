@@ -20,6 +20,7 @@ import {
   toast,
 } from "./ui.js";
 import { alertController } from "./alerts.js";
+import { scalePage } from "./scale.js";
 import { intake } from "./intake.js";
 import { gradingPage } from "./grading.js";
 import { workflow, progress } from "./workflow.js";
@@ -32,6 +33,7 @@ let list = [],
   epoch = 0,
   refresh = 0,
   loading = null,
+  originTask = null,
   busy = false;
 const ctx = { status: null, open, create, view, act, load };
 const isApplicant = () => ctx.status?.me.role === "applicant";
@@ -44,7 +46,18 @@ function sidebar() {
   $("count").textContent = list.length + " 项";
   const search = $("search").value.toLowerCase().trim();
   const filtered = list.filter((m) =>
-    [m.id, m.actor, m.handler, m.step, title(m), kinds[m.kind], status[m.state][0]]
+    [
+      m.id,
+      m.actor,
+      m.handler,
+      m.step,
+      title(m),
+      kinds[m.kind],
+      status[m.state][0],
+      m.kind === "scale"
+        ? "规模预警 " + m.scope_name + " " + m.scope + " " + (m.exercise ? "演练" : "正式")
+        : "",
+    ]
       .join(" ")
       .toLowerCase()
       .includes(search),
@@ -70,14 +83,19 @@ function sidebar() {
   );
   const nodes = subset(filter).map((m) => {
     const b = button("", () => open(m.id), "task" + (selection === m.id ? " selected" : ""));
+    const scale = m.kind === "scale";
+    if (scale) b.classList.add("scale-card");
     b.setAttribute("aria-pressed", String(selection === m.id));
     const line = el("div", "between", el("strong", "", title(m)), badge(m));
     b.append(
-      el("span", "tile " + m.kind, icon(m.kind)),
+      el("span", "tile " + m.kind, icon(scale ? "info" : m.kind)),
       el(
         "div",
         "grow",
         line,
+        scale
+          ? el("div", "scale-caption", (m.exercise ? "演练 · " : "") + "规模预警 · " + m.scope_name)
+          : null,
         m.step
           ? el(
               "div",
@@ -88,7 +106,7 @@ function sidebar() {
         el(
           "div",
           "between muted meta2",
-          el("span", "", idLabel(m) + " · V" + m.generation),
+          el("span", "", scale ? idLabel(m) : idLabel(m) + " · V" + m.generation),
           el("time", "", fmt(m.updated)),
         ),
       ),
@@ -155,7 +173,9 @@ function waiting() {
         "muted",
         biz
           ? "预检通过后，分配给你的申请会自动出现在这里。"
-          : "指定你复核的任务，在业务通过后会自动出现在这里。",
+          : ctx.status.alerts
+            ? "获指派的规模预警达线后直接进入待办。单笔申请在业务通过后进入合规复核。"
+            : "指定你复核的任务，在业务通过后会自动出现在这里。",
       ),
       el(
         "div",
@@ -234,6 +254,7 @@ async function create(kind = "service", demo = false, parent = null) {
   move();
 }
 async function open(id, created = false, tab = null) {
+  if (id !== originTask?.caseId) originTask = null;
   const stamp = ++epoch;
   selection = id;
   mode = "task";
@@ -279,8 +300,91 @@ async function open(id, created = false, tab = null) {
 function view(t, tab = null) {
   if (!t || selection !== t.id) return;
   task = t;
+  if (t.kind === "scale") {
+    const src = originTask?.caseId === t.id ? originTask : null;
+    return scalePage(
+      t,
+      ctx,
+      src
+        ? async () => {
+            await open(src.id, false, src.viewer ? "viewer" : null);
+            if (task?.id === src.id && task.seq === src.seq && task.revision === src.revision) {
+              const field = $("desk").querySelector(".approvals input");
+              if (field) field.value = src.comment;
+            }
+          }
+        : null,
+    );
+  }
   workflow(t, ctx, tab);
   alerts.attach(t);
+  paintGate(t);
+}
+
+function caseLink(group, key) {
+  const match = list.find(
+    (m) =>
+      m.kind === "scale" &&
+      m.metric &&
+      m.live &&
+      m.scope === group.scope &&
+      m.scene === group.scene &&
+      m.exercise === group.exercise &&
+      (key ? m.metric === key : m.state !== "SCALE_CLOSED"),
+  );
+  if (!match) return null;
+  const text =
+    match.state === "SCALE_CLOSED"
+      ? "查看处置记录"
+      : match.state === "SCALE_MATERIAL"
+        ? "查看补件进度"
+        : "办理预警";
+  return button(
+    text,
+    () => {
+      if (task?.state === "COMPLIANCE") {
+        const field = $("desk").querySelector(".approvals input");
+        originTask = {
+          caseId: match.id,
+          id: task.id,
+          seq: task.seq,
+          revision: task.revision,
+          viewer: !!field,
+          comment: field?.value || "",
+        };
+      } else originTask = null;
+      return open(match.id);
+    },
+    "link case-link",
+    "right",
+  );
+}
+function paintGate(t) {
+  if (!t?.scale_gate || task !== t) return;
+  const desk = $("desk"),
+    gate = t.scale_gate;
+  const old = desk.querySelector(".scale-gate");
+  const approve = desk.querySelector(".approvals button.primary");
+  approve?.dispatchEvent(new Event("scalegate"));
+  old?.remove();
+  if (!gate.pending) return;
+  const group = {
+    scope: t.authority.scope,
+    scene: t.kind === "service" ? "service" : t.plan.scene,
+    exercise: !!t.plan.population.exercise,
+  };
+  const link = caseLink(group);
+  const hint = gate.required
+    ? "通过合规复核前须完成预警复核，仍可退回整改。"
+    : "本范围可并行办理预警和合规复核。";
+  const note = notice(
+    (group.exercise ? "演练 · " : "") + "同一范围和场景有 " + gate.pending + " 项预警待处理",
+    hint + (link ? "" : "请由预警经办人处理。"),
+    "amber",
+    link,
+  );
+  note.classList.add("scale-gate");
+  desk.querySelector(".tabs")?.before(note);
 }
 async function act(m, action, data) {
   const stamp = epoch;
@@ -295,7 +399,13 @@ async function act(m, action, data) {
     if (action === "preview") return result;
     if (stamp !== epoch) return;
     if (action === "report") return result;
-    if (result.deleted) {
+    if (result.submitted) {
+      selection = task = null;
+      await load(true);
+      await home();
+      toast("材料已提交，待办已回到预警经办人。");
+      return;
+    } else if (result.deleted) {
       await create();
       toast("已清理该任务的本地文件和记录。");
     } else {
@@ -312,6 +422,10 @@ async function act(m, action, data) {
         (current.seq !== m.seq || current.history?.token !== m.history?.token)
       )
         view(current);
+      else if (current?.scale_gate && task === m) {
+        m.scale_gate = current.scale_gate;
+        paintGate(m);
+      }
     }
     throw e;
   } finally {
@@ -350,12 +464,14 @@ async function load(force = false) {
       const query = watching
         ? "?current=" + encodeURIComponent(selection) + "&after=" + (force ? 0 : task.seq)
         : "";
-      const { tasks: updated, current } = await request("tasks" + query);
+      const { tasks: updated, current, scale_gate: gate } = await request("tasks" + query);
       if (ticket !== refresh || stamp !== epoch) return;
       online(true);
       if (force || JSON.stringify(updated) !== JSON.stringify(list) || !$("filters").childElementCount) {
         list = updated;
         sidebar();
+        alerts.relink();
+        paintGate(task);
       }
       if (!$("desk").dataset.ready) {
         $("desk").dataset.ready = "true";
@@ -377,6 +493,9 @@ async function load(force = false) {
         if (current && current.id === selection && current.seq >= task.seq) {
           if ($("modal").open && !$("modal").dataset.working) $("modal").close();
           view(current);
+        } else if (gate && JSON.stringify(gate) !== JSON.stringify(task.scale_gate)) {
+          task.scale_gate = gate;
+          paintGate(task);
         } else if (m.seq === task.seq && active(m)) progress(m);
       }
     } catch (e) {
@@ -416,7 +535,7 @@ function help() {
         "p",
         "",
         ctx.status?.alerts
-          ? "在“规模预警”按授权范围和场景核对累计规模。演练批次单独查看。内部管理线与规则规模条件分别提示，不会自动改变任务结论。查看合计不授予单笔任务审批权限。"
+          ? "在“规模预警”核对累计规模。达线后，经办人可在“我的待办”核对依据、要求补件并记录处置。启用审批联动的范围须先处理相关预警，再通过单笔合规复核。演练与正式批次分开办理。"
           : "可在新建工单的“跨批统计”中依次载入两批合成样例。业务确认范围并完成处理后，获授权的账号可核对去重后的累计规模。",
       ),
       el("h3", "", "3  检查结果与退回整改"),
@@ -449,14 +568,18 @@ function help() {
     ),
   );
 }
-const alerts = alertController((panel) => {
-  ++epoch;
-  selection = task = null;
-  mode = "alerts";
-  sidebar();
-  $("desk").replaceChildren(panel);
-  move();
-}, home);
+const alerts = alertController(
+  (panel) => {
+    ++epoch;
+    selection = task = null;
+    mode = "alerts";
+    sidebar();
+    $("desk").replaceChildren(panel);
+    move();
+  },
+  home,
+  caseLink,
+);
 $("new").onclick = () => create();
 $("grade").onclick = () => {
   if (mode === "grading") return move();

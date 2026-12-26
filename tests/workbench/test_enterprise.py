@@ -528,6 +528,19 @@ class ComplianceAlertsTests(EnterpriseCase):
         self.assertAlmostEqual(video["unique"] * 3600, 1)
         self.assertTrue(video["uncertain"])
         self.assertEqual(self.report(scene="product_test")["rows"]["domestic_vehicles"]["value"], 2)
+        reviews = [t for t in self.board.tasks("audit1") if t["kind"] == "scale"]
+        self.assertEqual(len(reviews), 3)
+        self.assertEqual(
+            {t["metric"] for t in reviews},
+            {"source_images", "source_real_hours", "domestic_vehicles"},
+        )
+        for item in reviews:
+            self.assertTrue(item["mine"])
+            self.assertEqual(item["scene"], "perception")
+            info = self.board.detail(item["id"], "audit1")
+            self.assertEqual(info["current"]["row"], view["rows"][item["metric"]])
+            self.assertEqual(info["trigger"]["lines"], ["internal"])
+        self.assertFalse(self.board.tasks("audit2"))
         job = parse_json(self.board.cards[img["id"]].job.read_bytes())
         for key in (img["id"], job["population"]["fleet"]["members"][0], "ZZZ900", "applicant"):
             self.assertNotIn(key, str(view))
@@ -737,19 +750,24 @@ class AlertRefreshTests(EnterpriseCase):
         from threading import Event
         from unittest.mock import patch
 
+        from vdc.workbench import monitor
+
         self.send()
         second = self.send("ding", ((3, 3),))
         ready, go = Event(), Event()
-        collect = self.board.history.collect
+        # Processing now warms the aggregate cache before the first GET. Pause
+        # that GET after aggregation, for both cached and uncached reads.
+        aggregate = monitor.overview
 
         def slow(*args, **kwargs):
-            result = collect(*args, **kwargs)
-            ready.set()
-            self.assertTrue(go.wait(12))
+            result = aggregate(*args, **kwargs)
+            if not ready.is_set():
+                ready.set()
+                self.assertTrue(go.wait(12))
             return result
 
         with (
-            patch.object(self.board.history, "collect", side_effect=slow),
+            patch.object(monitor, "overview", side_effect=slow),
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             view = pool.submit(self.report)
@@ -762,6 +780,7 @@ class AlertRefreshTests(EnterpriseCase):
         self.assertEqual(fresh["batches"], 1)
         self.assertEqual(fresh["rows"]["domestic_people"]["value"], 2)
         self.assertEqual(fresh, self.report())
+        self.assertFalse(any(t["mine"] for t in self.board.tasks("audit1")))
 
     def test_unknown_and_unauthorized_reviewer_ids_return_same_failure(self):
         for reviewer in ("audit3", "not-a-member", "biz1", ""):

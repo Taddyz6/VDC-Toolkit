@@ -60,8 +60,9 @@ def check_scope(card):
 
 
 class Worker:
-    def __init__(self, models, opa):
+    def __init__(self, models, opa, changes):
         self.models, self.opa = models, opa
+        self.changes = changes
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vdc-local")
 
     def schedule(self, card, inspector=None):
@@ -129,7 +130,7 @@ class Worker:
             )
             revision = state["digest"]
             result = verified(task, {**m, "revision": revision})
-            with card.lock:
+            with card.lock, self.changes(card):
                 card.change(
                     "processed",
                     state=next_state(result["summary"]),

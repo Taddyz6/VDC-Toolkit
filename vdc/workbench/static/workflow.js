@@ -638,6 +638,7 @@ function history(t, ctx) {
     else if (e.opened)
       more.push("历史版本已打开 " + e.opened.length + (t.kind === "service" ? " 张表" : " 份影像"));
     if (e.checks) more.push("已核对 " + e.checks.map((k) => checkNames[k]).join("、"));
+    if (e.scale_checked) more.push("已完成规模预警前置核验");
     if (e.measured) more.push("确认统计范围后计算 " + e.measured.length + " 项");
     if (e.recount?.length) more.push("重新核对 " + e.recount.length + " 项累计统计");
     if (e.history_fields?.length) more.push("采用跨批统计 " + e.history_fields.length + " 项");
@@ -654,7 +655,6 @@ function history(t, ctx) {
       const items = Array.isArray(e.outputs) ? e.outputs : Object.values(e.outputs).flat();
       more.push("保留 " + [...new Set(items)].map(label).join("、"));
     }
-    if (e.checks) more.push(e.checks.map((k) => checkNames[k]).join("，"));
     if (e.revision) more.push("版本摘要 " + e.revision.slice(0, 12));
     if (e.previous) more.push("基于 " + e.previous.slice(0, 12));
     list.append(
@@ -671,7 +671,13 @@ function history(t, ctx) {
       ),
     );
   }
-  const box = el("div", "", ledger(t), rowHead("本机操作记录", "按时间倒序 · 经办账号由本机会话记录"), list);
+  const box = el(
+    "div",
+    "",
+    ledger(t),
+    rowHead("本机操作记录", "按北京时间倒序 · 经办账号由本机会话记录"),
+    list,
+  );
   if (t.parent_available)
     box.prepend(
       button("查看原任务 " + t.parent.slice(4).toUpperCase(), () => ctx.open(t.parent), "link", "flow"),
@@ -692,6 +698,13 @@ function history(t, ctx) {
                 "div",
                 "stack",
                 notice("此操作不可撤销", "任务的全部原件、副本、复核记录及受限映射将从工作目录移除。", "red"),
+                t.authority
+                  ? el(
+                      "p",
+                      "note",
+                      "系统将重新核算本范围的累计规模。单独保存的预警复核历史与补件材料仍会保留。",
+                    )
+                  : null,
                 field("输入任务编号 " + idLabel(t) + " 确认", code),
               ),
               "确认清理",

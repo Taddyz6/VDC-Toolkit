@@ -3,8 +3,10 @@
 import secrets
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
+from time import monotonic
 
 from .. import workflow
 from ..files import as_json, parse_json, read_file, sha
@@ -16,8 +18,9 @@ from .archive import internal_report
 from .fields import matches_declaration, vin_column
 from .intake import create, preflight, route_upload
 from .organization import authorized
-from .records import ACTIVE, KEY, REASONS, VISIBLE, Card, Conflict, check_for, lease, now
+from .records import ACTIVE, KEY, REASONS, SCALE_KEY, VISIBLE, Card, Conflict, check_for, lease, now
 from .review import amend, fingerprint, preview, verified
+from .scale_store import CaseStore
 from .worker import Changed, Worker, check_scope, next_state
 
 
@@ -50,14 +53,19 @@ class Board:
         self.owner = lease(self.root)
         self.closed = False
         self.lock = RLock()
-        self.worker = Worker(models, opa)
+        self.worker = Worker(models, opa, self._changes)
         self.cards = {}
         self.history = history.History()
         self.alert_totals = monitor.Totals()
+        self.reviews = None
+        self._due = {}
         try:
             for folder in self.root.iterdir():
                 if KEY.fullmatch(folder.name):
                     self.cards[folder.name] = Card(folder)
+            if org := self.roster.enterprise:
+                self.reviews = CaseStore(self.root, org)
+                self._sync(org.grants)
         except Exception:
             self.close()
             raise
@@ -70,6 +78,8 @@ class Board:
             for card in self.cards.values():
                 card.stop.set()
         self.worker.pool.shutdown(wait=True)
+        if self.reviews:
+            self.reviews.close()
         self.owner.close()
 
     def source(self, key):
@@ -109,6 +119,14 @@ class Board:
             # Routing and state must refer to the same immutable card snapshot.
             snapshots = [c.meta for c in self.cards.values()]
         rows = [Card.brief(m) | routing(m, who) for m in snapshots if visible(m, who)]
+        if self.reviews:
+            org = self.roster.enterprise
+            scopes = [
+                k for k, g in org.grants.items() if user in (g.alert_reviewer, g.evidence_contact)
+            ]
+            if scopes:
+                self._sync(scopes, force=False)
+                rows.extend(self.reviews.inbox(user))
         return sorted(rows, key=lambda x: (x["updated"], x["id"]), reverse=True)
 
     def alerts(self, user):
@@ -119,6 +137,10 @@ class Board:
             or not (grants := org.monitored(user))
         ):
             raise Denied
+        return self._overview(grants)[0]
+
+    def _overview(self, grants):
+        org = self.roster.enterprise
 
         # Keep task locks independent. A change during verification gets one
         # fresh snapshot before the caller is asked to retry.
@@ -130,8 +152,64 @@ class Board:
             with self.lock:
                 latest = history.groups(self.cards.values(), org, grants)
                 if day == history.today() and monitor.version(groups) == monitor.version(latest):
-                    return result
+                    return result, monitor.version(groups)
         raise Conflict("授权范围的统计正在变化，请重新刷新预警。")
+
+    def _sync(self, scopes, *, force=True):
+        """Use one scope lock for case reconciliation, disposition and approval."""
+        with self.reviews.lock:
+            day, clock = history.today(), monotonic()
+            grants = {}
+            for scope in scopes:
+                when, due = self._due.get(scope, (None, 0))
+                if force or day != when or clock >= due:
+                    grants[scope] = self.roster.enterprise.grants[scope]
+                    self._due.pop(scope, None)
+            if grants:
+                snapshot, versions = self._overview(grants)
+                self.reviews.reconcile(
+                    snapshot, {key: sha(as_json(v)) for key, v in versions.items()}
+                )
+                self._due.update(dict.fromkeys(grants, (day, clock + 12)))
+
+    @contextmanager
+    def _changes(self, card, *, enabled=True):
+        """Publish a verified source transition before the next compliance decision."""
+        binding = card.meta.get("authority")
+        if not enabled or not binding or not self.reviews:
+            yield
+            return
+        with self.reviews.lock:
+            old = card.meta
+            try:
+                yield
+            finally:
+                if card.removed or any(
+                    old.get(k) != card.meta.get(k) for k in ("state", "generation", "superseded_by")
+                ):
+                    scope = binding["scope"]
+                    try:
+                        self._sync([scope])
+                    except Exception:  # noqa: BLE001 - do not turn a committed engine result into a failed upload
+                        # Retry on the next inbox read. Approval and case decisions
+                        # always recheck synchronously and propagate any failure.
+                        self._due.pop(scope, None)
+
+    def _scale_view(self, key, user, action=None, args=None):
+        self.roster.identity(user)
+        if not self.reviews:
+            raise Hidden
+        with self.reviews.lock:
+            scope = self.reviews.scope_for(key, user)
+            self._sync([scope])
+            return self.reviews.view(key, user, action, args)
+
+    def _gate(self, m, *, force=True):
+        scope = m["authority"]["scope"]
+        first = m["events"][0]
+        with self.reviews.lock:
+            self._sync([scope], force=force)
+            return self.reviews.gate(scope, first["scene"], first["exercise"])
 
     def updates(self, user, key, after=0):
         """One scoped refresh, even if a revision changes between list and detail."""
@@ -149,7 +227,22 @@ class Board:
                 # Project only the same brief fields that the inbox normally exposes.
                 selected.update({k: current.get(k) for k in selected})
                 rows.sort(key=lambda x: (x["updated"], x["id"]), reverse=True)
-        return {"tasks": rows, "current": current}
+        response = {"tasks": rows, "current": current}
+        if (
+            self.reviews
+            and selected
+            and selected["state"] == "COMPLIANCE"
+            and selected["mine"]
+            and current is None
+        ):
+            # Another reviewer can finish a scope review without editing this
+            # source task. Send only the gate, not a replacement approval form.
+            with self.lock:
+                card = self.cards.get(key)
+                m = card.meta if card else None
+            if m and m.get("authority") and selected["seq"] == m["seq"]:
+                response["scale_gate"] = self._gate(m, force=False)
+        return response
 
     def submit(self, config, files, *, user, parent=None):
         if not isinstance(config, dict):
@@ -161,7 +254,7 @@ class Board:
         config["actor"] = user
         if parent is not None:
             previous = self._lookup(parent)
-            with previous.lock:
+            with previous.lock, self._changes(previous):
                 if previous.removed or previous.meta["actor"] != user:
                     raise Hidden
                 if (
@@ -292,6 +385,8 @@ class Board:
         )
 
     def detail(self, key, user):
+        if isinstance(key, str) and SCALE_KEY.fullmatch(key):
+            return self._scale_view(key, user)
         card = self._lookup(key)
         who = self.roster.principal(user)
         with card.lock:
@@ -304,6 +399,8 @@ class Board:
             # linked record already removed by the applicant.
             if card.meta.get("authority"):
                 data.pop("batch_offer", None)
+                if who["role"] == "compliance" and data["state"] == "COMPLIANCE":
+                    data["scale_gate"] = self._gate(card.meta)
             if who["role"] == "applicant":
                 if data["state"] in {
                     "SCOPE",
@@ -324,9 +421,11 @@ class Board:
             return data
 
     def action(self, key, action, payload, *, user):
+        if isinstance(key, str) and SCALE_KEY.fullmatch(key):
+            return self._scale_view(key, user, action, payload)
         card = self._lookup(key)
         who = self.roster.principal(user)
-        with card.lock:
+        with card.lock, self._changes(card, enabled=action != "preview"):
             if not visible(card.meta, who):
                 raise Hidden
             if not isinstance(payload, dict):
@@ -469,6 +568,14 @@ class Board:
             raise Conflict("请打开本轮副本并逐项核对，再提交复核。")
         if not self._result(card):
             raise Conflict("版本核验未通过，已阻止复核。")
+        receipt = {}
+        if role == "compliance" and decision == "approve" and card.meta.get("authority"):
+            gate = self._gate(card.meta)
+            if gate["required"] and gate["pending"]:
+                raise Conflict("同一授权范围及场景仍有待处理的规模预警，请先完成预警复核。")
+            if gate["required"]:
+                # Source task readers do not inherit access to a case or its contents.
+                receipt["scale_checked"] = True
         result = workflow.review(card.engine, card.meta["revision"], role, actor, decision)
         card.change(
             "decision",
@@ -480,6 +587,7 @@ class Board:
                 "comment": comment,
                 "opened": card.meta.get("opened", []),
                 "coverage": loaded,
+                **receipt,
                 **location,
                 **args,
             },

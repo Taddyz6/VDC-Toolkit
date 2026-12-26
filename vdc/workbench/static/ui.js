@@ -47,6 +47,11 @@ export const names = {
 };
 export const label = (key) => names[key] || key || "待确认";
 export const status = {
+  SCALE_REVIEW: ["待复核", "amber", 0],
+  SCALE_MATERIAL: ["待补件", "amber", 0],
+  SCALE_READY: ["待复审", "blue", 0],
+  SCALE_CLOSED: ["已处理", "green", 0],
+  SCALE_ENDED: ["已结束", "gray", 0],
   PREFLIGHT: ["预检中", "busy", 0],
   SCOPE: ["待确认范围", "blue", 1],
   BLOCKED: ["预检待修正", "amber", 0],
@@ -67,7 +72,9 @@ export const status = {
 export const active = (item) => status[item.state][1] === "busy";
 export const idLabel = (item) => item.id.slice(4).toUpperCase();
 export const title = (m) =>
-  ({ service: "车机重启复现", image: "路测图片脱敏", video: "路测视频脱敏" })[m.kind];
+  m.kind === "scale"
+    ? m.label
+    : { service: "车机重启复现", image: "路测图片脱敏", video: "路测视频脱敏" }[m.kind];
 export const stepTitles = ["申请预检", "范围确认", "脱敏处理", "业务复核", "合规复核", "内部归档"];
 export const reasons = {
   scope: "保留范围过宽或用途不符",
@@ -187,20 +194,21 @@ export function table(headers, rows, cls = "") {
   host.tabIndex = 0;
   return host;
 }
+// The queue, annual measurement window and evidence log share the same calendar day.
+const beijing = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
 export function fmt(date, full = false) {
-  const d = new Date(date),
-    pad = (n) => String(n).padStart(2, "0");
-  return (
-    (full ? d.getFullYear() + "-" : "") +
-    pad(d.getMonth() + 1) +
-    "-" +
-    pad(d.getDate()) +
-    " " +
-    pad(d.getHours()) +
-    ":" +
-    pad(d.getMinutes()) +
-    (full ? ":" + pad(d.getSeconds()) : "")
-  );
+  const parts = Object.fromEntries(beijing.formatToParts(new Date(date)).map((p) => [p.type, p.value]));
+  const short = parts.month + "-" + parts.day + " " + parts.hour + ":" + parts.minute;
+  return full ? parts.year + "-" + short + ":" + parts.second : short;
 }
 export function steps(index, archived = false, warn = false) {
   return el(

@@ -74,6 +74,8 @@ def _history(meta):
             stage = ROLES[e["role"]]
             if e["decision"] == "approve":
                 outcome = "通过 · " + "、".join(CHECKS[k] for k in e["checks"])
+                if e.get("scale_checked"):
+                    outcome += " · 已完成规模预警前置核验"
             else:
                 outcome = "退回 · " + _reason(e, meta["kind"])
             if c := e.get("coverage"):

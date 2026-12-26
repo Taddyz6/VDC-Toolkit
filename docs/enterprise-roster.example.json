@@ -13,6 +13,9 @@
         "name": "售后与研发联合核查",
         "departments": ["service", "lab"],
         "compliance": ["audit01"],
+        "alert_reviewer": "audit01",
+        "evidence_contact": "apply02",
+        "review_before_approval": true,
         "readers": ["apply02"],
         "near_percent": 75,
         "limits": {"vehicles": 4, "domestic_people": 3, "source_images": 3, "domestic_vehicles": 4}

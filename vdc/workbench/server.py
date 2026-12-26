@@ -23,8 +23,9 @@ from .access import Denied, Hidden, Roster
 from .board import Board
 from .intake import ITEMS, MAX_UPLOAD, MIB, FieldClarification, Upload, inspect_fields, route_upload
 from .login import Logins, Unauthorized
-from .records import KEY, Conflict
+from .records import KEY, SCALE_KEY, Conflict, inbox_key
 from .samples import example
+from .scale_review import ACTIONS as SCALE_ACTIONS
 from .worker import safe_issue
 
 STATIC = Path(__file__).with_name("static")
@@ -38,6 +39,7 @@ ASSETS = {
     "/static/grading.js": ("grading.js", "text/javascript"),
     "/static/facts.js": ("facts.js", "text/javascript"),
     "/static/alerts.js": ("alerts.js", "text/javascript"),
+    "/static/scale.js": ("scale.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
     "/static/evidence.js": ("evidence.js", "text/javascript"),
@@ -196,7 +198,7 @@ class Web:
                     if (
                         set(req.args) - {"current", "after"}
                         or len(keys) != 1
-                        or not KEY.fullmatch(keys[0])
+                        or not inbox_key(keys[0])
                         or len(after) != 1
                         or not re.fullmatch("[0-9]{1,15}", after[0])
                     ):
@@ -211,17 +213,22 @@ class Web:
                 return response
         if path in ("/api/tasks", "/api/fields") and method == "POST":
             return self._upload(req, user)
-        match = re.fullmatch(r"/api/tasks/(" + KEY.pattern + r")(?:/([a-z]+))?", path)
+        match = re.fullmatch(
+            r"/api/tasks/(" + KEY.pattern + "|" + SCALE_KEY.pattern + r")(?:/([a-z]+))?", path
+        )
         if match:
             key, action = match.groups()
+            scale = SCALE_KEY.fullmatch(key)
+            if scale and req.query_string:
+                return error(400, "预警办理范围由当前账号决定。")
             if not action and method == "GET":
                 return reply(self.board.detail(key, user))
-            if action in ACTIONS:
+            if action in (SCALE_ACTIONS if scale else ACTIONS):
                 if method != "POST":
                     return error(405, "需要明确提交操作。")
                 if req.mimetype != "application/json":
                     return error(415, "请使用 JSON 提交本次操作。")
-                req.max_content_length = 64 * 1024
+                req.max_content_length = (192 if scale else 64) * 1024
                 data = parse_json(req.get_data(cache=False))
                 return reply(self.board.action(key, action, data, user=user))
         return error(404, "没有这个本地接口。")

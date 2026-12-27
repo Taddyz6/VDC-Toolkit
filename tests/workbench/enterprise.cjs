@@ -41,7 +41,7 @@ module.exports = async function run({
   assert.doesNotMatch(await $("#desk").innerText(), /研发独立核查|biz02|audit02/);
   use(other);
   await see("新建处理任务");
-  const scope = async (page, biz, n, paired) => {
+  const scope = async (page, biz, n, paired, extraPerson = false) => {
     use(page);
     await click("新建任务", page);
     await see("新建处理任务");
@@ -56,6 +56,7 @@ module.exports = async function run({
         "A02,ZZZ90000000000002,Test-B,1.1,990000199001010025",
         "A03,ZZZ90000000000003,Test-C,1.2,990000199001010033",
       ];
+      if (extraPerson) data[0] = "A04,ZZZ90000000000001,Test-A,1.0,990000199001010041";
       await $("#file-sheet").setInputFiles({
         name: "test.csv",
         mimeType: "text/csv",
@@ -455,6 +456,9 @@ module.exports = async function run({
   const moments = comparison.locator(".comparison-point");
   await moments.nth(2).waitFor();
   assert.equal(await moments.count(), 3);
+  const selected = comparison.locator('.comparison-point[aria-current="step"]');
+  assert.equal(await selected.count(), 1);
+  assert.match(await selected.innerText(), /当前/);
   assert.match(await comparison.innerText(), /触发时/);
   assert.match(await comparison.innerText(), /处置时/);
   assert.match(await comparison.innerText(), /当前/);
@@ -467,6 +471,7 @@ module.exports = async function run({
   await capture("report-comparison-mobile");
   await moments.first().click();
   assert.equal(await sources.locator("select").inputValue(), "1");
+  assert.match(await selected.innerText(), /触发时/);
   if (rules === "yes") {
     // The second task was resubmitted after this trigger. Never substitute V2 for V1.
     await sources.getByText(/当前没有同时满足任务权限/).waitFor();
@@ -479,9 +484,11 @@ module.exports = async function run({
     assert((await source.innerText()).includes(code));
   }
   await moments.nth(1).click();
+  assert.match(await selected.innerText(), /处置时/);
   await source.waitFor();
   assert((await source.innerText()).includes(code));
   await moments.last().click();
+  assert.match(await selected.innerText(), /当前/);
   await source.waitFor();
   assert.equal(await sources.locator("select").inputValue(), "0");
   await compliance.setViewportSize({ width: 1410, height: 950 });
@@ -621,6 +628,102 @@ module.exports = async function run({
   assert.match(extra, /已核实并处置/);
   console.log(
     "PASS task-specific basis, protected return, default report for three assignees and restricted appendix with exact version receipt",
+  );
+  // Formal test records are synthetic. Keep the earlier exercise and both of
+  // its archived reports intact while the other case goes through a second round.
+  const reviewFormal = async (decision, note) => {
+    await click("完成复核");
+    await $("#modal select").selectOption(decision);
+    await $("#modal .case-comment").fill(note);
+    await check("#modal");
+    await click("确认处理", $("#modal"));
+    await $("#modal").waitFor({ state: "hidden" });
+    await see(note);
+  };
+  await $("#filters button").first().click();
+  await $("#tasks .scale-card").click();
+  await see("规模预警复核");
+  const formalId = await $(".scale-heading .meta span").first().textContent();
+  assert.notEqual(formalId, caseId.slice(4).toUpperCase());
+  await reviewFormal("verified", "本轮统计已核对");
+  await $("#tasks .scale-card").waitFor({ state: "detached" });
+  await scope(applicant, business, 1, false);
+  use(compliance);
+  await compliance.bringToFront();
+  await $("#alerts").click();
+  await click("刷新预警");
+  await $(".watch-metric .case-link").filter({ hasText: "查看处置记录" }).waitFor();
+  assert.equal(await $("#tasks .scale-card").count(), 0);
+  await scope(applicant, business, 1, false, true);
+  use(compliance);
+  await compliance.bringToFront();
+  await click("刷新预警");
+  const repeat = $("#tasks .scale-card").filter({ hasText: formalId });
+  await repeat.waitFor({ timeout: 22000 });
+  assert.equal(await $("#tasks .scale-card").count(), 1);
+  assert.match(await repeat.innerText(), /再次复核/);
+  await repeat.click();
+  await see(formalId);
+  const hint = $(".scale-recheck");
+  await hint.waitFor({ timeout: 5000 });
+  assert.match(await hint.innerText(), /累计规模增加/);
+  assert.match(await hint.innerText(), /上次处置 3 人/);
+  assert.match(await hint.innerText(), /重开时 4 人/);
+  assert.equal(await $(".scale-event").filter({ hasText: "再次发起复核" }).count(), 1);
+  await click("查看本次变化", hint);
+  await $(".comparison-point").nth(3).waitFor();
+  assert.match(await $(".source-selector select option:checked").innerText(), /重开/);
+  assert.equal(await $(".comparison-point").count(), 4);
+  const focus = $('.comparison-point[aria-current="step"]');
+  assert.equal(await focus.count(), 1);
+  assert.match(await focus.innerText(), /第 1 次重开/);
+  const selector = $(".source-selector select");
+  const reopenedPoint = await selector.inputValue();
+  await selector.selectOption("0");
+  assert.match(await focus.innerText(), /当前/);
+  await selector.selectOption(reopenedPoint);
+  assert.match(await focus.innerText(), /第 1 次重开/);
+  await $(".comparison-point").filter({ hasText: "第 1 次重开" }).click();
+  await $(".source-results").filter({ hasText: "当前没有同时满足" }).waitFor();
+  assert.match(await $(".source-selector select option:checked").innerText(), /重开/);
+  assert.equal(await $(".source-row").count(), 0);
+  assert.doesNotMatch(await $(".scale-body").innerText(), /ZZZ900|990000|undefined|NaN|null|vdc-/);
+  await layout();
+  await capture("scale-reopened");
+  await compliance.setViewportSize({ width: 390, height: 860 });
+  await capture("scale-reopened-mobile");
+  await compliance.setViewportSize({ width: 1410, height: 950 });
+  await reviewFormal("dismissed", "再次核验该统计口径");
+  await $(".scale-event").filter({ hasText: "完成预警复核" }).nth(1).waitFor();
+  assert.equal(await $("#tasks .scale-card").count(), 0);
+  await $("#audit").click();
+  await see("历史预警");
+  await $('.audit-entry[data-state="SCALE_CLOSED"]').waitFor();
+  assert.equal(await $(".audit-entry").count(), 1);
+  await click("查看记录", $(".audit-entry"));
+  await see(formalId);
+  await click("导出复核报告");
+  const [rechecked] = await Promise.all([
+    compliance.waitForEvent("download"),
+    click("下载 Markdown", $("#modal")),
+  ]);
+  const recheckedText = await fs.readFile(await rechecked.path(), "utf8");
+  await $("#modal").waitFor({ state: "hidden" });
+  assert.match(recheckedText, /再次复核 1 次，已完成处置 2 次/);
+  assert.match(recheckedText, /第 1 次重开/);
+  assert.match(recheckedText, /第 2 次处置/);
+  assert.match(recheckedText, /上次处置 3 人，重开时 4 人/);
+  assert.doesNotMatch(
+    recheckedText,
+    /演练批次|vdc-|ZZZ900|990000|audit0|biz0|apply0|本轮统计已核对|再次核验该统计口径/,
+  );
+  use(independent);
+  await $("#audit").click();
+  await see("历史预警");
+  assert.equal(await $(".audit-entry").count(), 0);
+  assert(!(await $("#desk").innerText()).includes(formalId));
+  console.log(
+    "PASS duplicate upload stays closed, unique growth reopens only the assigned case, two reviews and their separately pinned report on desktop and mobile",
   );
   if (media === "yes") {
     use(applicant);

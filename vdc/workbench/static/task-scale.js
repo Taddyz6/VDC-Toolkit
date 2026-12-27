@@ -8,7 +8,7 @@ const captions = {
   pending: "仍有预警未办结",
   handled: "关联预警已处理",
   mixed: "部分已处理，部分自动结束",
-  ended: "自动结束，未作人工处置",
+  ended: "本轮已自动结束",
   legacy: "历史版本未留存关联明细",
   restricted: "预警授权已变更，原记录不可见",
 };

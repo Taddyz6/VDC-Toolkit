@@ -32,12 +32,19 @@ DECISIONS = {"verified": "已核实并处置", "dismissed": "核实后排除"}
 EVENTS = {
     "triggered": "生成预警",
     "escalated": "新增达线条件",
+    "reopened": "再次发起复核",
     "request": "发起补件",
     "withdraw": "撤回补件要求",
     "material": "补充材料",
     "opinion": "记录复核意见",
     "resolve": "完成复核",
     "ended": "本轮结束",
+}
+RECHECKS = {
+    "increase": "累计规模增加",
+    "decrease": "累计规模减少后仍达线",
+    "restored": "恢复可核验的达线统计",
+    "line": "新增达线条件",
 }
 ENDINGS = {
     "below": "累计规模已核实回落",
@@ -135,6 +142,18 @@ def _event(e, actor, metric):
         text += " · " + ENDINGS[e["reason"]]
     elif event == "material":
         text += " · " + ("含文本附件" if "file" in e else "材料说明")
+    elif "recheck" in e:
+        check = e["recheck"]
+        text = (
+            "再次发起复核 · "
+            + RECHECKS[check["cause"]]
+            + "。上次处置 "
+            + _quantity(check["previous"], metric)
+            + "，重开时 "
+            + _quantity(e["basis"]["row"]["value"], metric)
+            + "。"
+            + basis(e["basis"], metric)
+        )
     elif event == "escalated":
         text += " · " + basis(e["basis"], metric)
     return f"| {_time(e['at'])} | {role} | {text} |"
@@ -292,13 +311,13 @@ def _section(case, actor, i, comparison):
     if not SCALE_KEY.fullmatch(case["id"]):
         raise Conflict("预警单编号异常。")
     metric = case["metric"]
-    events = case["events"]
+    events = review.display_events(case)
     state = case["state"]
     resolved = [e for e in events if e["event"] == "resolve"]
     if state == review.CLOSED:
         result = DECISIONS[resolved[-1]["decision"]] + " · " + _time(resolved[-1]["at"])
     elif state == review.ENDED:
-        result = "本轮自动结束，未作人工处置"
+        result = "本次复核自动结束" if resolved else "本轮自动结束，未作人工处置"
     else:
         result = "本轮未办结"
     if state != review.CLOSED and resolved:
@@ -316,7 +335,11 @@ def _section(case, actor, i, comparison):
     if not case["live"] and state == review.CLOSED:
         result += "。此轮统计已结束"
     yield "- 处置结果 · " + result + "。"
+    if review.deferred(case):
+        yield "- 当前依据不完整，暂缓判断是否重开。待核验批次不能作为已确认回落的依据。"
     counts = Counter(e["event"] for e in events)
+    if rechecks := sum("recheck" in e for e in events):
+        yield f"- 再次复核 {rechecks} 次，已完成处置 {len(resolved)} 次。上次处置仅对应当时的统计依据。"
     yield (
         f"- 发起补件 {counts['request']} 次，撤回 {counts['withdraw']} 次，"
         f"补充材料 {counts['material']} 次，记录复核意见 {counts['opinion'] + counts['resolve']} 条。"

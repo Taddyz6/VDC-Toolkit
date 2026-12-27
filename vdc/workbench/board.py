@@ -14,7 +14,7 @@ from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
 from . import coverage, history, monitor, scale_audit, scale_sources
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
-from .archive import internal_report
+from .archive import SCALE_FORMAT, internal_report
 from .fields import matches_declaration, vin_column
 from .intake import create, preflight, route_upload
 from .organization import authorized
@@ -556,7 +556,9 @@ class Board:
                         "archived",
                         actor,
                         state="ARCHIVED",
-                        info={"scale_recorded": True} if proof else None,
+                        info={"scale_recorded": True, "scale_format": SCALE_FORMAT}
+                        if proof
+                        else None,
                         **proof,
                     )
             elif action in ("correct", "supplement", "narrow"):

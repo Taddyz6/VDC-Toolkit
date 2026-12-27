@@ -5,12 +5,13 @@ from decimal import Decimal
 from ..files import as_json
 from ..grading.cumulative import movements
 from .records import Conflict
+from .scale_review import display_events
 
 
 def _timeline(case):
-    events = case["events"]
+    events = display_events(case)
     resolutions = sum(e["event"] == "resolve" for e in events)
-    closed = escalated = 0
+    closed = escalated = reopened = 0
     for point, event in enumerate(events, 1):
         action = event["event"]
         if action == "triggered":
@@ -18,6 +19,8 @@ def _timeline(case):
         elif action == "escalated":
             escalated += 1
             label = f"追加达线 {escalated}"
+        elif action == "reopened":
+            label = ""
         elif action == "resolve":
             closed += 1
             label = "处置时" if resolutions == 1 else f"第 {closed} 次处置"
@@ -25,6 +28,9 @@ def _timeline(case):
             label = "结束时"
         else:
             continue
+        if "recheck" in event:
+            reopened += 1
+            label = (label + " · " if label else "") + f"第 {reopened} 次重开"
         yield point, label, action, event["at"]
     if case["live"]:
         yield 0, "当前", "current", None

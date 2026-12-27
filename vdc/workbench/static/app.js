@@ -410,7 +410,9 @@ function caseLink(group, key) {
       ? "查看处置记录"
       : match.state === "SCALE_MATERIAL"
         ? "查看补件进度"
-        : "办理预警";
+        : match.rechecks
+          ? "再次复核"
+          : "办理预警";
   return button(text, () => openCase(match.id), "link case-link", "right");
 }
 function paintGate(t) {
@@ -620,7 +622,7 @@ function help() {
         "p",
         "",
         ctx.status?.alerts
-          ? "在“规模预警”核对累计规模。达线后，经办人可在“我的待办”核对依据、要求补件并记录处置。启用审批联动的范围须先处理相关预警，再通过单笔合规复核。演练与正式批次分开办理。"
+          ? "在“规模预警”核对累计规模。达线后，经办人可在“我的待办”核对依据、要求补件并记录处置。处置后累计规模有变化且仍达线时，原单再次进入待办。已启用前置核验的范围须先完成复核。演练与正式批次分开办理。"
           : "可在新建工单的“跨批统计”中依次载入两批合成样例。业务确认范围并完成处理后，获授权的账号可核对去重后的累计规模。",
       ),
       ctx.status?.scale_audit

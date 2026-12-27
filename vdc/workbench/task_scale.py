@@ -93,8 +93,19 @@ def status(case):
     elif state == review.ENDED:
         last = case["events"][-1]
         point.update(at=last["at"], text="自动结束 · " + report.ENDINGS[last["reason"]])
-    elif latest := next((e for e in reversed(case["events"]) if e["event"] == "escalated"), None):
+    elif latest := next(
+        (e for e in reversed(case["events"]) if e["event"] in ("escalated", "reopened")), None
+    ):
         point.update(basis=report.basis(latest["basis"], case["metric"]))
+        # A further line reached during an open recheck refreshes the basis,
+        # but does not start another round or erase the existing recheck state.
+        if "recheck" in latest or any("recheck" in e for e in case["events"]):
+            reason = (
+                report.RECHECKS[latest["recheck"]["cause"]]
+                if "recheck" in latest
+                else "复核期间追加达线条件"
+            )
+            point.update(at=latest["at"], text=point["text"] + " · 再次复核 · " + reason)
     return point
 
 

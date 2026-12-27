@@ -54,7 +54,7 @@ def _sample(db, case, point, members):
     event = case["events"][point - 1]
     if event["event"] == "ended" and not case["live"] and case["current"] is not None:
         sample = case["current"]
-    elif event["event"] in ("triggered", "escalated", "resolve"):
+    elif event["event"] in ("triggered", "escalated", "reopened", "resolve"):
         sample = case["trigger"] if point == 1 else event["basis"]
     else:
         raise ValueError("请选择留有统计依据的预警时点。")

@@ -36,6 +36,7 @@ function card(t, open) {
         "div",
         "row",
         badge(t),
+        t.resolved && !completed && t.live ? el("strong", "muted", "再次复核") : null,
         el("strong", "", t.label),
         el("span", "audit-amount", "触发值 " + qty(t.value, t.unit)),
       ),

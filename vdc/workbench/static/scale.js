@@ -21,6 +21,7 @@ import { sourcePanel } from "./scale-sources.js";
 const captions = {
   triggered: "自动生成复核待办",
   escalated: "触及新的规模条件",
+  reopened: "再次发起复核",
   ended: "本轮预警结束",
   request: "要求补充材料",
   withdraw: "撤回补件要求",
@@ -36,6 +37,34 @@ const endings = {
 export const outcomes = { verified: "已核实并处置", dismissed: "核实后排除" };
 const time = (v) => fmt(v, true);
 const value = (s) => (s ? qty(s.row.value, s.row.unit) : "暂无批次");
+const reasons = {
+  increase: "累计规模增加",
+  decrease: "累计规模减少后仍达线",
+  restored: "恢复可核验的达线统计",
+  line: "新增达线条件",
+};
+function recheckText(e) {
+  return "上次处置 " + qty(e.recheck.previous, e.basis.row.unit) + " → 重开时 " + value(e.basis);
+}
+
+function recheckBanner(t, sources) {
+  if (!t.rechecks || !t.live || t.state === "SCALE_CLOSED") return null;
+  const index = t.events.findLastIndex((e) => e.recheck);
+  const event = t.events[index];
+  const update =
+    event.basis.row.value !== t.current.row.value
+      ? "重开后统计又有变化，请核对当前累计值。"
+      : "原处置记录已保留，请核对本次统计依据。";
+  const box = notice(
+    "第 " + t.rechecks + " 次重开 · " + reasons[event.recheck.cause],
+    recheckText(event) + "。" + update,
+    "amber",
+    button("查看本次变化", () => sources.showChanges(index + 1), "outline", "right"),
+  );
+  box.classList.add("scale-recheck");
+  return box;
+}
+
 function limits(s) {
   return s.lines
     .map(
@@ -207,13 +236,23 @@ function opinion(t, ctx, action) {
 function finish(t, ctx) {
   const choice = select({ "": "请选择处置结论", ...outcomes }, "");
   const c = commentBox("复核意见", "请记录核实依据、处置动作和理由");
-  const confirmed = tick("已核对触发依据、最新统计口径和本轮材料。");
+  const reopened = t.events.findLast((e) => e.recheck);
+  const confirmed = tick(
+    reopened
+      ? "已核对上次处置以来的变化、最新统计口径和本轮材料。"
+      : "已核对触发依据、最新统计口径和本轮材料。",
+  );
   modal(
     "完成预警复核",
     el(
       "div",
       "stack",
-      notice(t.label + " · " + value(t.current), "本次处置不修改原始统计、自动分级或单笔审批结果。", "blue"),
+      notice(
+        t.label + " · 当前 " + value(t.current),
+        (reopened ? recheckText(reopened) + "。历次处置记录将保留。" : "") +
+          "本次处置不修改原始统计、自动分级或单笔审批结果。",
+        "blue",
+      ),
       field("处置结论", choice),
       c.field,
       confirmed.box,
@@ -232,8 +271,12 @@ function controls(t, ctx) {
   if (t.state === "SCALE_CLOSED")
     return notice(
       "已完成复核 · " + outcomes[resolved.decision],
-      "结论按办理时的依据留存。当前规模仍达线时不重复派单。",
-      "green",
+      !t.live
+        ? "本轮统计已结束，处置记录和当时的依据仍可核对。"
+        : t.deferred
+          ? "当前依据不完整，暂缓判断是否重开。待核验批次不能作为回落依据。"
+          : "处置依据已留存。后续累计规模变化且仍达线，或新增达线条件时，将在本单再次复核。",
+      t.deferred ? "amber" : "green",
     );
   if (t.state === "SCALE_ENDED")
     return notice("本轮预警已结束", endings[t.events.at(-1).reason] + "历史记录仍可核对。");
@@ -285,7 +328,13 @@ function eventRow(e, t) {
     el(
       "div",
       "between",
-      el("strong", "", captions[e.event] + (e.decision ? " · " + outcomes[e.decision] : "")),
+      el(
+        "strong",
+        "",
+        e.recheck
+          ? "再次发起复核 · " + reasons[e.recheck.cause]
+          : captions[e.event] + (e.decision ? " · " + outcomes[e.decision] : ""),
+      ),
       el("span", "note", (e.actor || "系统") + " · " + time(e.at)),
     ),
     e.comment ? el("p", "event-text", e.comment) : null,
@@ -293,9 +342,9 @@ function eventRow(e, t) {
       ? el(
           "p",
           "note",
-          (e.event === "resolve" ? "处理时" : "当时") +
-            "累计 " +
-            value(source) +
+          (e.recheck
+            ? recheckText(e)
+            : (e.event === "resolve" ? "处理时" : "当时") + "累计 " + value(source)) +
             " · " +
             source.batches +
             " 批 · " +
@@ -379,6 +428,7 @@ function reportTrail(t) {
 
 export function scalePage(t, ctx, back, backLabel = "返回原任务") {
   const contact = !!t.request;
+  const sources = contact ? null : sourcePanel(t, ctx);
   const header = el(
     "div",
     "between scale-heading",
@@ -436,8 +486,9 @@ export function scalePage(t, ctx, back, backLabel = "返回原任务") {
         : el(
             "div",
             "scale-body",
+            recheckBanner(t, sources),
             evidence(t),
-            sourcePanel(t, ctx),
+            sources.panel,
             controls(t, ctx),
             reportTrail(t),
             el(

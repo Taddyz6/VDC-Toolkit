@@ -64,9 +64,51 @@ def signatures(sample):
     return {k: sample["row"][k]["limit"] for k in sample["lines"]}
 
 
+def incomplete(sample):
+    """Content duplicates do not make the measured upload volume incomplete."""
+    row = sample["row"]
+    return bool(
+        sample["pending"]
+        or sample["unverified"]
+        or row["value"] is None
+        or (row["uncertain"] and row["unique"] is None)
+    )
+
+
+def deferred(case):
+    """A gap cannot establish a drop, nor indicate that an old review was renewed."""
+    return case["live"] and case["state"] == CLOSED and incomplete(case["current"])
+
+
+def _recheck(case, sample, added):
+    """Reopen once per disposition, using counts from the scoped monitor."""
+    if case["state"] != CLOSED or not sample["lines"]:
+        return None
+    previous = next((e for e in reversed(case["events"]) if e["event"] == "resolve"), None)
+    if previous is None:
+        raise Conflict("预警缺少上次处置依据，无法核对本次变化。")
+    before = previous["basis"]["row"]["value"]
+    current = sample["row"]["value"]
+    if added:
+        cause = "line"
+    elif current is None or current == before:
+        return None
+    elif before is None:
+        cause = "restored"
+    elif current > before:
+        # Even a verified lower bound may exceed the previously reviewed value.
+        cause = "increase"
+    elif incomplete(sample):
+        # A revision in flight is not evidence that a contributor left the set.
+        return None
+    else:
+        cause = "decrease"
+    return {"cause": cause, "previous": before}
+
+
 def observe(case, sample, source, day):
-    """Keep one episode while over the line, even after a manual disposition."""
-    if sample is None or (not sample["lines"] and not sample["row"]["uncertain"]):
+    """Reconcile one active episode, preserving every prior decision and its evidence."""
+    if sample is None or (not sample["lines"] and not incomplete(sample)):
         case["live"] = False
         case["current"] = sample
         if case["state"] != CLOSED:
@@ -80,22 +122,43 @@ def observe(case, sample, source, day):
         )
         _event(case, "ended", reason=why, as_of=day)
         return True
-    if case["current"] == sample and case["source"] == source:
+    limits = signatures(sample)
+    added = [k for k, v in limits.items() if case["lines"].get(k) != v]
+    # Check the frozen resolution even on first startup with a pre-upgrade
+    # ledger whose latest sample was saved without reopening the case.
+    recheck = _recheck(case, sample, added)
+    if not recheck and case["current"] == sample and case["source"] == source:
         return False
     case["current"] = sample
     case["source"] = source
-    limits = signatures(sample)
-    added = [k for k, v in limits.items() if case["lines"].get(k) != v]
-    # A verified dip below one line rearms that line even if a lower one
-    # remains active. Missing evidence cannot prove a dip.
-    case["lines"] = case["lines"] | limits if sample["row"]["uncertain"] else limits
+    case["lines"] = case["lines"] | limits if incomplete(sample) else limits
+    if recheck:
+        case["state"] = REVIEW
     if added:
-        if case["state"] == CLOSED:
-            case["state"] = REVIEW
-        _event(case, "escalated", lines=added, basis=sample)
+        # Preserve existing routing, including an outstanding material request.
+        fields = {"recheck": recheck} if recheck else {}
+        _event(case, "escalated", lines=added, basis=sample, **fields)
+    elif recheck:
+        _event(case, "reopened", recheck=recheck, basis=sample)
     else:
         _stamp(case)
     return True
+
+
+def display_events(case):
+    """Recognize pre-upgrade line reopenings without altering the checkpointed event log."""
+    events = []
+    for event in case["events"]:
+        if (
+            event["event"] == "escalated"
+            and "recheck" not in event
+            and events
+            and events[-1]["event"] == "resolve"
+        ):
+            before = events[-1]["basis"]["row"]["value"]
+            event = {**event, "recheck": {"cause": "line", "previous": before}}
+        events.append(event)
+    return events
 
 
 def brief(case):
@@ -115,6 +178,9 @@ def brief(case):
         "live",
     )
     item = {k: case[k] for k in fields}
+    # Leave the serialized summaries of older cases byte-compatible.
+    if any("recheck" in e for e in case["events"]):
+        item["rechecks"] = sum("recheck" in e for e in display_events(case))
     item["handled"] = case["state"] not in (REVIEW, READY) and any(
         e["event"] in ACTIONS and e["event"] != "material" for e in case["events"]
     )
@@ -156,7 +222,12 @@ def project(item, grant, user, case=None):
         return out
     if user != grant.alert_reviewer:
         raise Hidden
-    result = {**item, **common, "mine": state in (REVIEW, READY), "step": STEPS[state]}
+    if case is not None:
+        events = display_events(case)
+        if count := sum("recheck" in e for e in events):
+            item = {**item, "rechecks": count}
+    step = "再次复核规模预警" if state == REVIEW and item.get("rechecks") else STEPS[state]
+    result = {**item, **common, "mine": state in (REVIEW, READY), "step": step}
     if case is not None:
         allowed = []
         if state in OPEN:
@@ -167,7 +238,9 @@ def project(item, grant, user, case=None):
                 allowed.append("resolve")
                 if grant.evidence_contact:
                     allowed.append("request")
-        result.update({k: case[k] for k in ("trigger", "current", "events", "period", "live")})
+        result.update({k: case[k] for k in ("trigger", "current", "period", "live")}, events=events)
+        if deferred(case):
+            result["deferred"] = True
         result.update(
             allowed=allowed, contact=grant.evidence_contact, required=grant.review_before_approval
         )

@@ -10,6 +10,7 @@ function signed(amount, unit) {
 function moment(p, index, media, unit, inspect) {
   const amount = p.totals;
   const card = button("", () => inspect(p.point), "comparison-point");
+  card.dataset.point = String(p.point);
   card.setAttribute("aria-label", "核对" + p.label + "的批次");
   const date = p.at ? fmt(p.at, true) : p.as_of;
   const coverage =
@@ -134,6 +135,12 @@ export function comparison(t, position, inspect) {
     toggle.textContent = "对比统计时点";
     toggle.setAttribute("aria-expanded", "false");
   }
+  function markSelection() {
+    for (const card of area.querySelectorAll(".comparison-point")) {
+      if (card.dataset.point === String(position.point)) card.setAttribute("aria-current", "step");
+      else card.removeAttribute("aria-current");
+    }
+  }
   async function refresh() {
     if (!position.comparing) return clear();
     const ticket = ++serial;
@@ -144,10 +151,13 @@ export function comparison(t, position, inspect) {
     const active = () => ticket === serial && area.isConnected && area.closest("details")?.open;
     try {
       const data = await request("tasks/" + t.id + "/comparison", { seq: t.seq, revision: null });
-      if (active()) area.replaceChildren(overview(data, t.trigger.row.unit, inspect));
+      if (active()) {
+        area.replaceChildren(overview(data, t.trigger.row.unit, inspect));
+        markSelection();
+      }
     } catch (e) {
       if (active()) area.replaceChildren(notice("暂时无法对比统计时点", errorText(e), "amber"));
     }
   }
-  return { area, toggle, refresh, clear };
+  return { area, toggle, refresh, clear, markSelection };
 }

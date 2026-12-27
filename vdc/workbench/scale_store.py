@@ -154,7 +154,7 @@ class CaseStore:
                         if (
                             sample is not None
                             and len(case["events"]) > before
-                            and case["events"][-1]["event"] in ("escalated", "ended")
+                            and case["events"][-1]["event"] in ("escalated", "reopened", "ended")
                         ):
                             scale_sources.remember(
                                 self.db, case, participants[key[:3]].get(key[3], ())

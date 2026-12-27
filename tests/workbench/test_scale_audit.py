@@ -325,6 +325,12 @@ class ReportTests(AuditCase):
             self.export(formal)
         latest = self.search()
         self.assertEqual(latest["total"], 2)
+        self.assertEqual(latest["counts"]["SCALE_REVIEW"], 2)
+        self.assertEqual(self.open_case()["id"], done["id"])
+        self.resolve(self.open_case())
+        with self.assertRaises(Conflict):
+            self.export(latest)
+        latest = self.search()
         selected = self.search(state="SCALE_CLOSED")
         narrow = self.export(selected)
         self.assertIn("已处理", narrow["markdown"])

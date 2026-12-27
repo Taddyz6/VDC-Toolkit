@@ -3,7 +3,7 @@ import { badge, button, el, errorText, fmt, idLabel, notice, request, select, ti
 import { qty } from "./alerts.js";
 import { comparison } from "./scale-comparison.js";
 
-const milestones = { triggered: "首次触发", escalated: "追加达线", resolve: "处置时" };
+const milestones = { triggered: "首次触发", escalated: "追加达线", reopened: "重开时", resolve: "处置时" };
 function measure(label, amount, unit) {
   return el("div", "source-number", el("span", "note", label), el("strong", "", qty(amount, unit)));
 }
@@ -115,8 +115,16 @@ function content(data, t, ctx, load) {
 
 export function sourcePanel(t, ctx) {
   const choices = t.live ? { 0: "当前统计" } : {};
+  const multiple = t.events.filter((e) => e.event === "resolve").length > 1;
+  let count = 0,
+    resolved = 0;
   t.events.forEach((e, i) => {
-    if (milestones[e.event]) choices[i + 1] = milestones[e.event] + " · " + fmt(e.at, true);
+    if (milestones[e.event]) {
+      let label = milestones[e.event];
+      if (e.recheck) label = "第 " + ++count + " 次重开" + (e.event === "escalated" ? " · 追加达线" : "");
+      if (multiple && e.event === "resolve") label = "第 " + ++resolved + " 次处置";
+      choices[i + 1] = label + " · " + fmt(e.at, true);
+    }
     if (e.event === "ended" && !t.live && t.current) choices[i + 1] = "结束时 · " + fmt(e.at, true);
   });
   const saved = ctx.sourcePosition;
@@ -163,6 +171,7 @@ export function sourcePanel(t, ctx) {
     const ticket = ++latest;
     position.point = Number(choice.value);
     position.page = page;
+    compare.markSelection();
     result.replaceChildren(el("p", "note", "正在核对统计依据和任务权限…"));
     const relevant = () => panel.isConnected && panel.open && ticket === latest;
     try {
@@ -233,5 +242,14 @@ export function sourcePanel(t, ctx) {
     if (panel.open) reload(position.page);
   });
   panel.open = position.expanded;
-  return panel;
+  function showChanges(point) {
+    position.comparing = true;
+    position.page = 1;
+    choice.value = String(point);
+    if (panel.open) reload(1);
+    else panel.open = true;
+    compare.toggle.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
+  }
+  return { panel, showChanges };
 }

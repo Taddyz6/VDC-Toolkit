@@ -3749,9 +3749,13 @@ button.compare-sources[aria-expanded="true"] {
   font-weight: 400;
   color: var(--ink);
 }
-.comparison-point:last-child {
+.comparison-point[aria-current="step"] {
   background: var(--sky);
-  border-color: #bed3f5;
+  border-color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.comparison-point[aria-current="step"] .comparison-jump::before {
+  content: "✓ ";
 }
 .comparison-point:hover {
   border-color: var(--blue);

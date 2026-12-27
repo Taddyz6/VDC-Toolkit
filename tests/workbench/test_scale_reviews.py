@@ -141,9 +141,11 @@ class TriggerTests(CaseTest):
         self.start(registry())
         self.assertEqual(len(self.cases()), 2)
         saved = self.board.detail(done["id"], "audit1")
-        self.assertEqual(saved["state"], "SCALE_CLOSED")
-        self.assertEqual(saved["events"][-1]["comment"], "已核对台账，完成内部处置")
-        self.assertEqual(saved["events"][-1]["basis"]["row"]["value"], 4)
+        self.assertEqual(saved["state"], "SCALE_REVIEW")
+        self.assertEqual(saved["events"][:-1], done["events"])
+        self.assertEqual(saved["events"][-2]["comment"], "已核对台账，完成内部处置")
+        self.assertEqual(saved["events"][-2]["basis"]["row"]["value"], 4)
+        self.assertEqual(saved["events"][-1]["recheck"], {"cause": "increase", "previous": 4})
         self.assertEqual(saved["current"]["row"]["value"], 5)
 
     def test_verified_drop_and_recross_create_a_new_episode_even_between_refreshes(self):
@@ -438,7 +440,12 @@ class HandlingTests(CaseTest):
         b = self.read_copy(another, "biz1")
         self.act(b, "biz1", "review", decision="approve", checks=b["checks"])
         c = self.board.detail(another["id"], "audit1")
-        self.assertEqual(c["scale_gate"]["pending"], 1)
+        # One new vehicle warning and a recheck of the person count.
+        self.assertEqual(c["scale_gate"]["pending"], 2)
+        self.assertEqual(
+            {r["metric"] for r in self.cases("audit2") if r["mine"]},
+            {"vehicles", "domestic_people"},
+        )
         self.assertEqual(
             self.act(c, "audit1", "review", decision="reject", reason="scope")["state"], "RETURNED"
         )
@@ -563,7 +570,9 @@ class EpisodeTests(CaseTest):
             self.assertEqual(new["events"][-1]["lines"], ["rule"])
             self.resolve(new)
             self.act(fourth, "biz1", "review", decision="reject", reason="evidence")
-            self.assertFalse(self.cases()[0]["mine"])
+            # The rule line clears but the internal line remains reached.
+            lower = self.open_case()
+            self.assertEqual(lower["events"][-1]["recheck"], {"cause": "decrease", "previous": 4})
             self.send("ding", ((4, 4),))
             later = self.open_case()
             self.assertEqual(later["id"], first["id"])

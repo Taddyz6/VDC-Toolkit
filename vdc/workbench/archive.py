@@ -192,11 +192,13 @@ def _media(plan, result):
     yield "回读仍可能漏掉同一目标。路牌文字、地理位置及其他可关联线索需另行核实。"
 
 
+# Archive-time wording keeps already issued documents byte-stable.
+SCALE_FORMAT = 2
 OUTCOMES = {
     "none": "未记录与本版本直接关联的预警",
     "pending": "仍有未办结的关联预警",
     "handled": "关联预警已处理",
-    "ended": "关联预警已自动结束，未作人工处置",
+    "ended": "关联预警本轮已自动结束",
     "mixed": "关联预警分别经人工处理或自动结束",
     "legacy": "历史版本未留存关联明细，无法追溯当时的预警情况",
     "restricted": "预警授权已变更，未展示原记录",
@@ -211,7 +213,9 @@ def _point_text(point):
     return f"{value}（预警版本 {point['seq']:d}）"
 
 
-def _scale_section(data, detailed):
+def _scale_section(data, detailed, version):
+    if type(version) is not int or version not in (1, SCALE_FORMAT):
+        raise Conflict("无法核对归档时的预警报告格式。")
     yield "## 关联预警复核"
     yield ""
     required = data["approval"].get("required")
@@ -223,7 +227,13 @@ def _scale_section(data, detailed):
         yield "原前置核验设置无法从当前可查记录中确认。"
     yield ""
     for key, title in PHASES.items():
-        yield f"- {title} · {OUTCOMES[data[key]['outcome']]}。"
+        outcome = data[key]["outcome"]
+        label = (
+            "关联预警已自动结束，未作人工处置"
+            if version == 1 and outcome == "ended"
+            else OUTCOMES[outcome]
+        )
+        yield f"- {title} · {label}。"
     yield ""
     yield "仅记录当时已核验的关联情况。参与累计统计不代表本任务单独触发预警，后续变化不回写本报告。"
     yield ""
@@ -321,7 +331,7 @@ def internal_report(meta, result, *, scale=None, detailed=False):
         "",
         "规则仅核对已实现的条件。内部复核不能替代实际授权、匿名化认定或地理信息专项处理。",
         "",
-        *(_scale_section(scale, detailed) if scale else ()),
+        *(_scale_section(scale, detailed, archived[0].get("scale_format", 1)) if scale else ()),
         "## 复核与整改记录",
         "",
         "| 版本 | 时间（UTC） | 环节或角色 | 处理结果 |",

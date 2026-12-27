@@ -335,7 +335,11 @@ class SourceHistoryTests(SourcesCase):
         done = self.resolve(changed)
         for point in (1, 2):
             self.assertEqual(self.ids(self.sources(done, point=point)), [first["id"]])
-        for point in (0, 3, 4):
+        self.assertEqual(
+            [e["event"] for e in done["events"]],
+            ["triggered", "resolve", "reopened", "escalated", "resolve"],
+        )
+        for point in (0, 3, 4, 5):
             self.assertEqual(self.ids(self.sources(done, point=point)), [first["id"], second["id"]])
 
     def test_unverifiable_or_unavailable_archive_has_no_report_shortcut(self):

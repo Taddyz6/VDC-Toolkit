@@ -183,7 +183,8 @@ class ReportCase(SourcesCase):
 
 
 class ReportTests(ReportCase):
-    def test_comparison_and_both_reports_reconcile_three_points_without_identifiers(self):
+    def test_comparison_and_both_reports_reconcile_reopened_points_without_identifiers(self):
+        self.start(routing(limits={"domestic_people": 3}))
         first, second = self.verified_pair()
         d = self.open_case()
         third = self.compliance(self.send("ding", ((3, 3), (4, 4))))
@@ -197,20 +198,21 @@ class ReportTests(ReportCase):
         self.assertEqual(self.board.scale_audit("audit1", {}), before)
         self.assert_private(view, first, second, third, fourth)
         pts = view["points"]
-        self.assertEqual([p["label"] for p in pts], ["触发时", "处置时", "当前"])
-        self.assertEqual([p["amount"] for p in pts], [3, 4, 5])
-        self.assertEqual([p["delta"] for p in pts], [None, 1, 1])
-        self.assertEqual([p["totals"]["overlap"] for p in pts], [1, 2, 3])
-        self.assertEqual([p["count"] for p in pts], [2, 3, 4])
+        self.assertEqual([p["label"] for p in pts], ["触发时", "处置时", "第 1 次重开", "当前"])
+        self.assertEqual([p["amount"] for p in pts], [3, 4, 5, 5])
+        self.assertEqual([p["delta"] for p in pts], [None, 1, 1, 0])
+        self.assertEqual([p["totals"]["overlap"] for p in pts], [1, 2, 3, 3])
+        self.assertEqual([p["count"] for p in pts], [2, 3, 4, 4])
+        self.assertEqual(pts[-1]["changes"], [])
         self.assertEqual(view["from_trigger"], 2)
         self.assertEqual(view["from_resolution"], 1)
         self.assertNotIn("basis", str(view))
         refs = [i["ref"] for i in self.sources(case)["items"]]
-        for p, ref in zip(pts[1:], refs[2:], strict=True):
+        for p, ref in zip(pts[1:-1], refs[2:], strict=True):
             self.assertEqual(
                 [(c["ref"], c["kind"], c["impact"]) for c in p["changes"]], [(ref, "in", 1)]
             )
-        for out in (self.single(case), self.bulk(scope="joint", state="SCALE_CLOSED")):
+        for out in (self.single(case), self.bulk(scope="joint", state="SCALE_REVIEW")):
             report = out["markdown"]
             self.assertEqual(out["receipt"]["sha256"], sha(report.encode()))
             self.assert_private(report, first, second, third, fourth)
@@ -299,11 +301,11 @@ class ReportTests(ReportCase):
         self.assertEqual(self.preview(reopened)["from_resolution"], 1)
         second = self.resolve(reopened)
         complete = self.preview(second)
-        self.assertEqual([p["amount"] for p in complete["points"]], [2, 2, 3, 3, 3])
+        self.assertEqual([p["amount"] for p in complete["points"]], [2, 2, 3, 3, 3, 3])
         self.assertEqual(complete["from_resolution"], 0)
         self.assertEqual(
             [v["event"] for v in complete["points"]],
-            ["triggered", "resolve", "escalated", "resolve", "current"],
+            ["triggered", "resolve", "reopened", "escalated", "resolve", "current"],
         )
         text = self.single(second)["markdown"]
         for item in ("第 1 次处置", "第 2 次处置", "追加达线", "较最近处置时 0 台"):
@@ -338,6 +340,7 @@ class ReportTests(ReportCase):
 
 class ProtectionTests(ReportCase):
     def test_unseen_predecessor_neither_changes_dedup_nor_reveals_an_alias(self):
+        self.start(routing(limits={"domestic_people": 3}))
         private = self.compliance(self.send(pairs=((1, 1), (2, 2)), compliance="audit2"))
         other = self.compliance(self.send("yi", ((2, 2), (3, 3))))
         d = self.resolve(self.open_case())
@@ -349,12 +352,14 @@ class ProtectionTests(ReportCase):
         view = self.preview(now)
         self.assertEqual(view["points"][0]["count"], 1)
         self.assertEqual(view["points"][0]["totals"], {"quantity": 2, "unique": 2, "overlap": 0})
-        last = view["points"][-1]
+        self.assertEqual(view["points"][-1]["changes"], [])
+        last = view["points"][-2]
+        self.assertEqual(last["event"], "reopened")
         self.assertEqual(last["coverage"], "limited")
         self.assertEqual(last["delta"], 1)
         self.assertEqual(last["changes"][0]["impact"], 2)
         self.assertEqual(last["totals"]["overlap"], 0)
-        for doc in (self.single(now), self.bulk(scope="joint", state="SCALE_CLOSED")):
+        for doc in (self.single(now), self.bulk(scope="joint", state="SCALE_REVIEW")):
             text = doc["markdown"]
             self.assert_private(text, private, other)
             self.assertEqual(set(re.findall(r"[A-Z]{4}-[A-Z]{4}-[A-Z]{4}", text)), refs)
@@ -606,7 +611,10 @@ class MediaReportTests(ReportCase):
         d = self.resolve(self.open_case(metric="source_images"))
         pair("yi")
         now = self.fresh(d)
-        result = self.preview(now)["points"][-1]
+        points = self.preview(now)["points"]
+        self.assertEqual(points[-1]["changes"], [])
+        result = points[-2]
+        self.assertEqual(result["event"], "reopened")
         self.assertEqual(result["totals"], {"quantity": 4, "within": 2, "overlap": 1, "unique": 1})
         self.assertEqual(result["changes"][0]["impact"], 2)
         self.assertEqual(result["changes"][0]["content"], 0)
@@ -652,10 +660,12 @@ class MediaReportTests(ReportCase):
         vehicles = self.open_case(metric="domestic_vehicles")
         view = self.preview(images)
         self.assertEqual(view["from_trigger"], 1)
-        p = view["points"][-1]
+        p = view["points"][-2]
+        self.assertEqual(p["event"], "reopened")
         self.assertEqual((p["amount"], p["totals"]["unique"]), (2, 1))
         self.assertEqual((p["changes"][0]["impact"], p["changes"][0]["content"]), (1, 0))
-        pv = self.preview(video)["points"][-1]
+        pv = self.preview(video)["points"][-2]
+        self.assertEqual(pv["event"], "reopened")
         self.assertAlmostEqual(pv["amount"], 2 * pv["totals"]["unique"])
         self.assertAlmostEqual(pv["changes"][0]["impact"], pv["amount"] / 2)
         self.assertEqual(pv["changes"][0]["content"], 0)

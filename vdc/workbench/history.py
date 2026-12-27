@@ -49,7 +49,7 @@ def contributed(m):
     )
 
 
-def retained(cards, organization):
+def retained(cards, organization, *, include_returned=False):
     for card in cards:
         m = card.meta
         # A previously counted source awaiting a new confirmation is a gap.
@@ -57,7 +57,7 @@ def retained(cards, organization):
         gap = (
             m.get("authority")
             and m["state"] not in ELIGIBLE
-            and m["state"] != "RETURNED"
+            and (m["state"] != "RETURNED" or (include_returned and m["revision"]))
             and contributed(m)
         )
         if (
@@ -74,9 +74,9 @@ def retained(cards, organization):
             yield card, m
 
 
-def groups(cards, organization, grants):
+def groups(cards, organization, grants, *, include_returned=False):
     found = {}
-    for card, m in retained(cards, organization):
+    for card, m in retained(cards, organization, include_returned=include_returned):
         if m.get("authority") and m["authority"]["scope"] in grants:
             _, scope, scene, exercise = _scope(m)
             found.setdefault((scope, scene, exercise), []).append((card, m))
@@ -274,9 +274,12 @@ class History:
         if value := self.cache.pop(key, None):
             self.size -= value[2]
 
-    def _batch(self, card, m, *, current=False, strict=False):
+    def _batch(self, card, m, *, current=False, strict=False, pinned=False):
+        # A verified historical membership can outlive a compliance rejection.
+        # It must never change eligibility for live totals or applicant history.
+        returned = pinned and m["state"] == "RETURNED" and m["revision"]
         if (
-            (not current and m["state"] not in ELIGIBLE)
+            (not current and m["state"] not in ELIGIBLE and not returned)
             or not receipt_matches(m)
             or m["seal"] != plan_seal(m["stamp"], m["plan"])
             or m["handlers"] != m["events"][0]["assigned"]
@@ -313,13 +316,13 @@ class History:
                 self._drop(next(iter(self.cache)))
         return result
 
-    def collect(self, records, *, strict=False, accepted=None):
+    def collect(self, records, *, strict=False, accepted=None, pinned=False):
         previous = []
         namespaces = set()
         unverified = 0
         for other, meta in records:
             try:
-                batch, namespace = self._batch(other, meta, strict=strict)
+                batch, namespace = self._batch(other, meta, strict=strict, pinned=pinned)
             except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError):
                 unverified += 1
                 continue

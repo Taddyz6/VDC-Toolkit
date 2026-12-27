@@ -223,6 +223,20 @@ module.exports = async function run({
     assert.match(await source.innerText(), /0 人/);
   };
   await chooseSources();
+  const code = (await source.innerText()).match(/[A-Z]{4}-[A-Z]{4}-[A-Z]{4}/)?.[0];
+  assert(code, "Report alias should match the visible source");
+  const comparison = sources.locator(".source-comparison");
+  await click("对比统计时点", sources);
+  await comparison.locator(".comparison-point").nth(1).waitFor();
+  assert.equal(await comparison.locator(".comparison-point").count(), 2);
+  assert.match(await comparison.innerText(), /尚无人工处置记录/);
+  assert.doesNotMatch(
+    await comparison.innerText(),
+    /vdc-|apply0|biz0|audit0|ZZZ900|990000|NaN|undefined|null/,
+  );
+  assert(!(await comparison.innerText()).includes(first));
+  await click("收起对比", sources);
+  await comparison.waitFor({ state: "hidden" });
   assert.equal(await source.locator(".source-report").count(), 0);
   await click("查看任务", source);
   await see("待合规复核");
@@ -345,6 +359,8 @@ module.exports = async function run({
     const dialog = $("#modal");
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /不含.*意见.*附件/);
+    assert.match(await dialog.innerText(), /批次代号/);
+    assert.match(await dialog.innerText(), /去重/);
     const [download] = await Promise.all([
       compliance.waitForEvent("download"),
       click("下载 Markdown", dialog),
@@ -357,6 +373,12 @@ module.exports = async function run({
     assert.match(md, /发起补件 1 次/);
     assert.match(md, /记录复核意见 2 条/);
     assert.match(md, multi ? /最近处置日期/ : /单张预警单/);
+    assert.match(md, /统计时点对比/);
+    assert.match(md, /批次来源与去重明细/);
+    assert.match(md, /批次变化与累计影响/);
+    assert(md.includes(code));
+    assert(!md.includes(first) && !md.includes(second) && !md.includes("vdc-"));
+    assert.deepEqual([...new Set(md.match(/[A-Z]{4}-[A-Z]{4}-[A-Z]{4}/g))], [code]);
     assert.doesNotMatch(
       md,
       /正式批次|audit0|apply0|biz0|ZZZ900|990000|独立意见|核对范围说明|有效标识去重|已核对台账并记录处置|hidden-original/,
@@ -429,6 +451,42 @@ module.exports = async function run({
   await layout();
   await capture("audit-case");
   await chooseSources();
+  await click("对比统计时点", sources);
+  const moments = comparison.locator(".comparison-point");
+  await moments.nth(2).waitFor();
+  assert.equal(await moments.count(), 3);
+  assert.match(await comparison.innerText(), /触发时/);
+  assert.match(await comparison.innerText(), /处置时/);
+  assert.match(await comparison.innerText(), /当前/);
+  assert.match(await comparison.innerText(), /仅在可见批次/);
+  assert.doesNotMatch(await comparison.innerText(), /vdc-|NaN|undefined|null|独立意见|有效标识/);
+  await layout();
+  await capture("report-comparison");
+  await compliance.setViewportSize({ width: 390, height: 875 });
+  assert.equal(await compliance.evaluate(() => innerWidth), 390);
+  await capture("report-comparison-mobile");
+  await moments.first().click();
+  assert.equal(await sources.locator("select").inputValue(), "1");
+  if (rules === "yes") {
+    // The second task was resubmitted after this trigger. Never substitute V2 for V1.
+    await sources.getByText(/当前没有同时满足任务权限/).waitFor();
+    assert.equal(await source.count(), 0);
+    assert(!(await $(".source-results").innerText()).includes(code));
+    assert.match(caseMarkdown, /无可核对批次/);
+    assert.match(caseMarkdown, /无法核对批次变化/);
+  } else {
+    await source.waitFor();
+    assert((await source.innerText()).includes(code));
+  }
+  await moments.nth(1).click();
+  await source.waitFor();
+  assert((await source.innerText()).includes(code));
+  await moments.last().click();
+  await source.waitFor();
+  assert.equal(await sources.locator("select").inputValue(), "0");
+  await compliance.setViewportSize({ width: 1410, height: 950 });
+  await click("收起对比", sources);
+  console.log("PASS report timeline, matching scoped aliases, both downloads, read-only preview and mobile");
   const point = sources.locator("select");
   const last = await point.locator("option").last().getAttribute("value");
   assert.notEqual(last, "0");

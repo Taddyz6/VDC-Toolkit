@@ -152,10 +152,13 @@ class CaseStore:
                         if row["indexed"] is not None and row["indexed"] != sha(row["body"]):
                             raise Conflict(task_scale.MISMATCH)
                         if (
-                            len(case["events"]) > before
-                            and case["events"][-1]["event"] == "escalated"
+                            sample is not None
+                            and len(case["events"]) > before
+                            and case["events"][-1]["event"] in ("escalated", "ended")
                         ):
-                            scale_sources.remember(self.db, case, participants[key[:3]][key[3]])
+                            scale_sources.remember(
+                                self.db, case, participants[key[:3]].get(key[3], ())
+                            )
                         self._save(case, previous=row["seq"])
                     if case["live"] and sample["lines"]:
                         task_scale.register(self.db, case, participants[key[:3]].get(key[3]))
@@ -204,16 +207,16 @@ class CaseStore:
             ).fetchone()
             return self._grant(row, user)[0]
 
-    def view(self, key, user, action=None, args=None, *, participants=None):
+    def view(self, key, user, action=None, args=None, *, participants=None, reader=None):
         with self.lock, self.db:
             row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (key,)).fetchone()
             scope, grant = self._grant(row, user)
-            if action == "report" and user != grant.alert_reviewer:
+            if action in ("report", "comparison") and user != grant.alert_reviewer:
                 raise Denied
             case = _record(row)
             if case["scope"] != scope:
                 raise Hidden
-            if action == "report":
+            if action in ("report", "comparison"):
                 if not isinstance(args, dict) or args.keys() != {"seq", "revision"}:
                     raise ValueError("仅支持核对预警单的当前版本。")
                 if (
@@ -221,10 +224,12 @@ class CaseStore:
                     or args["seq"] != case["seq"]
                     or args["revision"] is not None
                 ):
-                    raise Conflict("预警已更新，请重新查看后导出。")
+                    raise Conflict("预警已更新，请重新查看后核对。")
                 self._ensure_index({row["binding"]: scope})
                 self._check_index(case, row["body"])
-                return audit.generate(self.db, user, [case])
+                if action == "comparison":
+                    return audit.comparison(self.db, case, reader)
+                return audit.generate(self.db, user, [case], reader=reader)
             if action is not None:
                 self._check_index(case, row["body"])
                 review.apply_action(case, grant, user, action, args)
@@ -274,7 +279,7 @@ class CaseStore:
             self._check_index(case, row["body"])
             yield case
 
-    def search(self, user, filters, page, snapshot):
+    def search(self, user, filters, page, snapshot, *, reader):
         with self.lock, self.db:
             grants = self.org.reviewable(user)
             bindings = {
@@ -293,14 +298,16 @@ class CaseStore:
             if result["snapshot"] != snapshot:
                 raise Conflict("匹配的预警记录已变化，请重新查询并核对后导出。")
             rows = audit.matches(self.db, bindings, filters)
-            return audit.generate(self.db, user, self._verified_matches(rows, user), filters)
+            return audit.generate(
+                self.db, user, self._verified_matches(rows, user), filters, reader=reader
+            )
 
     def _linked_case(self, row):
         case = _record(row)
         self._check_index(case, row["body"])
         return case
 
-    def sources(self, key, who, args, participants, groups, history):
+    def sources(self, key, who, args, reader):
         with self.lock:
             row = self.db.execute("SELECT * FROM scale_cases WHERE id=?", (key,)).fetchone()
             scope, grant = self._grant(row, who["id"])
@@ -309,11 +316,7 @@ class CaseStore:
             case = self._linked_case(row)
             if case["scope"] != scope:
                 raise Hidden
-            group = scope, case["scene"], case["exercise"]
-            members = participants.get(group, {}).get(case["metric"], ())
-            return scale_sources.page(
-                self.db, case, who, args, members, groups.get(group, ()), history, self.task_view
-            )
+            return scale_sources.page(self.db, case, who, args, reader, self.task_view)
 
     def task_view(self, meta, user):
         if user not in meta["handlers"].values() or not authorized(meta, self.org):

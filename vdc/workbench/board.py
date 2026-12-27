@@ -12,7 +12,7 @@ from .. import workflow
 from ..files import as_json, parse_json, read_file, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
-from . import coverage, history, monitor, scale_audit
+from . import coverage, history, monitor, scale_audit, scale_sources
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import internal_report
 from .fields import matches_declaration, vin_column
@@ -165,8 +165,12 @@ class Board:
         if scope and scope not in owned:
             raise Hidden
         with self.reviews.lock:
-            self._sync([scope] if scope else owned)
-            return self.reviews.search(user, filters, page, snapshot)
+            scopes = [scope] if scope else owned
+            participants = self._sync(scopes)
+            reader = (
+                self._source_reader(user, scopes, participants) if snapshot is not None else None
+            )
+            return self.reviews.search(user, filters, page, snapshot, reader=reader)
 
     def _overview(self, grants):
         org = self.roster.enterprise
@@ -229,6 +233,15 @@ class Board:
                         # always recheck synchronously and propagate any failure.
                         self._due.pop(scope, None)
 
+    def _source_reader(self, user, scopes, participants):
+        who = self.roster.principal(user)
+        org = self.roster.enterprise
+        if who["role"] != "compliance" or not set(scopes) <= org.reviewable(user).keys():
+            raise Hidden
+        with self.lock:
+            groups = history.groups(self.cards.values(), org, scopes, include_returned=True)
+        return scale_sources.Reader(who, participants, groups, self.history)
+
     def _scale_view(self, key, user, action=None, args=None):
         self.roster.identity(user)
         if not self.reviews:
@@ -236,14 +249,16 @@ class Board:
         with self.reviews.lock:
             scope = self.reviews.scope_for(key, user)
             participants = self._sync([scope])
-            if action == "sources":
-                who = self.roster.principal(user)
-                if scope not in self.roster.enterprise.reviewable(user):
-                    raise Hidden
-                with self.lock:
-                    groups = history.groups(self.cards.values(), self.roster.enterprise, {scope})
-                return self.reviews.sources(key, who, args, participants, groups, self.history)
-            return self.reviews.view(key, user, action, args, participants=participants)
+            reader = None
+            if action in ("sources", "comparison", "report"):
+                if action == "report" and scope not in self.roster.enterprise.reviewable(user):
+                    raise Denied
+                reader = self._source_reader(user, {scope}, participants)
+                if action == "sources":
+                    return self.reviews.sources(key, reader.who, args, reader)
+            return self.reviews.view(
+                key, user, action, args, participants=participants, reader=reader
+            )
 
     def _gate(self, m, *, force=True):
         scope = m["authority"]["scope"]

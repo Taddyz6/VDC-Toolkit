@@ -3,11 +3,12 @@
 import re
 from collections import Counter
 from datetime import datetime
+from itertools import pairwise
 from math import isfinite
 
 from .. import __version__
 from ..grading.alerts import LABELS
-from ..grading.cumulative import CHINA
+from ..grading.cumulative import CHINA, MEDIA
 from ..grading.dictionary import FIELDS
 from ..service.redact import residuals
 from . import scale_review as review
@@ -139,7 +140,155 @@ def _event(e, actor, metric):
     return f"| {_time(e['at'])} | {role} | {text} |"
 
 
-def _section(case, actor, i):
+def _signed(value, metric):
+    if value is None:
+        return "待核实"
+    sign = "+" if value > 0 else "−" if value < 0 else ""
+    return sign + _quantity(abs(value), metric)
+
+
+def _table(*cells):
+    return "| " + " | ".join(cells) + " |"
+
+
+def _head(*labels):
+    yield _table(*labels)
+    yield _table(*("---" for _ in labels))
+
+
+def _status(point):
+    if point["coverage"] == "legacy":
+        return "未留存批次凭据"
+    if point["totals"] is None:
+        return "无可核对批次"
+    return "部分可核对" if point["coverage"] == "limited" else "已核对"
+
+
+def _timeline(data, media):
+    points, metric = data["points"], data["metric"]
+    yield "### 统计时点对比"
+    yield ""
+    resolved = any(p["event"] == "resolve" for p in points)
+    if data["live"]:
+        summary = "当前较触发时 " + _signed(data["from_trigger"], metric)
+        if resolved:
+            summary += "，较最近处置时 " + _signed(data["from_resolution"], metric)
+        yield summary + "。"
+    else:
+        yield "本轮已结束，不再计算当前值。关闭前留有回落依据的，另列结束时数据。"
+    if not resolved:
+        yield "尚无人工处置记录。"
+    yield ""
+    yield from _head(
+        "时点",
+        "统计日",
+        "范围累计",
+        "较上一时点",
+        "可核对批次",
+        "可见上传量" if media else "批内去重数之和",
+        *(["批内同内容"] if media else []),
+        "跨批重复",
+        "内容去重参考值" if media else "可见去重小计",
+        "批次核对",
+    )
+    for n, p in enumerate(points):
+        totals = p["totals"]
+        yield _table(
+            p["label"],
+            p["as_of"],
+            _quantity(p["amount"], metric),
+            _signed(p["delta"], metric) if n else "—",
+            str(p["count"]) if totals else "—",
+            *(
+                _quantity(totals[k], metric) if totals else "—"
+                for k in (
+                    ("quantity", "within", "overlap", "unique")
+                    if media
+                    else ("quantity", "overlap", "unique")
+                )
+            ),
+            _status(p) + ("，依据待核实" if p["uncertain"] else ""),
+        )
+    yield ""
+    if any(p["coverage"] != "complete" for p in points):
+        yield "部分时点缺少可核对的批次。仅在可见批次之间去重，不能据此解释整个授权范围的变化。未展示不代表退出统计。"
+        yield ""
+    if any(p["uncertain"] for p in points):
+        yield "范围差额按当时记录的数值计算。标为待核实的依据仍需复核，缺失数值不按零计。"
+        yield ""
+
+
+def _effects(data, media):
+    points, metric = data["points"], data["metric"]
+    if len(points) < 2:
+        return
+    yield "### 批次变化与累计影响"
+    yield ""
+    if media:
+        yield "影像按上传量预警。字节相同可能是重传或独立采集，内容去重仅供核对，不冲减预警值。"
+    else:
+        yield "按相邻时点可见批次的并集核算。仅新出现或不再出现的标识改变小计，多批涉及同一标识时只计一次。"
+    yield ""
+    if any(p["changes"] for p in points):
+        headers = ["时段", "批次代号", "变化", "跨批重复（前 → 后）"]
+        headers.extend(("上传量影响", "唯一内容影响") if media else ("可见去重小计影响",))
+        yield from _head(*headers)
+    notes = []
+    for before, after in pairwise(points):
+        period = before["label"] + " → " + after["label"]
+        if not after["comparable"]:
+            notes.append("- " + period + " · 缺少可比明细，无法核对批次变化。")
+        elif not after["changes"]:
+            notes.append("- " + period + " · 可核对批次及重复量未变。")
+        for change in after["changes"]:
+            kind = {"in": "纳入统计", "out": "退出统计", "overlap": "重复量变化"}[change["kind"]]
+            repeated = " → ".join(
+                _quantity(change[k], metric) if change[k] is not None else "—"
+                for k in ("before", "after")
+            )
+            values = [_signed(change["impact"], metric)]
+            if media:
+                values.append(_signed(change.get("content", 0), metric))
+            yield _table(period, change["ref"], kind, repeated, *values)
+    yield ""
+    if notes:
+        yield from notes
+        yield ""
+
+
+def _ledger(data, media):
+    metric = data["metric"]
+    if not data["sources"]:
+        return
+    yield "### 批次来源与去重明细"
+    yield ""
+    yield "批次代号仅对应本预警中的一个任务版本，可在预警详情核对。按任务创建顺序分摊新增量，分摊变化不等于累计规模变化。"
+    yield ""
+    yield from _head("批次代号", "版本", "本批统计依据")
+    for ref, src in data["sources"].items():
+        yield _table(ref, f"V{src['generation']:d}", src["basis"])
+    yield ""
+    for ledger in data["ledgers"]:
+        yield "**" + "、".join(ledger["labels"]) + "**"
+        yield ""
+        headers = ["批次代号", "本批上传" if media else "本批去重后"]
+        keys = ["quantity"]
+        if media:
+            headers.append("批内同内容")
+            keys.append("within")
+        headers += [
+            "跨批重复",
+            "新增内容" if media else "去重新增",
+            "内容去重累计" if media else "去重累计",
+        ]
+        keys += ["overlap", "added", "cumulative"]
+        yield from _head(*headers)
+        for row in ledger["entries"]:
+            yield _table(row["ref"], *(_quantity(row[k], metric) for k in keys))
+        yield ""
+
+
+def _section(case, actor, i, comparison):
     if not SCALE_KEY.fullmatch(case["id"]):
         raise Conflict("预警单编号异常。")
     metric = case["metric"]
@@ -172,6 +321,12 @@ def _section(case, actor, i):
         f"- 发起补件 {counts['request']} 次，撤回 {counts['withdraw']} 次，"
         f"补充材料 {counts['material']} 次，记录复核意见 {counts['opinion'] + counts['resolve']} 条。"
     )
+    yield ""
+    media = metric in MEDIA
+    yield from _timeline(comparison, media)
+    yield from _effects(comparison, media)
+    yield from _ledger(comparison, media)
+    yield "### 复核记录"
     yield ""
     yield "| 时间（北京时间） | 角色 | 复核记录 |"
     yield "| --- | --- | --- |"
@@ -207,11 +362,11 @@ def render(cases, actor, report_id, at, query):
     counts = Counter()
     batch = None
     size = 0
-    for i, case in enumerate(cases, 1):
+    for i, (case, comparison) in enumerate(cases, 1):
         if batch is not None and batch != case["exercise"]:
             raise Conflict("不同批次类型不能合并生成报告。")
         batch = case["exercise"]
-        part = "\n".join(_section(case, actor, i))
+        part = "\n".join(_section(case, actor, i, comparison))
         size += len(part.encode("utf-8"))
         if size > MAX_BYTES:
             raise Conflict("本次报告过大，请缩小日期或授权范围后再导出。")
@@ -237,8 +392,8 @@ def render(cases, actor, report_id, at, query):
             + "。",
             "",
             (
-                "记录按预警单计数。意见、补件正文、附件、经办账号与来源任务信息仅限授权人员在本机核对。"
-                "下方记录按发生顺序列出，后续变化不会更新已导出的文件。"
+                "记录按预警单计数。范围累计沿用各时点的预警依据，批次明细按导出时的单笔权限与版本凭据核对。"
+                "不附任务编号、人员标识、经办账号、意见原文或补件内容。权限与统计后续变化不会更新已导出的文件。"
             ),
             "",
             *sections,

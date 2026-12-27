@@ -41,6 +41,7 @@ ASSETS = {
     "/static/alerts.js": ("alerts.js", "text/javascript"),
     "/static/scale.js": ("scale.js", "text/javascript"),
     "/static/scale-sources.js": ("scale-sources.js", "text/javascript"),
+    "/static/scale-comparison.js": ("scale-comparison.js", "text/javascript"),
     "/static/task-scale.js": ("task-scale.js", "text/javascript"),
     "/static/audit.js": ("audit.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
@@ -244,13 +245,15 @@ class Web:
                 return error(400, "预警办理范围由当前账号决定。")
             if not action and method == "GET":
                 return reply(self.board.detail(key, user))
-            if action in (SCALE_ACTIONS | {"report", "sources"} if scale else ACTIONS):
+            if action in (
+                SCALE_ACTIONS | {"report", "sources", "comparison"} if scale else ACTIONS
+            ):
                 if method != "POST":
                     return error(405, "需要明确提交操作。")
                 if req.mimetype != "application/json":
                     return error(415, "请使用 JSON 提交本次操作。")
                 req.max_content_length = (
-                    4 if action in ("report", "sources") else 192 if scale else 64
+                    4 if action in ("report", "sources", "comparison") else 192 if scale else 64
                 ) * 1024
                 data = parse_json(req.get_data(cache=False))
                 return reply(self.board.action(key, action, data, user=user))

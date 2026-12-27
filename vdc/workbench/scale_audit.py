@@ -9,6 +9,7 @@ from itertools import islice
 
 from ..files import as_json, sha
 from ..grading.alerts import LABELS
+from . import scale_comparison
 from . import scale_report as report
 from .access import Hidden
 from .records import now
@@ -208,7 +209,11 @@ def receipts(db, key, actor):
     return {"count": total, "recent": [dict(r) for r in history]}
 
 
-def generate(db, user, cases, query=None):
+def comparison(db, case, reader, *, details=False):
+    return scale_comparison.compare(db, case, reader, details=details, limit=report.MAX_BYTES)
+
+
+def generate(db, user, cases, query=None, *, reader):
     rid = "sra-" + secrets.token_hex(8)
     at = now()
     mode = "single" if query is None else "query"
@@ -217,7 +222,7 @@ def generate(db, user, cases, query=None):
     def verified():
         for case in cases:
             linked.append((rid, case["id"], case["seq"], at, user, mode))
-            yield case
+            yield case, comparison(db, case, reader, details=True)
 
     md = report.render(verified(), user, rid, at, query)
     digest = sha(md.encode("utf-8"))

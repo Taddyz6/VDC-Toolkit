@@ -1,11 +1,13 @@
 """Opt-in, reviewer-only reconciliation of a metric with individually visible tasks."""
 
+import re
+from dataclasses import dataclass
 from datetime import date
 from fractions import Fraction
 
 from ..files import as_json, parse_json, sha
-from ..grading.cumulative import MEDIA, breakdown, measured_fields
-from .access import permissions, visible
+from ..grading.cumulative import MEDIA, Batch, breakdown, measured_fields
+from .access import Hidden, permissions, visible
 from .records import Conflict
 from .task_scale import identity
 
@@ -50,23 +52,41 @@ def _sample(db, case, point, members):
             raise ValueError("预警已结束，请选择办理时点。")
         return case["current"], {_tag(case, v) for _, v, _ in members}
     event = case["events"][point - 1]
-    if event["event"] not in ("triggered", "escalated", "resolve"):
-        raise ValueError("请选择触发或处置预警的时点。")
-    sample = case["trigger"] if point == 1 else event["basis"]
-    digest = case.get("source_sets", {}).get(str(point))
-    if digest is None:
+    if event["event"] == "ended" and not case["live"] and case["current"] is not None:
+        sample = case["current"]
+    elif event["event"] in ("triggered", "escalated", "resolve"):
+        sample = case["trigger"] if point == 1 else event["basis"]
+    else:
+        raise ValueError("请选择留有统计依据的预警时点。")
+    manifests = case.get("source_sets", {})
+    if not isinstance(manifests, dict):
+        raise Conflict("历史批次凭据核验失败，请核对本机预警台账。")
+    if str(point) not in manifests:
         # A legacy trigger is not evidence of today's contributing versions.
         return sample, None
-    return sample, _read_set(db, case, digest)
+    return sample, _read_set(db, case, manifests[str(point)])
 
 
 def _read_set(db, case, digest):
+    error = "历史批次凭据核验失败，请核对本机预警台账。"
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise Conflict(error)
     row = db.execute(
         "SELECT body FROM scale_source_sets WHERE case_id=? AND digest=?", (case["id"], digest)
     ).fetchone()
-    if not row or sha(row["body"]) != digest:
-        raise Conflict("历史批次凭据核验失败，请核对本机预警台账。")
-    return set(parse_json(row["body"])["tags"])
+    if not row or not isinstance(row["body"], bytes) or sha(row["body"]) != digest:
+        raise Conflict(error)
+    try:
+        tags = parse_json(row["body"]).get("tags")
+    except ValueError as exc:
+        raise Conflict(error) from exc
+    if (
+        not isinstance(tags, list)
+        or any(not isinstance(t, str) or not re.fullmatch("[0-9a-f]{64}", t) for t in tags)
+        or len(set(tags)) != len(tags)
+    ):
+        raise Conflict(error)
+    return set(tags)
 
 
 def _selection(case, args):
@@ -117,7 +137,7 @@ def _report(meta, who, case, task_view):
     return "separate"
 
 
-def _visible(records, who, versions, history, case, day):
+def _visible(records, who, versions, history, case, day, *, pinned):
     # Never use a hidden predecessor when calculating an overlap or a running
     # total. The review lock protects membership; do not acquire card locks here.
     candidates = [
@@ -127,7 +147,7 @@ def _visible(records, who, versions, history, case, day):
     ]
     candidates.sort(key=lambda pair: (pair[1]["created"], pair[1]["id"]))
     accepted = []
-    _, namespaces, _ = history.collect(candidates, accepted=accepted)
+    _, namespaces, _ = history.collect(candidates, accepted=accepted, pinned=pinned)
     return [
         (m, batch)
         for m, batch in accepted
@@ -135,59 +155,132 @@ def _visible(records, who, versions, history, case, day):
     ]
 
 
-def page(db, case, who, args, members, records, history, task_view):
-    point, number = _selection(case, args)
-    metric = case["metric"]
-    sample, versions = _sample(db, case, point, members)
-    day = date.fromisoformat(sample["as_of"])
-    if versions is None:
-        return {
-            "point": point,
-            "metric": metric,
-            "as_of": sample["as_of"],
-            "coverage": "legacy",
-            "items": [],
-            "totals": None,
-            "total": 0,
-            "page": 1,
-            "pages": 1,
-        }
-    accepted = _visible(records, who, versions, history, case, day)
-    counted = breakdown(metric, (batch for _, batch in accepted))
-    totals = counted["totals"]
-    complete = bool(accepted) and len(accepted) == len(versions)
-    if complete:
-        key = "quantity" if metric in MEDIA else "unique"
+def reference(tag):
+    """A non-routable display code scoped to this warning and version."""
+    raw = sha(as_json(["review-batch", tag]))[:12]
+    letters = raw.translate(str.maketrans("0123456789abcdef", "ABCDEFGHJKLMNPQR"))
+    return "-".join(letters[i : i + 4] for i in (0, 4, 8))
+
+
+@dataclass(frozen=True)
+class Entry:
+    ref: str
+    page: int
+    meta: dict
+    batch: Batch
+    counts: dict
+    basis: str
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    sample: dict
+    coverage: str
+    entries: list[Entry]
+    totals: dict | None
+
+
+class Reader:
+    """Request-local, server-only evidence. Never serialize entries or their keys."""
+
+    def __init__(self, who, participants, groups, history):
+        self.who = who
+        self.participants = participants
+        self.groups = groups
+        self.history = history
+        self._refs = {}
+        self._last_key = self._last_rows = None
+
+    def snapshot(self, db, case, point):
+        if case["scope"] not in self.who["directory"].reviewable(self.who["id"]):
+            raise Hidden
+        group = case["scope"], case["scene"], case["exercise"]
+        metric = case["metric"]
+        members = self.participants.get(group, {}).get(metric, ())
+        sample, versions = _sample(db, case, point, members)
+        if versions is None:
+            return Snapshot(sample, "legacy", [], None)
+        day = date.fromisoformat(sample["as_of"])
+        # Reuse only the immediately preceding ledger within this request. Read
+        # and validate each event's manifest and recorded quantities separately.
+        key = case["id"], day, versions
+        if key != self._last_key:
+            self._last_rows = self._entries(group, case, day, versions, pinned=bool(point))
+            self._last_key = key
+        entries, totals = self._last_rows
         indicator = sample["row"]
-        if totals[key] != (indicator["value"] or 0) or (
-            indicator["unique"] is not None and totals["unique"] != indicator["unique"]
-        ):
-            raise Conflict("批次依据与预警统计不一致，请重新核验。")
-    pages = max(1, (len(accepted) + PAGE_SIZE - 1) // PAGE_SIZE)
+        complete = len(entries) == len(versions) and (bool(entries) or indicator["value"] == 0)
+        if complete:
+            main = "quantity" if metric in MEDIA else "unique"
+            unique = (
+                totals["unique"]
+                if metric in MEDIA and totals["quantity"] != totals["unique"]
+                else None
+            )
+            if totals[main] != indicator["value"] or unique != indicator["unique"]:
+                raise Conflict("批次依据与预警统计不一致，请重新核验。")
+        return Snapshot(
+            sample,
+            "complete" if complete else "limited",
+            entries,
+            totals if entries or complete else None,
+        )
+
+    def _entries(self, group, case, day, versions, *, pinned):
+        metric = case["metric"]
+        accepted = _visible(
+            self.groups.get(group, ()), self.who, versions, self.history, case, day, pinned=pinned
+        )
+        counted = breakdown(metric, (batch for _, batch in accepted))
+        entries = []
+        for (meta, batch), counts in zip(accepted, counted["rows"], strict=True):
+            tag = _tag(case, identity(meta)[1])
+            ref = reference(tag)
+            if self._refs.setdefault((case["id"], ref), tag) != tag:
+                raise Conflict("批次代号无法唯一核对，请检查本机记录。")
+            entries.append(
+                Entry(
+                    ref,
+                    len(entries) // PAGE_SIZE + 1,
+                    meta,
+                    batch,
+                    counts,
+                    _basis(metric, batch, day, meta["plan"]),
+                )
+            )
+        return entries, counted["totals"]
+
+
+def page(db, case, who, args, reader, task_view):
+    point, number = _selection(case, args)
+    snap = reader.snapshot(db, case, point)
+    pages = max(1, (len(snap.entries) + PAGE_SIZE - 1) // PAGE_SIZE)
     if number > pages:
         raise Conflict("可查批次已变化，请从第一页重新核对。")
     start = (number - 1) * PAGE_SIZE
     items = []
-    for i, (meta, batch) in enumerate(accepted[start : start + PAGE_SIZE], start):
+    for entry in snap.entries[start : start + PAGE_SIZE]:
+        meta = entry.meta
         items.append(
             {
                 "id": meta["id"],
+                "ref": entry.ref,
                 "generation": meta["generation"],
                 "kind": meta["kind"],
                 "state": meta["state"],
                 "report": _report(meta, who, case, task_view),
-                "basis": _basis(metric, batch, day, meta["plan"]),
-                **counted["rows"][i],
+                "basis": entry.basis,
+                **entry.counts,
             }
         )
     return {
-        "metric": metric,
+        "metric": case["metric"],
         "point": point,
-        "as_of": sample["as_of"],
-        "coverage": "complete" if complete else "limited",
+        "as_of": snap.sample["as_of"],
+        "coverage": snap.coverage,
         "page": number,
         "pages": pages,
-        "total": len(accepted),
-        "totals": totals if accepted else None,
+        "total": len(snap.entries),
+        "totals": snap.totals,
         "items": items,
     }

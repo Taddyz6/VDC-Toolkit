@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
+from itertools import chain, islice
 
 from .aggregate import _date
 from .dictionary import BOOK, FIELDS
@@ -218,6 +219,38 @@ def breakdown(metric, batches):
         totals["unique"] += added
         rows.append(amounts({**row, "added": added, "cumulative": totals["unique"]}))
     return {"totals": amounts(totals), "rows": rows}
+
+
+def movements(metric, before, after):
+    """Net effect of entering/leaving *visible versions*, never of shared keys.
+
+    Seed each side with the entire opposite union. Only a newly covered (or
+    actually lost) key counts, once in creation order. Upload impact is gross.
+    """
+    if metric not in SERVICE | MEDIA | {"vehicles", "domestic_vehicles"}:
+        raise ValueError("不支持的规模指标。")
+    if any(before[k] != after[k] for k in before.keys() & after.keys()):
+        raise ValueError("同一批次版本的统计依据不一致。")
+    hours = metric == "source_real_hours"
+    media = metric in MEDIA
+    changed = {}
+    for selected, other, sign in ((before, after, -1), (after, before, 1)):
+        refs = [k for k in selected if k not in other]
+        if not refs:
+            continue
+        batches = chain(other.values(), (selected[k] for k in refs))
+        counts = _file_counts(batches, hours) if media else _identifier_counts(metric, batches)
+        for ref, row in zip(refs, islice(counts, len(other), None), strict=True):
+            unique = sign * (row["quantity"] - row["overlap"] - row.get("within", 0))
+            if not media:
+                changed[ref] = {"impact": unique}
+            else:
+                gross = sign * row["quantity"]
+                changed[ref] = {
+                    "impact": _amount(Fraction(gross, 3600)) if hours else gross,
+                    "content": _amount(Fraction(unique, 3600)) if hours else unique,
+                }
+    return changed
 
 
 def _sources(ledger, *, hours, exact=False):

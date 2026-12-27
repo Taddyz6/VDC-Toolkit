@@ -1,6 +1,7 @@
 // Source rows are loaded separately from the case, only for its assigned reviewer.
 import { badge, button, el, errorText, fmt, idLabel, notice, request, select, title } from "./ui.js";
 import { qty } from "./alerts.js";
+import { comparison } from "./scale-comparison.js";
 
 const milestones = { triggered: "首次触发", escalated: "追加达线", resolve: "处置时" };
 function measure(label, amount, unit) {
@@ -31,7 +32,7 @@ function rowView(row, t, ctx, unit, media) {
           : null,
       ),
     ),
-    el("p", "source-basis", row.basis + "。"),
+    el("p", "source-basis", el("span", "source-ref", "批次代号 " + row.ref), row.basis + "。"),
     el(
       "div",
       "source-numbers",
@@ -52,7 +53,7 @@ function content(data, t, ctx, load) {
   if (data.coverage === "legacy")
     return [notice("此时点未留存批次凭据", "仍可查看当时的触发或处置依据，无法按当前任务还原历史明细。")];
   const step = t.events[data.point - 1];
-  const sample = !step ? t.current : data.point === 1 ? t.trigger : step.basis;
+  const sample = !step || step.event === "ended" ? t.current : data.point === 1 ? t.trigger : step.basis;
   const unit = sample.row.unit,
     media = ["source_images", "source_real_hours"].includes(data.metric);
   const subtotal = data.totals,
@@ -74,7 +75,15 @@ function content(data, t, ctx, load) {
       : null,
     sample.row.uncertain ? el("p", "source-alert", sample.row.reason + "。") : null,
   ];
-  if (!data.total) return [...lines, el("p", "note", "当前没有同时满足任务权限与版本核验要求的参与批次。")];
+  if (!data.total)
+    return [
+      ...lines,
+      el(
+        "p",
+        "note",
+        limited ? "当前没有同时满足任务权限与版本核验要求的参与批次。" : "该时点没有计入这项指标的批次。",
+      ),
+    ];
   const totals = el(
     "div",
     "source-numbers source-totals",
@@ -108,18 +117,24 @@ export function sourcePanel(t, ctx) {
   const choices = t.live ? { 0: "当前统计" } : {};
   t.events.forEach((e, i) => {
     if (milestones[e.event]) choices[i + 1] = milestones[e.event] + " · " + fmt(e.at, true);
+    if (e.event === "ended" && !t.live && t.current) choices[i + 1] = "结束时 · " + fmt(e.at, true);
   });
   const saved = ctx.sourcePosition;
   const position = (ctx.sourcePosition = {
     point: saved && Object.hasOwn(choices, saved.point) ? saved.point : Number(Object.keys(choices)[0]),
     page: saved?.seq === t.seq ? saved.page : 1,
     expanded: !!saved?.expanded,
+    comparing: !!saved?.comparing,
     seq: t.seq,
   });
   const choice = select(choices, position.point);
   choice.setAttribute("aria-label", "核对统计时点");
   const result = el("div", "source-results");
   result.setAttribute("aria-live", "polite");
+  const compare = comparison(t, position, (point, page = 1, ref = null) => {
+    choice.value = String(point);
+    return load(page, { ref });
+  });
   const panel = el(
     "details",
     "scale-sources",
@@ -133,12 +148,18 @@ export function sourcePanel(t, ctx) {
       "div",
       "between source-selector",
       el("label", "row", el("span", "muted", "核对时点"), choice),
-      button("重新核对", () => load(1), "link", "refresh"),
+      el(
+        "div",
+        "row",
+        compare.toggle,
+        button("重新核对", () => reload(1), "link", "refresh"),
+      ),
     ),
+    compare.area,
     result,
   );
   let latest = 0;
-  async function load(page) {
+  async function load(page, locate = null) {
     const ticket = ++latest;
     position.point = Number(choice.value);
     position.page = page;
@@ -151,7 +172,28 @@ export function sourcePanel(t, ctx) {
         point: position.point,
         page,
       });
-      if (relevant()) result.replaceChildren(...content(data, t, ctx, load).filter(Boolean));
+      if (!relevant()) return;
+      const index = locate?.ref ? data.items.findIndex((row) => row.ref === locate.ref) : -1;
+      if (locate?.ref && index < 0) {
+        compare.refresh();
+        result.replaceChildren(
+          notice(
+            "可核对批次已变化",
+            "请重新对比时点并按批次代号核对。",
+            "amber",
+            button("重新核对来源", () => reload(1), "outline", "refresh"),
+          ),
+        );
+        return;
+      }
+      result.replaceChildren(...content(data, t, ctx, load).filter(Boolean));
+      if (locate) {
+        const target = index < 0 ? result : result.querySelectorAll(".source-row")[index];
+        if (index >= 0) target.classList.add("is-target");
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: index < 0 ? "start" : "center" });
+      }
     } catch (e) {
       if (relevant())
         result.replaceChildren(
@@ -172,18 +214,23 @@ export function sourcePanel(t, ctx) {
         );
     }
   }
+  function reload(page) {
+    compare.refresh();
+    load(page);
+  }
   choice.onchange = () => load(1);
   panel.ontoggle = () => {
     if (!panel.isConnected) return;
     position.expanded = panel.open;
-    if (panel.open) load(position.page);
+    if (panel.open) reload(position.page);
     else {
       ++latest;
+      compare.clear();
       result.replaceChildren();
     }
   };
   panel.addEventListener("sourceschange", () => {
-    if (panel.open) load(position.page);
+    if (panel.open) reload(position.page);
   });
   panel.open = position.expanded;
   return panel;

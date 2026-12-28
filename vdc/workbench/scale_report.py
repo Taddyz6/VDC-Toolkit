@@ -307,6 +307,35 @@ def _ledger(data, media):
         yield ""
 
 
+def _impacts(comparison):
+    if "impacts" not in comparison:
+        return
+    yield "### 历史任务影响"
+    yield ""
+    rows = comparison["impacts"]
+    if not rows:
+        yield "当前没有可核对的历史任务影响记录。权限、任务版本或历史凭据受限时，不据此认定其他任务未受影响。"
+        yield ""
+        return
+    counts = comparison["impact_counts"]
+    yield (
+        f"可核对的历史任务共 {counts['total']} 个版本。按各版本最近一次受影响时的阶段去重，"
+        f"已审批 {counts['approved']} 个，已归档 {counts['archived']} 个。"
+    )
+    yield ""
+    yield (
+        f"待复核 {counts['review']} 个，待补件 {counts['material']} 个，"
+        f"补件待复核 {counts['ready']} 个，已办结 {counts['done']} 个。"
+    )
+    yield ""
+    yield "仅列本人有权核对的批次，处理进度以本次导出为准。后续复核不改写原审批或归档报告。"
+    yield ""
+    yield from _head("重开时点", "批次代号", "当时阶段", "判定依据", "处理进度或结论")
+    for row in rows:
+        yield _table(row["label"], row["ref"], row["phase"], row["explanation"], row["outcome"])
+    yield ""
+
+
 def _section(case, actor, i, comparison):
     if not SCALE_KEY.fullmatch(case["id"]):
         raise Conflict("预警单编号异常。")
@@ -348,6 +377,7 @@ def _section(case, actor, i, comparison):
     media = metric in MEDIA
     yield from _timeline(comparison, media)
     yield from _effects(comparison, media)
+    yield from _impacts(comparison)
     yield from _ledger(comparison, media)
     yield "### 复核记录"
     yield ""

@@ -1,6 +1,7 @@
 // Read-only review of the same scoped differences that appear in both exports.
 import { button, el, errorText, fmt, notice, request } from "./ui.js";
 import { qty } from "./alerts.js";
+import { impactSummary } from "./task-impact.js";
 
 function signed(amount, unit) {
   if (amount == null) return "待核实";
@@ -103,6 +104,7 @@ function overview(data, unit, inspect) {
           "部分时点缺少可核对的批次。仅在可见批次之间去重，不能据此解释整个授权范围的变化。",
         )
       : null,
+    impactSummary(data, inspect),
     changes.length ? el("div", "comparison-changes", el("strong", "", "批次变化与累计影响"), changes) : null,
     el(
       "p",

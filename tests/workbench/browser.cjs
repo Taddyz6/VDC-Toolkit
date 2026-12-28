@@ -239,8 +239,9 @@ async function test() {
         );
       }
     }
-    if (process.argv[6] === "enterprise") {
-      await require("./enterprise.cjs")({
+    if (["enterprise", "impact"].includes(process.argv[6])) {
+      const scenario = process.argv[6] === "impact" ? require("./impact.cjs") : require("./enterprise.cjs");
+      await scenario({
         applicant,
         business,
         compliance,

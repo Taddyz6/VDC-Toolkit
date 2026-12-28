@@ -247,7 +247,7 @@ def project(item, grant, user, case=None):
     return result
 
 
-def _text(value, *, multiline=False):
+def checked_text(value, *, multiline=False):
     if not isinstance(value, str) or not value.strip():
         raise ValueError("请填写核对依据或处置说明。")
     if (not multiline and (len(value) > 600 or not value.isprintable())) or any(
@@ -266,7 +266,7 @@ def _material(value):
         or value["type"] not in ("txt", "md", "csv")
     ):
         raise ValueError("仅接收 TXT、Markdown 或 CSV 纯文本材料。")
-    text = _text(value["text"], multiline=True)
+    text = checked_text(value["text"], multiline=True)
     raw = text.encode("utf-8")
     if len(raw) > FILE_BYTES:
         raise ValueError("单份预警材料不能超过 32 KiB。")
@@ -301,7 +301,7 @@ def apply_action(case, grant, user, action, args):
                 raise ValueError("本次预警的文本附件已达 16 份上限，可继续填写材料说明。")
             data["file"] = doc
         if "comment" in data:
-            data["comment"] = _text(data["comment"])
+            data["comment"] = checked_text(data["comment"])
         if user == grant.evidence_contact:
             case["state"] = READY
     elif action == "resolve":
@@ -311,13 +311,13 @@ def apply_action(case, grant, user, action, args):
             or data["decision"] not in ("verified", "dismissed")
         ):
             raise ValueError("请确认本次依据、选择处置结论并填写复核意见。")
-        data["comment"] = _text(data["comment"])
+        data["comment"] = checked_text(data["comment"])
         data["basis"] = case["current"]
         case["state"] = CLOSED
     else:
         if data.keys() != {"comment"}:
             raise ValueError("请仅填写本次操作的说明。")
-        data["comment"] = _text(data["comment"])
+        data["comment"] = checked_text(data["comment"])
         if action == "request":
             case["state"] = WAIT
         elif action == "withdraw":

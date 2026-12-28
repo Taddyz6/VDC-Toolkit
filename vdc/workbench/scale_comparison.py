@@ -4,12 +4,12 @@ from decimal import Decimal
 
 from ..files import as_json
 from ..grading.cumulative import movements
+from . import task_impact
 from .records import Conflict
 from .scale_review import display_events
 
 
-def _timeline(case):
-    events = display_events(case)
+def _timeline(case, events):
     resolutions = sum(e["event"] == "resolve" for e in events)
     closed = escalated = reopened = 0
     for point, event in enumerate(events, 1):
@@ -86,9 +86,12 @@ def compare(db, case, reader, *, details, limit):
     points = []
     sources = {}
     rows = []
+    impacts = []
+    events = display_events(case)
+    followups = task_impact.ImpactView(db, case["id"], events)
     previous = latest = None
     size = 0
-    for point, label, action, at in _timeline(case):
+    for point, label, action, at in _timeline(case, events):
         snap = reader.snapshot(db, case, point)
         row = snap.sample["row"]
         amount = row["value"]
@@ -114,6 +117,10 @@ def compare(db, case, reader, *, details, limit):
         }
         points.append(item)
         size += len(as_json(item))
+        if point in followups.proofs:
+            affected = followups.at_point(point, label, snap.entries)
+            impacts.extend(affected)
+            size += len(as_json(affected))
         if details and snap.entries:
             # Consecutive identical ledgers need just one set of detail rows.
             entries = []
@@ -140,6 +147,8 @@ def compare(db, case, reader, *, details, limit):
         "from_trigger": _delta(latest_value, points[0]["amount"]),
         "from_resolution": _delta(latest_value, latest),
     }
+    if followups.proofs:
+        summary.update(impacts=impacts, impact_counts=task_impact.counts(impacts))
     if details:
         summary.update(sources=sources, ledgers=rows)
     return summary

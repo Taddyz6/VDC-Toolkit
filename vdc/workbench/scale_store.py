@@ -7,7 +7,7 @@ from threading import RLock
 from ..files import as_json, parse_json, sha
 from . import scale_audit as audit
 from . import scale_review as review
-from . import scale_sources, task_scale
+from . import scale_sources, task_impact, task_scale
 from .access import Denied, Hidden
 from .organization import authorized
 from .records import Conflict
@@ -90,7 +90,13 @@ class CaseStore:
         try:
             path.chmod(0o600)
             self.db.row_factory = sqlite3.Row
-            self.db.executescript(_SCHEMA + audit.SCHEMA + task_scale.SCHEMA + scale_sources.SCHEMA)
+            self.db.executescript(
+                _SCHEMA
+                + audit.SCHEMA
+                + task_scale.SCHEMA
+                + scale_sources.SCHEMA
+                + task_impact.SCHEMA
+            )
         except Exception:
             self.db.close()
             raise
@@ -125,7 +131,7 @@ class CaseStore:
             )
         audit.index(self.db, case, body)
 
-    def reconcile(self, overview, sources, participants):
+    def reconcile(self, overview, sources, participants, groups, *, recovering=False):
         day = overview["as_of"]
         current = {}
         for group in overview["groups"]:
@@ -161,7 +167,26 @@ class CaseStore:
                             )
                         self._save(case, previous=row["seq"])
                     if case["live"] and sample["lines"]:
-                        task_scale.register(self.db, case, participants[key[:3]].get(key[3]))
+                        members = participants[key[:3]].get(key[3], ())
+                        task_scale.register(self.db, case, members)
+                        changed = len(case["events"]) > before and "recheck" in case["events"][-1]
+                        recover_open = (
+                            recovering
+                            and case["state"] in review.OPEN
+                            and any("recheck" in e for e in review.display_events(case))
+                        )
+                        if changed or recover_open:
+                            self._check_index(
+                                case, as_json(case) if case["seq"] != row["seq"] else row["body"]
+                            )
+                            task_impact.assess(
+                                self.db,
+                                binding,
+                                case,
+                                groups[key[:3]],
+                                members,
+                                recovering=not changed,
+                            )
             for key, sample in current.items():
                 if sample["lines"]:
                     case = review.new_review(key, sample, sources[key[:3]])
@@ -334,6 +359,37 @@ class CaseStore:
                 detailed=detailed,
             )
 
+    def route_impacts(self, who, tasks):
+        groups = {}
+        for meta, row in tasks:
+            if task_impact.eligible(meta, who):
+                source, version = task_scale.identity(meta)
+                groups.setdefault(meta["authority"]["scope"], {})[version] = (source, row)
+        with self.lock:
+            for scope, selected in groups.items():
+                task_impact.inbox(self.db, _binding(self.org, scope), selected, who)
+
+    def impact(self, meta, who, args=None):
+        if not task_impact.eligible(meta, who):
+            if args is not None:
+                raise Denied
+            return None
+        scope = meta["authority"]["scope"]
+        fields = (
+            self.db,
+            _binding(self.org, scope),
+            meta,
+            who,
+            self.org.grants[scope],
+            self._linked_case,
+        )
+        with self.lock, self.db:
+            if args is not None:
+                # Revalidate the original decisions and archive checkpoints before writing.
+                self.task_view(meta, who["id"])
+                return task_impact.act(*fields, args)
+            return task_impact.project(*fields)
+
     @contextmanager
     def checkpoint(self, meta, phase):
         scope = meta["authority"]["scope"]
@@ -349,6 +405,9 @@ class CaseStore:
     def forget_task(self, meta):
         with self.lock, self.db:
             task_scale.forget(self.db, meta)
+            self.db.execute(
+                "DELETE FROM scale_impacts WHERE source_tag=?", (task_scale.source_tag(meta),)
+            )
 
     def gate(self, scope, scene, exercise):
         with self.lock:

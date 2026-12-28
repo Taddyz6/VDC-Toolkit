@@ -12,7 +12,7 @@ from .. import workflow
 from ..files import as_json, parse_json, read_file, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
-from . import coverage, history, monitor, scale_audit, scale_sources
+from . import coverage, history, monitor, scale_audit, scale_sources, task_impact
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import SCALE_FORMAT, internal_report
 from .fields import matches_declaration, vin_column
@@ -65,7 +65,7 @@ class Board:
                     self.cards[folder.name] = Card(folder)
             if org := self.roster.enterprise:
                 self.reviews = CaseStore(self.root, org)
-                self._sync(org.grants)
+                self._sync(org.grants, recovering=True)
         except Exception:
             self.close()
             raise
@@ -118,7 +118,8 @@ class Board:
         with self.lock:
             # Routing and state must refer to the same immutable card snapshot.
             snapshots = [c.meta for c in self.cards.values()]
-        rows = [Card.brief(m) | routing(m, who) for m in snapshots if visible(m, who)]
+        allowed = [m for m in snapshots if visible(m, who)]
+        rows = [Card.brief(m) | routing(m, who) for m in allowed]
         if self.reviews:
             org = self.roster.enterprise
             scopes = [
@@ -126,6 +127,8 @@ class Board:
             ]
             if scopes:
                 self._sync(scopes, force=False)
+            self.reviews.route_impacts(who, zip(allowed, rows, strict=True))
+            if scopes:
                 rows.extend(self.reviews.inbox(user))
         return sorted(rows, key=lambda x: (x["updated"], x["id"]), reverse=True)
 
@@ -188,10 +191,10 @@ class Board:
             with self.lock:
                 latest = history.groups(self.cards.values(), org, grants)
                 if day == history.today() and monitor.version(groups) == monitor.version(latest):
-                    return result, monitor.version(groups), participants
+                    return result, monitor.version(groups), participants, latest
         raise Conflict("授权范围的统计正在变化，请重新刷新预警。")
 
-    def _sync(self, scopes, *, force=True):
+    def _sync(self, scopes, *, force=True, recovering=False):
         """Use one scope lock for case reconciliation, disposition and approval."""
         with self.reviews.lock:
             day, clock = history.today(), monotonic()
@@ -202,9 +205,13 @@ class Board:
                     grants[scope] = self.roster.enterprise.grants[scope]
                     self._due.pop(scope, None)
             if grants:
-                snapshot, versions, participants = self._overview(grants)
+                snapshot, versions, participants, groups = self._overview(grants)
                 self.reviews.reconcile(
-                    snapshot, {key: sha(as_json(v)) for key, v in versions.items()}, participants
+                    snapshot,
+                    {key: sha(as_json(v)) for key, v in versions.items()},
+                    participants,
+                    groups,
+                    recovering=recovering,
                 )
                 self._due.update(dict.fromkeys(grants, (day, clock + 12)))
                 return participants
@@ -296,12 +303,15 @@ class Board:
                 with self.lock:
                     card = self.cards.get(key)
                     m = card.meta if card else None
-                if (
-                    not m
-                    or not m.get("authority")
-                    or selected["seq"] != m["seq"]
-                    or m["handlers"]["compliance"] != user
-                ):
+                if not m or not m.get("authority") or selected["seq"] != m["seq"]:
+                    return response
+                who = self.roster.principal(user)
+                if task_impact.eligible(m, who):
+                    try:
+                        response["impact"] = self.reviews.impact(m, who)
+                    except Conflict:
+                        response["impact"] = {"unavailable": True}
+                if m["handlers"]["compliance"] != user:
                     return response
                 if m["state"] == "COMPLIANCE":
                     response["scale_gate"] = self._gate(m, force=False)
@@ -474,6 +484,13 @@ class Board:
                             data["scale_review"] = review
                 elif data["state"] in ("REVIEWED", "ARCHIVED"):
                     try:
+                        work = self.reviews.impact(card.meta, who)
+                        if work:
+                            data["impact"] = work
+                            self.reviews.route_impacts(who, [(card.meta, data)])
+                    except Conflict:
+                        data["impact"] = {"unavailable": True}
+                    try:
                         data["scale_review"] = self.reviews.task_view(card.meta, user)
                     except Conflict:
                         data["scale_review"] = {"unavailable": True}
@@ -512,6 +529,14 @@ class Board:
             args = payload.copy()
             card.expect(args)
             m, state = card.meta, card.meta["state"]
+            if action == "impact":
+                if not self.reviews or not task_impact.eligible(m, who):
+                    raise Denied
+                if not self._result(card):
+                    raise Conflict("任务版本已更新，已暂停历史复核。")
+                self._sync([m["authority"]["scope"]])
+                self.reviews.impact(m, who, args)
+                return self.detail(key, user)
             authorize(m, who, action, args)
             actor = who["id"]
             if action == "preview":

@@ -43,6 +43,7 @@ ASSETS = {
     "/static/scale-sources.js": ("scale-sources.js", "text/javascript"),
     "/static/scale-comparison.js": ("scale-comparison.js", "text/javascript"),
     "/static/task-scale.js": ("task-scale.js", "text/javascript"),
+    "/static/task-impact.js": ("task-impact.js", "text/javascript"),
     "/static/audit.js": ("audit.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
@@ -52,6 +53,7 @@ ASSETS = {
     "/static/inspection.js": ("inspection.js", "text/javascript"),
 }
 ACTIONS = {
+    "impact",
     "scope",
     "review",
     "cancel",
@@ -241,7 +243,7 @@ class Web:
         if match:
             key, action = match.groups()
             scale = SCALE_KEY.fullmatch(key)
-            if (scale or action == "report") and req.query_string:
+            if (scale or action in ("report", "impact")) and req.query_string:
                 return error(400, "预警办理范围由当前账号决定。")
             if not action and method == "GET":
                 return reply(self.board.detail(key, user))

@@ -233,12 +233,7 @@ def _outcome(pins):
     return "mixed"
 
 
-def _checkpoint(db, meta, phase, binding):
-    source, version = identity(meta)
-    evidence = db.execute(
-        "SELECT body FROM scale_checkpoints WHERE source_tag=? AND version_tag=? AND phase=?",
-        (source, version, phase),
-    ).fetchone()
+def checkpoint_event(meta, phase):
     event = next(
         (
             e
@@ -256,10 +251,25 @@ def _checkpoint(db, meta, phase, binding):
     )
     if not event or event["revision"] != meta["revision"]:
         raise Conflict(MISMATCH)
+    return event
+
+
+def checkpoint_data(db, meta, phase, binding):
+    source, version = identity(meta)
+    evidence = db.execute(
+        "SELECT body FROM scale_checkpoints WHERE source_tag=? AND version_tag=? AND phase=?",
+        (source, version, phase),
+    ).fetchone()
+    event = checkpoint_event(meta, phase)
     expected = meta.get("scale_proofs", {}).get(phase)
     if not evidence and expected is None and "scale_recorded" not in event:
         return {"outcome": "legacy", "required": True if event.get("scale_checked") else None}, []
-    if not evidence or sha(evidence["body"]) != expected or event.get("scale_recorded") is not True:
+    if (
+        not evidence
+        or not isinstance(evidence["body"], bytes)
+        or sha(evidence["body"]) != expected
+        or event.get("scale_recorded") is not True
+    ):
         raise Conflict(MISMATCH)
     record = parse_json(evidence["body"])
     required = record["required"]
@@ -279,9 +289,9 @@ def project(db, meta, binding, grant, read, *, detailed):
     data = {}
     checkpoints = {}
     if meta["state"] in ("REVIEWED", "ARCHIVED"):
-        data["approval"], checkpoints["approval"] = _checkpoint(db, meta, "approval", binding)
+        data["approval"], checkpoints["approval"] = checkpoint_data(db, meta, "approval", binding)
     if meta["state"] == "ARCHIVED":
-        data["archive"], checkpoints["archive"] = _checkpoint(db, meta, "archive", binding)
+        data["archive"], checkpoints["archive"] = checkpoint_data(db, meta, "archive", binding)
     if any(point["outcome"] == "restricted" for point in data.values()):
         return data
     if not detailed and not checkpoints:

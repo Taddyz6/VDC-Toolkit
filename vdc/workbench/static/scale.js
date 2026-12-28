@@ -3,6 +3,7 @@ import {
   $,
   badge,
   button,
+  commentBox,
   confirmScaleReport,
   el,
   field,
@@ -48,8 +49,16 @@ function recheckText(e) {
 }
 
 function recheckBanner(t, sources) {
-  if (!t.rechecks || !t.live || t.state === "SCALE_CLOSED") return null;
+  if (!t.rechecks) return null;
   const index = t.events.findLastIndex((e) => e.recheck);
+  if (!t.live || t.state === "SCALE_CLOSED") {
+    return notice(
+      "历史任务影响",
+      "预警已办结，相关任务按原指派分别跟进。可核对本人有权查看的任务及历次复核结果。",
+      "blue",
+      button("查看历史任务影响", () => sources.showChanges(index + 1), "outline", "right"),
+    );
+  }
   const event = t.events[index];
   const update =
     event.basis.row.value !== t.current.row.value
@@ -57,7 +66,7 @@ function recheckBanner(t, sources) {
       : "原处置记录已保留，请核对本次统计依据。";
   const box = notice(
     "第 " + t.rechecks + " 次重开 · " + reasons[event.recheck.cause],
-    recheckText(event) + "。" + update,
+    recheckText(event) + "。" + update + "可在本次变化中查看历史任务影响。",
     "amber",
     button("查看本次变化", () => sources.showChanges(index + 1), "outline", "right"),
   );
@@ -153,15 +162,6 @@ function evidence(t) {
   );
 }
 
-function commentBox(label, hint) {
-  const box = el("textarea", "case-comment");
-  box.maxLength = 600;
-  box.rows = 3;
-  box.placeholder = hint;
-  box.autocomplete = "off";
-  return { field: field(label, box), read: () => box.value.trim().replace(/[\r\n]+/g, " ") };
-}
-
 function materials(t, ctx) {
   const comment = commentBox("材料说明", "说明已核对的范围、口径和结果，不粘贴原始信息");
   const file = input("", "", "file");
@@ -249,7 +249,7 @@ function finish(t, ctx) {
       "stack",
       notice(
         t.label + " · 当前 " + value(t.current),
-        (reopened ? recheckText(reopened) + "。历次处置记录将保留。" : "") +
+        (reopened ? recheckText(reopened) + "。历次处置记录将保留，关联任务的待办需单独办理。" : "") +
           "本次处置不修改原始统计、自动分级或单笔审批结果。",
         "blue",
       ),

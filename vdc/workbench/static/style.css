@@ -3945,3 +3945,94 @@ button.compare-sources[aria-expanded="true"] {
     flex: 1 1 100%;
   }
 }
+
+/* Follow-up has a separate status from the immutable task and its archive. */
+.task-impact,
+.impact-summary {
+  display: grid;
+  gap: 10px;
+  padding: 15px 18px;
+  border: 1px solid #cbdcf7;
+  border-radius: 12px;
+  background: linear-gradient(110deg, #f5f9ff, #fff);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-impact {
+  margin: 0 0 16px;
+}
+.task-impact .between,
+.impact-actions,
+.impact-entry .between {
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+.task-impact p,
+.impact-summary p {
+  margin: 0;
+}
+.impact-title {
+  color: var(--blue);
+  font-size: 16px;
+}
+.impact-entry,
+.impact-log {
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.impact-entry p + p,
+.impact-log .impact-entry {
+  margin-top: 5px;
+}
+.impact-log summary {
+  font-weight: 600;
+  color: var(--blue);
+  cursor: pointer;
+}
+.impact-entry .link {
+  min-height: 28px;
+  flex: none;
+}
+.impact-state {
+  background: #fff3df;
+  color: #88430a;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.impact-state.done {
+  background: #e4f8ef;
+  color: var(--green);
+}
+@media (max-width: 640px) {
+  .task-impact,
+  .impact-summary {
+    padding: 12px;
+  }
+  .impact-actions button {
+    flex: 1 0 125px;
+  }
+}
+
+.impact-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+.impact-counts > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: #fff;
+  border: 1px solid #dbe6f6;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.impact-counts strong {
+  font-size: 16px;
+  color: var(--ink);
+}

@@ -138,6 +138,15 @@ export function input(placeholder = "", value = "", type = "text") {
   i.autocomplete = "off";
   return i;
 }
+export function commentBox(label, hint) {
+  const box = el("textarea", "case-comment");
+  box.maxLength = 600;
+  box.rows = 3;
+  box.placeholder = hint;
+  box.autocomplete = "off";
+  return { field: field(label, box), read: () => box.value.trim().replace(/[\r\n]+/g, " ") };
+}
+
 export function field(title, node, cls = "") {
   return el("label", "field " + cls, el("span", "fieldname", title), node);
 }

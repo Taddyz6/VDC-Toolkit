@@ -18,6 +18,7 @@ from vdc.workbench.server import ALLOWED, QuietHandler, Web
 
 
 def main():
+    impact = sys.argv[1:] == ["--impact"]
     enterprise = sys.argv[1:] == ["--enterprise"]
     fixtures = Path(os.environ.get("VDC_FIXTURES", ".tools/fixtures"))
     models = Path(os.environ.get("VDC_MODEL_DIR", DEFAULT_DIR))
@@ -37,7 +38,20 @@ def main():
                 }
             )
         )
-        board = Board(root / "tasks", models=models, roster=roster)
+        if impact:
+            from vdc.files import parse_json
+
+            from .impact_demo import prepare
+
+            cfg = parse_json(
+                (
+                    Path(__file__).resolve().parents[2] / "docs" / "enterprise-roster.example.json"
+                ).read_bytes()
+            )
+            cfg["enterprise"]["scopes"]["joint"]["limits"]["domestic_people"] = 2
+            board = prepare(root / "tasks", cfg)
+        else:
+            board = Board(root / "tasks", models=models, roster=roster)
         app = Web(board, fixtures)
         media = app.status["examples"]
         try:
@@ -59,7 +73,7 @@ def main():
                             str(root),
                             "yes" if media else "no",
                             "yes" if app.status["rules"] else "no",
-                            "enterprise" if enterprise else "personal",
+                            "impact" if impact else "enterprise" if enterprise else "personal",
                         ],
                         timeout=240,
                         check=True,

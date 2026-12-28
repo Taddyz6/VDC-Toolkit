@@ -475,7 +475,9 @@ async function act(m, action, data) {
       if (
         stamp === epoch &&
         current &&
-        (current.seq !== m.seq || current.history?.token !== m.history?.token)
+        (current.seq !== m.seq ||
+          current.history?.token !== m.history?.token ||
+          current.impact?.token !== m.impact?.token)
       )
         view(current);
       else if (current?.scale_gate && task === m) {
@@ -537,6 +539,7 @@ async function load(force = false) {
         current,
         scale_gate: gate,
         scale_review: linked,
+        impact,
       } = await request("tasks" + query);
       if (ticket !== refresh || stamp !== epoch) return;
       online(true);
@@ -570,6 +573,14 @@ async function load(force = false) {
         if (current && current.id === selection && current.seq >= task.seq) {
           if ($("modal").open && !$("modal").dataset.working) $("modal").close();
           view(current);
+        } else if (
+          watching === task &&
+          impact !== undefined &&
+          JSON.stringify(impact) !== JSON.stringify(task.impact ?? null)
+        ) {
+          // Follow-up activity cannot advance an approved task's own version.
+          if ($("modal").open && !$("modal").dataset.working) $("modal").close();
+          await open(task.id);
         } else if ((gate || linked) && watching === task) {
           if (gate && JSON.stringify(gate) !== JSON.stringify(task.scale_gate)) {
             task.scale_gate = gate;

@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS scale_source_sets (
 """
 
 
-def _tag(case, version):
+def version_tag(case, version):
     # Deliberately different from the task checkpoint key and from every other
     # warning. Once the matching task disappears these tags cannot open a task.
     return sha(as_json([case["id"], version]))
@@ -30,7 +30,7 @@ def _tag(case, version):
 
 def remember(db, case, members):
     """Pin a set only for an evidentiary event, never for polling or notes."""
-    tags = sorted(_tag(case, v) for _, v, _ in members)
+    tags = sorted(version_tag(case, v) for _, v, _ in members)
     body = as_json({"tags": tags})
     digest = sha(body)
     if digest in case.get("source_sets", {}).values():
@@ -50,7 +50,7 @@ def _sample(db, case, point, members):
     if not point:
         if not case["live"]:
             raise ValueError("预警已结束，请选择办理时点。")
-        return case["current"], {_tag(case, v) for _, v, _ in members}
+        return case["current"], {version_tag(case, v) for _, v, _ in members}
     event = case["events"][point - 1]
     if event["event"] == "ended" and not case["live"] and case["current"] is not None:
         sample = case["current"]
@@ -58,13 +58,17 @@ def _sample(db, case, point, members):
         sample = case["trigger"] if point == 1 else event["basis"]
     else:
         raise ValueError("请选择留有统计依据的预警时点。")
+    return sample, pinned_versions(db, case, point)
+
+
+def pinned_versions(db, case, point):
     manifests = case.get("source_sets", {})
     if not isinstance(manifests, dict):
         raise Conflict("历史批次凭据核验失败，请核对本机预警台账。")
     if str(point) not in manifests:
         # A legacy trigger is not evidence of today's contributing versions.
-        return sample, None
-    return sample, _read_set(db, case, manifests[str(point)])
+        return None
+    return _read_set(db, case, manifests[str(point)])
 
 
 def _read_set(db, case, digest):
@@ -143,7 +147,7 @@ def _visible(records, who, versions, history, case, day, *, pinned):
     candidates = [
         (card, meta)
         for card, meta in records
-        if visible(meta, who) and _tag(case, identity(meta)[1]) in versions
+        if visible(meta, who) and version_tag(case, identity(meta)[1]) in versions
     ]
     candidates.sort(key=lambda pair: (pair[1]["created"], pair[1]["id"]))
     accepted = []
@@ -234,7 +238,7 @@ class Reader:
         counted = breakdown(metric, (batch for _, batch in accepted))
         entries = []
         for (meta, batch), counts in zip(accepted, counted["rows"], strict=True):
-            tag = _tag(case, identity(meta)[1])
+            tag = version_tag(case, identity(meta)[1])
             ref = reference(tag)
             if self._refs.setdefault((case["id"], ref), tag) != tag:
                 raise Conflict("批次代号无法唯一核对，请检查本机记录。")

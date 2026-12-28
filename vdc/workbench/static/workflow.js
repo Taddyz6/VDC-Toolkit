@@ -26,6 +26,7 @@ import {
 } from "./ui.js";
 import { viewer } from "./review.js";
 import { taskReview } from "./task-scale.js";
+import { impactPanel } from "./task-impact.js";
 import { basisView } from "./grading.js";
 import { historyView, scopeLine } from "./history.js";
 import { classification, supplements, observedPixels } from "./evidence.js";
@@ -1051,6 +1052,7 @@ export function workflow(t, ctx, choice = null) {
   }
   const metrics = facts(t),
     banner = noticeFor(t, ctx);
+  if (t.impact) main.append(impactPanel(t, ctx));
   if (metrics) main.append(metrics);
   const diff = comparison(t);
   if (diff) main.append(diff);

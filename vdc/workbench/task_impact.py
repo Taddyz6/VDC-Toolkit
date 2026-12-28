@@ -4,7 +4,7 @@ The original tasks, checkpoints and case events are read-only here. One journal
 per authorized task version coalesces several indicators and later reopenings.
 """
 
-from collections import Counter
+from collections import Counter, deque
 
 from ..files import as_json, parse_json, sha
 from . import scale_review as review
@@ -43,6 +43,9 @@ REASONS = {
 STAGES = {"REVIEWED": "已审批", "ARCHIVED": "已归档"}
 STATES = {"review": "待复核", "material": "待补件", "ready": "补件待复核", "done": "已办结"}
 MISMATCH = "历史任务复核依据不一致，请核对本机记录。"
+# Only checksums of exact, binding- and version-specific journals. No file,
+# report, user, authorization decision or plaintext survives in this cache.
+_SCANNED = deque(maxlen=128)
 
 
 def upgrade(db):
@@ -97,7 +100,8 @@ def _checked(row, handlers):
     try:
         value = parse_json(row["body"])
         last = value["events"][-1]
-        track = remedy.Timeline(value["events"], handlers)
+        scanned = row["token"] in _SCANNED
+        track = remedy.Timeline(value["events"], handlers, scan_attachments=not scanned)
         if (
             row["remedy"] == track.state
             and value["version"] == row["version_tag"]
@@ -105,6 +109,8 @@ def _checked(row, handlers):
             and row["state"] == last["state"]
             and row["updated"] == last["at"]
         ):
+            if track.cycles and not scanned:
+                _SCANNED.append(row["token"])
             return value["events"], row["token"], track
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         pass
@@ -455,6 +461,7 @@ def act(db, binding, meta, who, grant, read, args):
     else:
         if fields.get("decision") == "followup":
             event["requirement"] = remedy.instruction(fields.pop("requirement", None))
+            event.update(remedy.category(fields, "issue"))
             event["actor"] = who["id"]
         if (
             fields.keys() != {"decision", "checked", "comment"}

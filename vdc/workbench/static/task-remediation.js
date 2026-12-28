@@ -1,7 +1,19 @@
 // Task-private instructions and evidence never travel through a scope report.
-import { button, commentBox, el, fmt, materialBox, modal, notice, textAttachment, tick } from "./ui.js";
+import {
+  button,
+  commentBox,
+  el,
+  field,
+  fmt,
+  materialBox,
+  modal,
+  notice,
+  select,
+  textAttachment,
+  tick,
+} from "./ui.js";
 
-const stages = {
+export const stages = {
   draft: "待明确整改要求",
   requested: "待整改",
   submitted: "待验收",
@@ -17,14 +29,29 @@ const captions = {
 };
 const hint = "仅填写本任务的脱敏信息，不含其他任务、人员标识或内部意见。";
 
-export function requirementBox() {
+function categoryField(ctx, op) {
+  const pick = select({ "": "不标注类别", ...ctx.status.remediation_categories[op] }, "");
+  return {
+    field: field((op === "issue" ? "整改" : "退回") + "类别（可选，写入整改附录）", pick, "remedy-category"),
+    read: () => (pick.value ? { category: pick.value } : {}),
+  };
+}
+
+export function requirementBox(ctx) {
+  const category = categoryField(ctx, "issue");
   const text = commentBox("发给申请人的整改要求", "写明需要纠正的问题、应提交的材料和验收依据");
   return {
-    field: el("div", "stack", text.field, el("p", "note", "仅向原申请人发送以上要求。" + hint)),
+    field: el(
+      "div",
+      "stack",
+      category.field,
+      text.field,
+      el("p", "note", "仅向原申请人发送以上要求。" + hint),
+    ),
     read() {
       const requirement = text.read();
       if (!requirement) throw Error("请单独填写发给申请人的整改要求。");
-      return { requirement };
+      return { requirement, ...category.read() };
     },
   };
 }
@@ -33,7 +60,7 @@ function editor(task, ctx, op, label) {
   const { token } = task.impact;
   const send = (fields) => ctx.act(task, "impact", { token, op, ...fields });
   if (op === "issue") {
-    const requirement = requirementBox();
+    const requirement = requirementBox(ctx);
     return modal(label, requirement.field, "发送整改要求", () => send(requirement.read()));
   }
   if (op === "submit") {
@@ -41,6 +68,7 @@ function editor(task, ctx, op, label) {
     return modal(label, material.content, "确认提交", async () => send(await material.read()));
   }
   const accept = op === "accept";
+  const category = accept ? null : categoryField(ctx, "return");
   const comment = commentBox(
     accept ? "内部验收意见" : "发给申请人的退回原因",
     accept ? "说明验收依据和结果" : "写明材料缺口和需要补正的内容",
@@ -58,6 +86,7 @@ function editor(task, ctx, op, label) {
             "green",
           )
         : notice("退回原申请人补正", "申请人将收到下方原因和新的提交待办。此前材料会保留。", "amber"),
+      category?.field,
       comment.field,
       accept ? checked.box : el("p", "note", hint),
     ),
@@ -66,23 +95,32 @@ function editor(task, ctx, op, label) {
       const text = comment.read();
       if (!text) throw Error(accept ? "请填写验收意见。" : "请说明退回原因和补正要求。");
       if (accept && !checked.i.checked) throw Error("请确认已核对本轮整改材料。");
-      return send(accept ? { comment: text, checked: true } : { reason: text });
+      return send(accept ? { comment: text, checked: true } : { reason: text, ...category.read() });
     },
   );
 }
 
-function entry(e) {
+export function entry(e, category = null, name = null) {
   return el(
     "div",
     "remedy-entry is-" + e.kind,
-    el("div", "between", el("strong", "", captions[e.kind]), el("span", "note", fmt(e.at, true))),
+    el("div", "between", el("strong", "", name || captions[e.kind]), el("span", "note", fmt(e.at, true))),
+    category ? el("span", "remedy-tag", category) : null,
     e.comment || e.reason || e.requirement ? el("p", "", e.comment || e.reason || e.requirement) : null,
     textAttachment(e.file),
   );
 }
 
 function earlier(label, events) {
-  return el("details", "impact-log", el("summary", "", label), events.slice().reverse().map(entry));
+  return el(
+    "details",
+    "impact-log",
+    el("summary", "", label),
+    events
+      .slice()
+      .reverse()
+      .map((event) => entry(event)),
+  );
 }
 
 function guidance(state, allowed) {
@@ -114,8 +152,8 @@ export function remediationPanel(task, ctx) {
       el("span", "impact-state" + status, stages[state]),
     ),
     el("p", "note", guidance(state, allowed)),
-    requirements.map(entry),
-    current ? entry(last) : null,
+    requirements.map((e) => entry(e, ctx.status.remediation_categories.issue[e.category])),
+    current ? entry(last, ctx.status.remediation_categories[last.kind]?.[last.category]) : null,
     prior.length ? earlier("本轮此前的提交与退回 · " + prior.length + " 条", prior) : null,
     cycles
       .slice(0, -1)

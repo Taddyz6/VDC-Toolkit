@@ -8,6 +8,7 @@ import re
 from collections import Counter
 
 from ..files import sha
+from . import scale_report
 from . import scale_review as review
 from .access import Denied
 from .records import Conflict
@@ -24,6 +25,25 @@ LABELS = {
     "submitted": "待验收",
     "returned": "已退回待整改",
     "accepted": "已验收",
+}
+# Only these fixed labels may accompany task-level exports. A historic note
+# without a category must never be guessed from its wording.
+CATEGORIES = {
+    "issue": {
+        "authority": "授权与有效期",
+        "scope": "用途与使用范围",
+        "retention": "副本留存与清理",
+        "masking": "脱敏与回查",
+        "basis": "统计与关联依据",
+        "other": "其他整改",
+    },
+    "return": {
+        "incomplete": "材料不完整",
+        "scope": "范围说明不清",
+        "verification": "缺少复查依据",
+        "unfinished": "整改措施未完成",
+        "other": "其他补正",
+    },
 }
 ACTIONS = {
     "draft": ("issue",),
@@ -49,10 +69,21 @@ def instruction(value):
     return _safe(review.checked_text(value))
 
 
+def category(fields, op):
+    if "category" not in fields:
+        return {}
+    value = fields.pop("category")
+    if not isinstance(value, str) or value not in CATEGORIES[op]:
+        raise ValueError("请从本次操作可用的整改类别中选择。")
+    return {"category": value}
+
+
 def action(op, fields, work, who):
     if not work or op not in work["allowed"]:
         raise Denied
     event = {"kind": MARK + op, "actor": who["id"]}
+    if op in CATEGORIES:
+        event.update(category(fields, op))
     if op == "issue":
         if fields.keys() != {"requirement"}:
             raise ValueError("请单独填写发给申请人的整改要求。")
@@ -82,7 +113,8 @@ def action(op, fields, work, who):
 class Timeline:
     """One open remediation per task version, linked to each originating resolution."""
 
-    def __init__(self, events, handlers=None):
+    def __init__(self, events, handlers=None, *, scan_attachments=True):
+        self._scan_attachments = scan_attachments
         self.cycles = []
         self.origins = {}
         self._requirements = set()
@@ -99,9 +131,11 @@ class Timeline:
                 self.origins[index] = len(self.cycles) - 1
                 # Pre-upgrade internal review comments cannot be repurposed
                 # as instructions to an applicant.
-                requirement = event.get("requirement")
-                if requirement and requirement not in self._requirements:
-                    self._append("issue", event)
+                if "requirement" in event:
+                    if event["requirement"] not in self._requirements:
+                        self._append("issue", event)
+                elif "category" in event:
+                    raise Conflict(INVALID)
             elif kind.startswith(MARK):
                 op = kind[len(MARK) :]
                 if (
@@ -121,16 +155,27 @@ class Timeline:
     def _append(self, op, event):
         cycle = self.cycles[-1]
         entry = {"kind": op, "at": event["at"]}
+        # Keep UTC in the journal, but reject dates that cannot be displayed
+        # in the same time zone as the exported report.
+        try:
+            scale_report.local(entry["at"])
+        except OverflowError as error:
+            raise Conflict(INVALID) from error
+        if "category" in event:
+            if event["category"] not in CATEGORIES.get(op, {}):
+                raise Conflict(INVALID)
+            entry["category"] = event["category"]
         if op == "issue":
-            entry["requirement"] = event["requirement"]
+            entry["requirement"] = instruction(event["requirement"])
             self._requirements.add(entry["requirement"])
             cycle["state"] = "requested"
         elif op == "submit":
             if "comment" in event:
-                entry["comment"] = event["comment"]
+                entry["comment"] = instruction(event["comment"])
             if not event.get("comment") and not event.get("file"):
                 raise Conflict(INVALID)
-            if file := event.get("file"):
+            if "file" in event:
+                file = event["file"]
                 raw = file["text"].encode("utf-8")
                 if (
                     file.keys() != {"type", "text", "bytes", "sha256"}
@@ -140,15 +185,17 @@ class Timeline:
                     or sha(raw) != file["sha256"]
                 ):
                     raise Conflict(INVALID)
+                if self._scan_attachments:
+                    _safe(review.checked_text(file["text"], multiline=True))
                 entry["file"] = file
             cycle["state"] = "submitted"
         elif op == "return":
-            entry["reason"] = event["reason"]
+            entry["reason"] = instruction(event["reason"])
             cycle["state"] = "returned"
         else:
             if event["checked"] is not True:
                 raise Conflict(INVALID)
-            entry["comment"] = event["comment"]
+            entry["comment"] = review.checked_text(event["comment"])
             cycle["state"] = "accepted"
         cycle["events"].append(entry)
 

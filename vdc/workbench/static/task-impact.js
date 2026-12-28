@@ -43,7 +43,7 @@ function editor(task, ctx, op) {
   const material = op === "material";
   const text = commentBox(material ? "材料说明" : "内部复核意见", guidance);
   const outcome = select({ "": "请选择结论", ...decisions }, "");
-  const requirement = requirementBox();
+  const requirement = requirementBox(ctx);
   requirement.field.hidden = true;
   outcome.addEventListener("change", () => {
     requirement.field.hidden = outcome.value !== "followup";

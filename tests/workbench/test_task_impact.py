@@ -661,6 +661,28 @@ class MediaImpactTests(ImpactCase):
             result = self.view(old)["impact"]["items"][0]["remediation"]
             self.assertEqual((result["state"], result["submissions"]), ("accepted", 1))
             self.assertEqual(before, self.internal(old, "audit1", include_scale=True))
+            for actor in ("jia", "audit1"):
+                view = self.view(old, actor)
+                report = self.act(
+                    view,
+                    actor,
+                    "report",
+                    include_remediation=True,
+                    remediation_token=view["impact"]["token"],
+                )
+                saved = report["markdown"]
+                self.assertTrue(saved.startswith(self.internal(old, actor)))
+                self.assertIn("## 历次整改跟进", saved)
+                self.assertIn("验收通过", saved)
+                for word in (
+                    "受限预警附录",
+                    "road.",
+                    "请回查遮盖范围",
+                    "已核对本次遮盖范围",
+                    "本次核查通过",
+                    "wrn-",
+                ):
+                    self.assertNotIn(word, saved)
         self.assertNotIn("impact", self.view(separate))
         self.assertNotIn("impact", self.view(separate, "jia"))
 

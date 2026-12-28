@@ -10,7 +10,7 @@ import {
   fmt,
   icon,
   idLabel,
-  input,
+  localReportCheck,
   materialBox,
   textAttachment,
   modal,
@@ -327,40 +327,14 @@ function eventRow(e, t) {
 }
 
 export function verifyReport(records, linked = false) {
-  const choose = input("", "", "file"),
-    result = el("span", "note", "文件仅在本页核对，不上传。");
-  choose.hidden = true;
-  choose.accept = ".md";
-  result.setAttribute("role", "status");
-  const pick = button(linked ? "核对关联报告" : "核对报告文件", () => choose.click(), "outline", "file");
-  choose.onchange = async () => {
-    const file = choose.files[0];
-    choose.value = "";
-    if (!file) return;
-    result.className = "note";
-    if (!file.size || file.size > 8 * 1024 * 1024 || !file.name.toLowerCase().endsWith(".md")) {
-      result.textContent = "请选择不超过 8 MiB 的 Markdown 报告。";
-      return;
-    }
-    pick.disabled = true;
-    result.textContent = "正在本机核对…";
-    try {
-      const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-      const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
-      const matched = records.find((r) => r.sha256 === digest);
-      result.classList.add(matched ? "matched" : "unmatched");
-      result.textContent = matched
-        ? "摘要匹配 · " + matched.id + " · 记录版本 " + matched.seq
-        : linked
-          ? "未匹配本任务留存的单张报告，请核对版本并排除批量报告。"
-          : "未匹配最近 10 次记录，请核对预警单和文件版本。";
-    } catch {
-      result.textContent = "无法读取或计算文件摘要，可手动比对报告的 SHA-256。";
-    } finally {
-      pick.disabled = false;
-    }
-  };
-  return el("div", "row verify-report", choose, pick, result);
+  return localReportCheck(
+    records,
+    linked ? "核对关联报告" : "核对报告文件",
+    (matched) => matched.id + " · 记录版本 " + matched.seq,
+    linked
+      ? "未匹配本任务留存的单张报告，请核对版本并排除批量报告。"
+      : "未匹配最近 10 次记录，请核对预警单和文件版本。",
+  );
 }
 
 function reportTrail(t) {

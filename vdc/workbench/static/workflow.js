@@ -29,6 +29,7 @@ import { taskReview } from "./task-scale.js";
 import { impactPanel } from "./task-impact.js";
 import { basisView } from "./grading.js";
 import { historyView, scopeLine } from "./history.js";
+import { archiveHistory, progressOption } from "./remediation-report.js";
 import { classification, supplements, observedPixels } from "./evidence.js";
 import { declaredVin, fieldEvidence } from "./fields.js";
 import { inspection, loadedText, positionText } from "./inspection.js";
@@ -880,7 +881,8 @@ function summary(t, ctx) {
   if (policy) elms.append(policy);
   return elms;
 }
-export function downloadReport(t, ctx) {
+export function downloadReport(t, ctx, includeProgress = false) {
+  const progress = progressOption(t, includeProgress);
   const option = t.scale_review?.items?.length ? tick("附带受限预警明细，仅供本人核对") : null;
   option?.box.classList.add("scale-option");
   modal(
@@ -892,11 +894,13 @@ export function downloadReport(t, ctx) {
       el(
         "p",
         "",
-        "报告包含本轮范围、实际处理、规则核对、整改历史、双人复核进度和版本摘要。不会附带原件、副本、经办账号或自由填写的意见。",
+        "报告包含本轮范围、实际处理、规则核对、审批期间的退回与修正、双人复核进度和版本摘要。不会附带原件、副本、经办账号或自由填写的意见。",
       ),
       t.scale_review
         ? el("p", "", "默认只记录合规通过和归档时的预警复核状态，不包含预警单号、累计规模和具体处置结论。")
         : null,
+      progress?.content,
+      t.impact?.unavailable ? el("p", "note", "跟进记录暂时无法核验，本次下载不含后续整改进展。") : null,
       option?.box,
       option
         ? el(
@@ -913,10 +917,14 @@ export function downloadReport(t, ctx) {
     ),
     "下载 Markdown",
     async () => {
-      const report = await ctx.act(t, "report", option?.i.checked ? { include_scale: true } : {});
+      const fields = { ...(option?.i.checked ? { include_scale: true } : {}), ...progress?.fields() };
+      const report = await ctx.act(t, "report", fields);
       if (!report) return;
       downloadMarkdown(report);
-      toast("已生成内审报告，请在浏览器下载记录中查看。");
+      if (fields.include_remediation) {
+        toast("已生成含整改进展的副本，原归档报告保持不变。");
+        await ctx.open(t.id, false, "remediation");
+      } else toast("已生成内审报告，请在浏览器下载记录中查看。");
     },
   );
 }
@@ -930,7 +938,7 @@ function noticeFor(t, ctx) {
       "blue",
       t.superseded_by_available ? button("查看新申请", () => ctx.open(t.superseded_by), "outline") : null,
     );
-  if (t.handler && !t.mine && !problems.includes(t.state))
+  if (t.state !== "ARCHIVED" && t.handler && !t.mine && !problems.includes(t.state))
     return notice(
       "等待" + accountRole[t.handler_role] + " " + t.handler + " 办理",
       "当前环节为“" + t.step + "”。状态更新后会自动显示在此处。",
@@ -989,6 +997,7 @@ export function workflow(t, ctx, choice = null) {
   const host = $("desk"),
     main = el("div", "panel");
   const tabs = { overview: "复核摘要" };
+  if (t.impact?.remediation) tabs.remediation = "整改记录";
   if (t.summary && t.allowed.includes("preview")) tabs.viewer = "脱敏结果";
   if (t.plan.counts && t.state !== "SCOPE") tabs.scope = "范围对账";
   tabs.history = "操作记录";
@@ -1000,9 +1009,16 @@ export function workflow(t, ctx, choice = null) {
     Object.entries(tabs).map(([k, v]) => {
       const b = button(
         v,
-        () => (k === "history" ? ctx.open(t.id, false, "history") : ctx.view(t, k)),
+        () => (["history", "remediation"].includes(k) ? ctx.open(t.id, false, k) : ctx.view(t, k)),
         k === which ? "selected" : "",
-        { overview: "list", viewer: "eye", scope: "flow", history: "time", json: "code" }[k],
+        {
+          overview: "list",
+          remediation: "file",
+          viewer: "eye",
+          scope: "flow",
+          history: "time",
+          json: "code",
+        }[k],
       );
       b.setAttribute("aria-pressed", String(k === which));
       return b;
@@ -1016,6 +1032,10 @@ export function workflow(t, ctx, choice = null) {
     buttons,
     main,
   );
+  if (which === "remediation") {
+    main.append(archiveHistory(t, ctx, () => downloadReport(t, ctx, true)));
+    return;
+  }
   if (which === "history") {
     main.append(history(t, ctx));
     return;

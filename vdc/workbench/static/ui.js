@@ -354,6 +354,39 @@ export function upload(data, progress, fieldsOnly = false) {
     xhr.send(data);
   });
 }
+export function localReportCheck(records, label, match, miss) {
+  const choose = input("", "", "file"),
+    result = el("span", "note", "文件仅在本页核对，不上传。");
+  choose.hidden = true;
+  choose.accept = ".md";
+  result.setAttribute("role", "status");
+  const pick = button(label, () => choose.click(), "outline", "file");
+  choose.onchange = async () => {
+    const file = choose.files[0];
+    choose.value = "";
+    if (!file) return;
+    result.className = "note";
+    if (!file.size || file.size > 8 * 1024 * 1024 || !file.name.toLowerCase().endsWith(".md")) {
+      result.textContent = "请选择不超过 8 MiB 的 Markdown 报告。";
+      return;
+    }
+    pick.disabled = true;
+    result.textContent = "正在本机核对…";
+    try {
+      const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+      const matched = records.find((r) => r.sha256 === digest);
+      result.classList.add(matched ? "matched" : "unmatched");
+      result.textContent = matched ? "摘要匹配 · " + match(matched) : miss;
+    } catch {
+      result.textContent = "无法读取或计算文件摘要，可手动比对报告的 SHA-256。";
+    } finally {
+      pick.disabled = false;
+    }
+  };
+  return el("div", "row verify-report", choose, pick, result);
+}
+
 export function downloadMarkdown(report) {
   const a = el("a");
   a.href = URL.createObjectURL(new Blob([report.markdown], { type: "text/markdown;charset=utf-8" }));

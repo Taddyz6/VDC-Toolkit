@@ -26,6 +26,7 @@ from .login import Logins, Unauthorized
 from .records import KEY, SCALE_KEY, Conflict, inbox_key
 from .samples import example
 from .scale_review import ACTIONS as SCALE_ACTIONS
+from .task_remediation import CATEGORIES
 from .worker import safe_issue
 
 STATIC = Path(__file__).with_name("static")
@@ -45,6 +46,7 @@ ASSETS = {
     "/static/task-scale.js": ("task-scale.js", "text/javascript"),
     "/static/task-impact.js": ("task-impact.js", "text/javascript"),
     "/static/task-remediation.js": ("task-remediation.js", "text/javascript"),
+    "/static/remediation-report.js": ("remediation-report.js", "text/javascript"),
     "/static/audit.js": ("audit.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
@@ -104,6 +106,7 @@ class Web:
         return {
             "local": True,
             "version": __version__,
+            "remediation_categories": CATEGORIES,
             "media": media,
             "examples": media
             and all((self.fixtures / key).is_file() for key in ("astro.png", "cplate.png")),

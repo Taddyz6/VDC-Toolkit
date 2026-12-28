@@ -12,7 +12,15 @@ from .. import workflow
 from ..files import as_json, parse_json, read_file, sha
 from ..media.models import DEFAULT_DIR
 from ..service.redact import residuals
-from . import coverage, history, monitor, scale_audit, scale_sources, task_impact
+from . import (
+    coverage,
+    history,
+    monitor,
+    remediation_report,
+    scale_audit,
+    scale_sources,
+    task_impact,
+)
 from .access import Denied, Hidden, Roster, authorize, permissions, routing, visible
 from .archive import SCALE_FORMAT, internal_report
 from .fields import matches_declaration, vin_column
@@ -512,6 +520,7 @@ class Board:
                     for field in ("parent", "superseded_by"):
                         linked = self.cards.get(data.get(field))
                         data[field + "_available"] = bool(linked and visible(linked.meta, who))
+            remediation_report.private_receipts(data, who)
             if card.meta.get("opened_by") != user:
                 data["opened"] = []
             if "review" in data["allowed"]:
@@ -598,9 +607,17 @@ class Board:
 
     def _report(self, card, who, args):
         m = card.meta
-        if args and (args.keys() != {"include_scale"} or args["include_scale"] is not True):
+        detailed = args.get("include_scale") is True
+        following = args.get("include_remediation") is True
+        allowed = {"include_scale"} if detailed else set()
+        if following:
+            allowed.update(("include_remediation", "remediation_token"))
+            if not task_impact.eligible(m, who) or not isinstance(
+                args.get("remediation_token"), str
+            ):
+                raise Denied
+        if args.keys() != allowed:
             raise Denied
-        detailed = bool(args)
         grant = m.get("authority")
         if detailed and (
             not grant
@@ -612,12 +629,18 @@ class Board:
         if not result:
             raise Conflict("归档版本核验失败，已停止生成报告。")
         data = self.reviews.task_view(m, who["id"]) if grant else None
-        if detailed and not data.get("items"):
+        if detailed and not (data and data.get("items")):
             raise Denied
         report = internal_report(m, result, scale=data, detailed=detailed)
-        card.change(
-            "report", who["id"], advance=False, info={"restricted": True} if detailed else None
-        )
+        info = {"restricted": True} if detailed else {}
+        if following:
+            # Task seq and archived revision stay unchanged while a remedy progresses.
+            # Re-read the journal under the same locks and check the viewed token.
+            impact = self.reviews.impact(m, who)
+            report, info["remediation_export"] = remediation_report.supplement(
+                report, impact, args["remediation_token"], restricted=detailed
+            )
+        card.change("report", who["id"], advance=False, info=info)
         return report
 
     def _scope(self, card, actor, args):

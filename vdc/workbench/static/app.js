@@ -442,6 +442,9 @@ function paintGate(t) {
   note.classList.add("scale-gate");
   desk.querySelector(".tabs")?.before(note);
 }
+function activeRemediation() {
+  return $("desk").querySelector(".remedy-archive") ? "remediation" : null;
+}
 async function act(m, action, data) {
   const stamp = epoch;
   if (busy && action !== "preview") throw Error("上一项操作仍在提交。");
@@ -478,9 +481,14 @@ async function act(m, action, data) {
         (current.seq !== m.seq ||
           current.history?.token !== m.history?.token ||
           current.impact?.token !== m.impact?.token)
-      )
-        view(current);
-      else if (current?.scale_gate && task === m) {
+      ) {
+        view(current, activeRemediation());
+        if (action === "report" && data.include_remediation) {
+          $("modal").close();
+          toast("记录已更新，请重新核对整改进展后再下载。", true);
+          return;
+        }
+      } else if (current?.scale_gate && task === m) {
         m.scale_gate = current.scale_gate;
         m.scale_review = current.scale_review;
         refreshTaskReview(m, ctx);
@@ -571,16 +579,27 @@ async function load(force = false) {
           return;
         }
         if (current && current.id === selection && current.seq >= task.seq) {
+          // A manual refresh can finish after the user has opened the download dialog.
+          // Leave it alone if the full, role-filtered archived task is still identical.
+          if (
+            current.state === "ARCHIVED" &&
+            $("modal").open &&
+            JSON.stringify(current) === JSON.stringify(task)
+          )
+            return;
           if ($("modal").open && !$("modal").dataset.working) $("modal").close();
-          view(current);
+          view(current, activeRemediation());
         } else if (
           watching === task &&
           impact !== undefined &&
           JSON.stringify(impact) !== JSON.stringify(task.impact ?? null)
         ) {
           // Follow-up activity cannot advance an approved task's own version.
-          if ($("modal").open && !$("modal").dataset.working) $("modal").close();
-          await open(task.id);
+          if ($("modal").open && !$("modal").dataset.working) {
+            $("modal").close();
+            toast("跟进记录已更新，请核对最新内容。", true);
+          }
+          await open(task.id, false, activeRemediation());
         } else if ((gate || linked) && watching === task) {
           if (gate && JSON.stringify(gate) !== JSON.stringify(task.scale_gate)) {
             task.scale_gate = gate;
@@ -588,7 +607,7 @@ async function load(force = false) {
           }
           if (linked && JSON.stringify(linked) !== JSON.stringify(task.scale_review)) {
             if (linked.unavailable || task.scale_review?.unavailable) {
-              await open(task.id);
+              await open(task.id, false, activeRemediation());
               return;
             }
             task.scale_review = linked;
@@ -694,9 +713,14 @@ $("grade").onclick = () => {
   move();
 };
 $("help").onclick = help;
-$("refresh").onclick = () => {
-  load(true);
-  alerts.refresh();
+$("refresh").onclick = async () => {
+  $("refresh").disabled = true;
+  try {
+    alerts.refresh();
+    await load(true);
+  } finally {
+    $("refresh").disabled = false;
+  }
 };
 $("search").oninput = sidebar;
 window.addEventListener("dragover", (e) => e.preventDefault());

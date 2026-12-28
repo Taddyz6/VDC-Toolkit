@@ -4101,3 +4101,142 @@ button.compare-sources[aria-expanded="true"] {
 .remedy-progress strong {
   color: var(--amber);
 }
+
+/* Approved task history and optional dated export */
+.remediation-choice {
+  background: #eff9f6;
+  border: 1px solid #cae6de;
+  border-radius: 9px;
+}
+.remediation-option {
+  padding: 10px;
+  color: var(--green);
+}
+.remediation-preview {
+  padding: 0 12px 10px 36px;
+  font-size: 13px;
+}
+.remediation-preview p,
+.archive-heading p,
+.personal-receipts p {
+  margin: 4px 0 0;
+}
+.remedy-archive {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.archive-heading,
+.remedy-entry .between {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.archive-heading h3,
+.remedy-archive > p {
+  margin: 0;
+}
+.remedy-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.remedy-stats > div {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f7faff;
+}
+.remedy-stats strong {
+  display: block;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.remedy-stats:not(.done) > div:first-child {
+  background: #fff9ee;
+  border-color: #efd8b2;
+  color: var(--amber);
+}
+.remedy-stats.done > div:first-child {
+  background: #eff9f6;
+  border-color: #c9e8df;
+  color: var(--green);
+}
+.remedy-round {
+  border: 1px solid var(--line);
+  padding: 12px 16px;
+  border-radius: 11px;
+}
+.remedy-round > summary,
+.receipt-log summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.remedy-round > summary span {
+  display: inline-block;
+  margin-left: 10px;
+}
+.remedy-sequence {
+  margin: 14px 0 0;
+  list-style: none;
+  padding: 0 0 0 18px;
+}
+.remedy-sequence li {
+  position: relative;
+}
+.remedy-sequence li:not(:last-child) {
+  padding-bottom: 10px;
+}
+.remedy-sequence li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: -15px;
+  height: 100%;
+  border-left: 2px solid var(--line);
+}
+.remedy-sequence li::after {
+  content: "";
+  background: #7c98ce;
+  border: 2px solid white;
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  position: absolute;
+  left: -20px;
+  top: 15px;
+}
+.remedy-sequence .remedy-entry > p {
+  margin-bottom: 0;
+}
+.remedy-tag {
+  display: inline-block;
+  font-size: 12px;
+  border-radius: 5px;
+  margin-top: 5px;
+  padding: 2px 7px;
+  background: var(--bg);
+  color: var(--soft);
+}
+.receipt-log {
+  margin-top: 12px;
+}
+@media (max-width: 1050px) and (min-width: 901px), (max-width: 670px) {
+  .remedy-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .remedy-stats > div,
+  .remedy-round {
+    padding: 9px 11px;
+  }
+  .remedy-round > summary .note {
+    display: block;
+    margin: 5px 0 0;
+  }
+  .archive-heading button {
+    margin-top: 6px;
+    flex: auto;
+    white-space: normal;
+  }
+}

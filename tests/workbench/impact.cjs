@@ -14,6 +14,7 @@ module.exports = async function run({
   $,
   click,
 }) {
+  const archives = require("./remediation-report.cjs")({ $, click, layout, capture });
   const other = await login("applicant", 1);
   const independent = await login("compliance", 1);
   async function mine(page) {
@@ -98,13 +99,14 @@ module.exports = async function run({
   await compliance.setViewportSize({ width: 1410, height: 950 });
   const finish = async (value) => {
     await click("完成任务复核", panel());
-    await $("#modal select").selectOption(value);
+    await $("#modal select").first().selectOption(value);
     await $("#modal textarea").first().fill("本次历史任务内部意见");
     await check("#modal");
     if (value === "followup") {
       await click("确认办结", $("#modal"));
       await $("#dialog-error").filter({ hasText: "整改要求" }).waitFor({ timeout: 2800 });
       await $("#modal textarea").nth(1).fill("请回查授权到期副本是否已清理");
+      await $("#modal .remedy-category select").selectOption("retention", { timeout: 2600 });
     }
     await click("确认办结", $("#modal"));
     await $("#modal").waitFor({ state: "hidden" });
@@ -185,6 +187,7 @@ module.exports = async function run({
   assert.equal(await panel().count(), 0);
   assert.match(await remedy().innerText(), /请回查授权到期副本/);
   assert.doesNotMatch(await remedy().innerText(), /内部意见|部门|累计|预警单|个人信息主体/);
+  await archives.archive();
   await click("提交整改材料", remedy());
   await click("确认提交", $("#modal"));
   await $("#dialog-error").filter({ hasText: "填写说明" }).waitFor();
@@ -197,6 +200,7 @@ module.exports = async function run({
   await click("确认提交", $("#modal"));
   await stable("待验收");
   assert.equal(await row("提交整改材料").count(), 0);
+  await archives.pending();
   await visible(compliance, "整改验收");
   assert.match(await remedy().innerText(), /已检查到期副本/);
   await remedy().locator(".case-attachment summary").click();
@@ -206,6 +210,7 @@ module.exports = async function run({
   await capture("remedy-check");
   await click("退回整改", remedy());
   await $("#modal textarea").fill("请补充回查结果");
+  await $("#modal .remedy-category select").selectOption("verification");
   await click("确认退回", $("#modal"));
   await stable("已退回待整改");
   assert.equal(await row("整改验收").count(), 0);
@@ -236,6 +241,7 @@ module.exports = async function run({
   assert.match(await remedy().innerText(), /内部验收结论/);
   assert.equal(await remedy().locator(".case-attachment").count(), 1);
   await capture("remedy-complete");
+  await archives.accepted();
   await panel().locator(".impact-log").filter({ hasText: "已核对的影响依据" }).locator("summary").click();
   await click("核对预警", panel());
   await click("查看历史任务影响");
@@ -265,7 +271,11 @@ module.exports = async function run({
   use(applicant);
   await applicant.bringToFront();
   await $("#refresh").click();
+  await $("#refresh:enabled").waitFor();
   await stable("已验收");
   assert.doesNotMatch(await remedy().textContent(), /内部意见|内部验收结论/);
   console.log("PASS accepted once, private notes stay private, closed-case preview and redacted re-export");
+  await archives.recovered();
+  await mine(business);
+  await archives.business();
 };

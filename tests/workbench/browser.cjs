@@ -234,8 +234,14 @@ async function test() {
       for (const width of [320, 390, 768, 920, 1410]) {
         await p.setViewportSize({ width, height: 900 });
         assert(
-          await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-          "Page overflow at " + width,
+          await p.evaluate(
+            () =>
+              document.documentElement.scrollWidth <= innerWidth + 1 &&
+              [...document.querySelectorAll(".viewpane")].every(
+                (node) => node.scrollWidth <= node.clientWidth + 1,
+              ),
+          ),
+          "Page or media overflow at " + width,
         );
       }
     }
@@ -783,6 +789,8 @@ async function test() {
         await scope();
         if (ext === "mp4") await $("#progress").waitFor();
         await results();
+        assert.doesNotMatch(await $(".viewpane").innerText(), /\b(?:null|undefined)\b/);
+        assert.equal(await $(".filmstrip").count(), ext === "mp4" ? 1 : 0);
         if (ext === "png") {
           assert(await by("通过业务复核").isDisabled());
           await click("下一张");

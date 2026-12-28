@@ -256,7 +256,7 @@ function media(view, t, ctx, common) {
     el("div", "between framehead", el("div", "row", choose, metric), overlay.box),
     frames,
     bar,
-    video ? strip : null,
+    ...(video ? [strip] : []),
     legend,
     issues,
     jump,

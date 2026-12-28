@@ -15,6 +15,7 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 from werkzeug.wrappers import Request, Response
 
 from .. import __version__
+from ..appearance import decorate, stylesheet
 from ..files import parse_json
 from ..grading import cases
 from ..grading.task import SERVICE_ITEMS
@@ -33,7 +34,9 @@ STATIC = Path(__file__).with_name("static")
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/static/style.css": ("style.css", "text/css"),
+    "/static/shell.css": ("shell.css", "text/css"),
     "/static/app.js": ("app.js", "text/javascript"),
+    "/static/navigation.js": ("navigation.js", "text/javascript"),
     "/static/ui.js": ("ui.js", "text/javascript"),
     "/static/intake.js": ("intake.js", "text/javascript"),
     "/static/fields.js": ("fields.js", "text/javascript"),
@@ -276,7 +279,9 @@ class Web:
             name, mime = ASSETS[req.path]
             text = (STATIC / name).read_text("utf-8")
             if name == "index.html":
-                text = text.replace("__VDC_TOKEN__", self.secret)
+                text = decorate(text).replace("__VDC_TOKEN__", self.secret)
+            elif name == "style.css":
+                text = stylesheet() + text
             return Response(text, mimetype=mime)
         token = req.headers.get("X-VDC-Token", "")
         if not token.isascii() or not hmac.compare_digest(token, self.secret):

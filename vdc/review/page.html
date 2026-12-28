@@ -5,19 +5,16 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-$SCRIPT_HASH'">
   <title>影像复核 · VDC Toolkit</title>
-  <style>$STYLE</style>
+  <style>
+    __VDC_THEME__
+    $STYLE
+  </style>
 </head>
 <body>
 <header>
-  <div class="wrap top">
-    <div class="row brand">
-      <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
-        <rect width="40" height="40" rx="11" fill="#087766"/>
-        <path d="M8 16V9h7m10 0h7v7M8 24v7h7m10 0h7v-7" stroke="#a5f3da" fill="none" stroke-width="2.4"/>
-        <path d="M14 20l4.5 4.5L27 16" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
-      </svg>
-      <strong>VDC Toolkit</strong><span class="divider"></span><span>影像复核</span>
-    </div>
+  __VDC_SKY__
+  <div class="wrap top bar">
+    __VDC_BRAND__
     <div class="row">
       <span class="privacy" id="privacy"></span>
       <button class="primary row" id="download" disabled>
@@ -26,9 +23,7 @@
       </button>
     </div>
   </div>
-</header>
-<main class="wrap">
-  <div class="top heading">
+  <div class="wrap top heading">
     <div><h1 id="title">影像复核</h1><p id="meta"></p></div>
     <div class="row" id="switches">
       <div class="segmented" id="modes" hidden>
@@ -37,6 +32,8 @@
       <label class="row"><input type="checkbox" id="overlay" checked>显示标记</label>
     </div>
   </div>
+</header>
+<main class="wrap">
   <div class="grid">
     <section class="card viewer" aria-label="逐帧查看">
       <div id="stage">

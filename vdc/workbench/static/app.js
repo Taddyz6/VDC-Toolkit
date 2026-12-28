@@ -19,6 +19,7 @@ import {
   title,
   toast,
 } from "./ui.js";
+import { navigation } from "./navigation.js";
 import { alertController } from "./alerts.js";
 import { scalePage } from "./scale.js";
 import { refreshTaskReview } from "./task-scale.js";
@@ -39,6 +40,8 @@ let list = [],
   fromAudit = false,
   showAudit = null,
   busy = false;
+const nav = navigation();
+let initialView = true;
 const ctx = { status: null, open, openCase, openSource, create, view, act, load };
 const isApplicant = () => ctx.status?.me.role === "applicant";
 function sidebar() {
@@ -47,25 +50,31 @@ function sidebar() {
     ...(isApplicant() ? { tracking: "进行中" } : { handled: "我已办" }),
     all: "全部",
   };
-  $("count").textContent = list.length + " 项";
+  nav.select(mode);
+  const types = nav.types(ctx.status.scale_audit || list.some((m) => m.kind === "scale"));
   const search = $("search").value.toLowerCase().trim();
-  const filtered = list.filter((m) =>
-    [
-      m.id,
-      m.actor,
-      m.handler,
-      m.step,
-      title(m),
-      kinds[m.kind],
-      status[m.state][0],
-      m.kind === "scale"
-        ? "规模预警 " + m.scope_name + " " + m.scope + " " + (m.exercise ? "演练" : "正式")
-        : "",
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(search),
+  const filtered = list.filter(
+    (m) =>
+      (!types.length || types.includes(m.kind)) &&
+      [
+        m.id,
+        m.actor,
+        m.handler,
+        m.step,
+        title(m),
+        kinds[m.kind],
+        status[m.state][0],
+        m.kind === "scale"
+          ? "规模预警 " + m.scope_name + " " + m.scope + " " + (m.exercise ? "演练" : "正式")
+          : "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(search),
   );
+  const matching = !!search || types.length > 0;
+  $("count").textContent = (matching ? "匹配 " : "共 ") + filtered.length + " 项";
+  $("reset-search").disabled = !matching && !$("search").value;
   const subset = (k) =>
     filtered.filter((m) => k === "all" || (k === "tracking" ? active(m) || (!m.mine && !!m.handler) : m[k]));
   $("filters").replaceChildren(
@@ -124,7 +133,7 @@ function sidebar() {
   const area = $("tasks"),
     top = area.scrollTop;
   if (!nodes.length) {
-    const clear = filter === "mine" && !search;
+    const clear = filter === "mine" && !matching;
     nodes.push(
       el(
         "div",
@@ -140,16 +149,18 @@ function sidebar() {
               : "轮到你办理时，任务会自动显示"
             : "可切换筛选或清空搜索",
         ),
-        clear && list.length
-          ? button(
-              "查看全部相关任务",
-              () => {
-                filter = "all";
-                sidebar();
-              },
-              "link",
-            )
-          : null,
+        matching
+          ? button("重置搜索", resetSearch, "link")
+          : clear && list.length
+            ? button(
+                "查看全部相关任务",
+                () => {
+                  filter = "all";
+                  sidebar();
+                },
+                "link",
+              )
+            : null,
       ),
     );
   }
@@ -250,6 +261,7 @@ function sampleCards() {
   );
 }
 function move() {
+  if (initialView) return;
   if (matchMedia("(max-width: 900px)").matches || $("desk").getBoundingClientRect().top < 0)
     $("desk").scrollIntoView({ block: "start" });
 }
@@ -290,8 +302,7 @@ async function open(id, created = false, tab = null, trip = null) {
   task = null;
   if (created) {
     filter = "all";
-    $("search").value = "";
-    $("tasks").scrollTop = 0;
+    nav.reset();
   }
   sidebar();
   $("desk").replaceChildren(el("div", "loading", "正在核对本机任务…"));
@@ -505,7 +516,7 @@ function online(ok, msg) {
   $("live").classList.toggle("off", !ok);
   $("connection").hidden = ok;
   $("connection").textContent = msg || "";
-  $("new").disabled = !ok;
+  $("home").disabled = $("new").disabled = !ok;
   $("grade").disabled = !ok;
 }
 async function load(force = false) {
@@ -530,9 +541,10 @@ async function load(force = false) {
         ctx.status = status;
         $("version").textContent = "VDC Toolkit " + ctx.status.version + " · 本地 CPU";
         const me = ctx.status.me;
-        $("identity").textContent = me.label + " · " + me.id;
+        $("identity").textContent = $("identity").title = me.label + " · " + me.id;
         $("identity").dataset.role = me.role;
-        for (const k of ["identity", "help", "logout", "workspace"]) $(k).hidden = false;
+        $("identity").hidden = $("workspace").hidden = false;
+        nav.show();
         $("new").hidden = !isApplicant();
         $("signin").hidden = true;
         if (isApplicant()) sampleCards();
@@ -564,6 +576,7 @@ async function load(force = false) {
       if (!$("desk").dataset.ready) {
         $("desk").dataset.ready = "true";
         await home();
+        initialView = false;
         return;
       }
       if (mode === "waiting" && list.some((m) => m.mine) && filter === "mine") {
@@ -635,6 +648,12 @@ function help() {
       notice(
         "仅在本机使用",
         "原件、受限映射和复核记录保存在本地。本机登录码对应固定角色，操作记录绑定当前账号。请勿共享登录码。",
+      ),
+      el("h3", "", "查找任务"),
+      el(
+        "p",
+        "",
+        "输入任务编号、类型或经办账号，可同时勾选多种类型。结果只包含当前账号可见的任务，选择一项即可查看详情。窄屏下从右上角打开导航，点“我的任务”旁的“展开”查看列表。",
       ),
       el("h3", "", "1  提交与核对范围"),
       el(
@@ -722,7 +741,35 @@ $("refresh").onclick = async () => {
     $("refresh").disabled = false;
   }
 };
-$("search").oninput = sidebar;
+function searchTasks(focus) {
+  if (!ctx.status) return;
+  // Search all authorized tabs. Leave any task, draft or review in place.
+  filter = "all";
+  sidebar();
+  nav.results(focus);
+}
+function resetSearch() {
+  filter = "all";
+  nav.reset();
+  sidebar();
+  $("search").focus();
+}
+$("task-search").oninput = () => searchTasks(false);
+$("task-search").onsubmit = (event) => {
+  event.preventDefault();
+  searchTasks(true);
+};
+$("reset-search").onclick = resetSearch;
+$("home").onclick = () => {
+  nav.reset();
+  filter = "mine";
+  if (mode === "create" && !list.length) {
+    sidebar();
+    nav.results(true);
+    return;
+  }
+  home();
+};
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 document.addEventListener("visibilitychange", () => {

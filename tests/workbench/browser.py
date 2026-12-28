@@ -18,8 +18,10 @@ from vdc.workbench.server import ALLOWED, QuietHandler, Web
 
 
 def main():
-    impact = sys.argv[1:] == ["--impact"]
-    enterprise = sys.argv[1:] == ["--enterprise"]
+    options = {"--navigation", "--impact", "--enterprise"}
+    if sys.argv[1:] and (len(sys.argv) != 2 or sys.argv[1] not in options):
+        raise SystemExit("Expected --navigation, --impact, --enterprise, or no option")
+    scenario = sys.argv[1][2:] if sys.argv[1:] else "personal"
     fixtures = Path(os.environ.get("VDC_FIXTURES", ".tools/fixtures"))
     models = Path(os.environ.get("VDC_MODEL_DIR", DEFAULT_DIR))
     with tempfile.TemporaryDirectory() as tmp:
@@ -29,7 +31,7 @@ def main():
             Roster.load(
                 Path(__file__).resolve().parents[2] / "docs" / "enterprise-roster.example.json"
             )
-            if enterprise
+            if scenario == "enterprise"
             else Roster(
                 {
                     "applicant": ["apply01", "apply02"],
@@ -38,7 +40,7 @@ def main():
                 }
             )
         )
-        if impact:
+        if scenario in {"impact", "navigation"}:
             from vdc.files import parse_json
 
             from .impact_demo import prepare
@@ -73,7 +75,7 @@ def main():
                             str(root),
                             "yes" if media else "no",
                             "yes" if app.status["rules"] else "no",
-                            "impact" if impact else "enterprise" if enterprise else "personal",
+                            scenario,
                         ],
                         timeout=240,
                         check=True,

@@ -239,9 +239,15 @@ async function test() {
         );
       }
     }
-    if (["enterprise", "impact"].includes(process.argv[6])) {
-      const scenario = process.argv[6] === "impact" ? require("./impact.cjs") : require("./enterprise.cjs");
+    const scenarios = {
+      impact: require("./impact.cjs"),
+      enterprise: require("./enterprise.cjs"),
+      navigation: require("./navigation.cjs"),
+    };
+    if (Object.hasOwn(scenarios, process.argv[6])) {
+      const scenario = scenarios[process.argv[6]];
       await scenario({
+        entry,
         applicant,
         business,
         compliance,
@@ -390,6 +396,24 @@ async function test() {
     assert(await by("通过业务复核").isDisabled());
     assert.match(await $(".coverage").textContent(), /3 \/ 7 行/);
     await layout();
+    // The permitted projection is identical on both layouts. Column names
+    // must follow the actual release fields, even after a scope reduction.
+    const copy = $(".records tbody").first();
+    const desktopValues = await copy.locator("td").allTextContents();
+    for (const width of [320, 390, 552]) {
+      await p.setViewportSize({ width, height: 860 });
+      const table = await $(".records")
+        .first()
+        .evaluate((node) => ({
+          fits: node.parentElement.scrollWidth <= node.parentElement.clientWidth + 1,
+          headers: [...node.tHead.rows[0].cells].map((h) => h.textContent),
+          labels: [...node.tBodies[0].rows[0].cells].map((cell) => cell.dataset.column),
+        }));
+      assert(table.fits, "Mobile table overflow at " + width);
+      assert.deepEqual(table.labels, table.headers);
+      assert.deepEqual(await copy.locator("td").allTextContents(), desktopValues);
+    }
+    await p.setViewportSize({ width: 1410, height: 900 });
     await capture("business");
     await approve();
     await results();

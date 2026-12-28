@@ -4,6 +4,7 @@ from html import escape
 from importlib.resources import files
 from string import Template
 
+from ..appearance import decorate
 from ..files import TABLES, file_digest, sha
 from ..service.catalog import ACTION_NAMES, LABELS, TABLE_NAMES
 from ..service.schema import NECESSITY, OUTPUT
@@ -115,7 +116,7 @@ def _html(result, catalog):
         items = "".join(f"<li>{_label(s)}</li>" for s in result["issues"])
         notes = f'<section class="issues"><h2>需核对的差异</h2><ul>{items}</ul></section>'
     library = files("vdc.review")
-    template = Template(library.joinpath("scope.html").read_text(encoding="utf-8"))
+    template = Template(decorate(library.joinpath("scope.html").read_text(encoding="utf-8")))
     u = result["utility"]
     current = scope.get("revision")
     period = "未提供"

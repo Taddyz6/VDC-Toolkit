@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import RLock
 from time import monotonic
 
+from ..appearance import decorate
 from .access import ROLE_NAMES
 
 LIFETIME = 8 * 3600
@@ -63,25 +64,36 @@ class Logins:
     def _card(self, role, name, port):
         code = self.codes[name]
         url = f"http://127.0.0.1:{port}/#entry={code}"
-        duty = DUTIES[role]
+        duty = ""
         org = self.roster.enterprise
         if org and role == "applicant":
-            duty = f"所属部门 · {org.departments[org.employees[name]].name}。{duty}"
+            duty = f"所属部门 · {org.departments[org.employees[name]].name}"
             if any(g.evidence_contact == name for g in org.grants.values()):
-                duty += "按要求补充预警材料。"
+                duty += "。按要求补充预警材料。"
         elif org and role == "business":
             names = [d.name for d in org.departments.values() if name in d.business]
             if names:
-                duty = f"负责部门 · {'、'.join(names)}。{duty}"
+                duty = f"负责部门 · {'、'.join(names)}"
         elif org and role == "compliance" and org.monitored(name):
-            duty = "可查看授权范围的规模预警。" + duty
+            duty = "可查看授权范围的规模预警。"
             if any(g.alert_reviewer == name for g in org.grants.values()):
                 duty += "办理规模预警复核，按经办范围查阅历史并导出报告。"
+        assignment = f"<p>{escape(duty)}</p>" if duty else ""
         return (
-            f'<article class="{role}"><span class="tag">{ROLE_NAMES[role]}</span>'
-            f"<h2>{escape(name)}</h2><p>{escape(duty)}</p>"
-            f'<a href="{url}" rel="noopener noreferrer" target="_blank">进入工作台 <span>→</span></a>'
+            f'<article class="{role}">'
+            f'<h3><a href="{url}" rel="noopener noreferrer" target="_blank">'
+            f'{escape(name)} <span>进入工作台 <span aria-hidden="true">→</span></span></a></h3>'
+            f"{assignment}"
             f"<details><summary>查看本机登录码</summary><code>{code}</code></details></article>"
+        )
+
+    def _column(self, role, names, port):
+        cards = "".join(self._card(role, name, port) for name in names)
+        return (
+            f'<section id="role-{role}" aria-labelledby="title-{role}">'
+            f'<h2 id="title-{role}"><svg aria-hidden="true"><use href="#icon-{role}"/></svg>'
+            f"{ROLE_NAMES[role]}<span>{len(names)} 个账号</span></h2>"
+            f"<p>{DUTIES[role]}</p>{cards}</section>"
         )
 
     @contextmanager
@@ -89,13 +101,11 @@ class Logins:
         """Write only to the private work directory, never the HTTP static root."""
         template = Path(__file__).with_name("static").joinpath("portal.html").read_text("utf-8")
         cards = "".join(
-            self._card(role, name, port)
-            for role, names in self.roster.groups.items()
-            for name in names
+            self._column(role, names, port) for role, names in self.roster.groups.items()
         )
         page = root / PORTAL
         with tempfile.NamedTemporaryFile(dir=root, mode="w", encoding="utf-8", delete=False) as f:
-            f.write(template.replace("__ACCOUNTS__", cards))
+            f.write(decorate(template).replace("__ACCOUNTS__", cards))
         staging = Path(f.name)
         try:
             os.replace(staging, page)

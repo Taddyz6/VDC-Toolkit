@@ -10,196 +10,351 @@
     />
     <title>本机角色入口 · VDC Toolkit</title>
     <style>
+      __VDC_THEME__
       * {
         box-sizing: border-box;
       }
       body {
         margin: 0;
-        color: #132b4e;
-        background: #f3f6fb;
-        font:
-          14px/1.65 -apple-system,
-          BlinkMacSystemFont,
-          "PingFang SC",
-          "Microsoft YaHei",
-          system-ui,
-          sans-serif;
+        background: var(--vdc-night);
+        color: white;
+        font: 14px/1.65 var(--vdc-font);
+        min-height: 100vh;
+        position: relative;
+        isolation: isolate;
+        -webkit-font-smoothing: antialiased;
       }
-      header {
-        background: #122951;
-        color: #fff;
+      .vdc-sky {
+        --orbit-x: 52%;
+        --orbit-size: clamp(1690px, 164vw, 2640px);
+        --orbit-y: calc(clamp(245px, 34vh, 370px) + var(--orbit-size) * 0.324);
+        position: fixed;
+        background: radial-gradient(
+          ellipse 100% 88% at 50% 96%,
+          #0b48b6 0%,
+          #08296a 47%,
+          #031435 77%,
+          #010716 100%
+        );
       }
+      .vdc-sky::after {
+        background: linear-gradient(#01081b55, transparent 40%, #01123346 65%, #010922cc 94%);
+      }
+      header,
       main,
-      header > div {
-        width: min(93%, 1040px);
+      footer {
+        width: var(--vdc-width);
         margin: auto;
       }
-      header > div {
+      header {
         display: flex;
         align-items: center;
-        gap: 12px;
-        height: 66px;
+        justify-content: space-between;
+        min-height: 72px;
       }
-      header svg {
-        width: 34px;
-        height: 34px;
-        padding: 6px;
-        border-radius: 10px;
-        background: #426cf0;
+      #vdc-mesh {
+        transform: scale(0.42);
       }
-      header strong {
-        font-size: 18px;
+      .symbols {
+        position: absolute;
       }
-      header small {
-        font-size: 13px;
-        border-left: 1px solid #60789f;
-        padding-left: 14px;
-        color: #d9e5ff;
+      .local {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: #d9e8ff;
       }
-      header span {
-        margin-left: auto;
-        color: #cfe4ff;
-        font-size: 13px;
-      }
-      h1 {
-        font-size: 27px;
-        letter-spacing: 0.03em;
-        margin: 0;
-      }
-      h2 {
-        font-size: 24px;
-        overflow-wrap: anywhere;
-        font-weight: 650;
-        margin: 16px 0 7px;
-      }
-      p {
-        margin: 5px 0;
-        color: #506783;
+      .local svg,
+      h2 svg {
+        width: 19px;
+        height: 19px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
       }
       main {
-        padding: clamp(34px, 7vw, 85px) 0;
+        padding: clamp(36px, 7vh, 95px) 0 28px;
       }
-      section {
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(29px, 3vw, 44px);
+        font-weight: 650;
+        letter-spacing: 0.09em;
+        text-align: center;
+      }
+      main > p {
+        margin: 10px auto clamp(36px, 6.8vh, 75px);
+        font-size: 16px;
+        text-align: center;
+        color: #e1edff;
+        letter-spacing: 0.03em;
+      }
+      .roles {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 18px;
-        align-items: start;
-        margin: 28px 0;
+        gap: 22px;
+      }
+      section {
+        padding: 24px 28px 6px;
+        border-radius: 12px;
+        background: linear-gradient(130deg, #12336dd9, #061937e8);
+        border: 1px solid #a0d5ff33;
+        box-shadow: 0 14px 50px #000f3729;
+      }
+      h2 {
+        font-size: 22px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding-bottom: 10px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+      }
+      h2 svg {
+        color: #89caff;
+        width: 26px;
+        height: 26px;
+      }
+      h2 span {
+        font-size: 13px;
+        color: #c5d9fc;
+        font-weight: 400;
+        margin-left: auto;
+        letter-spacing: 0;
       }
       article {
-        --accent: #2354d1;
-        --tint: #eaf1ff;
-        background: white;
-        border: 1px solid #dbe5f4;
-        border-radius: 16px;
-        box-shadow: 0 5px 18px #20365c06;
-        padding: 24px;
+        border-top: 1px solid #b3d7ff42;
+        padding: 20px 0;
+        overflow-wrap: anywhere;
       }
-      .business {
-        --accent: #00776e;
-        --tint: #e1f6f1;
-      }
-      .compliance {
-        --accent: #6444bf;
-        --tint: #f1ecff;
-      }
-      .tag {
-        display: inline-block;
-        border-radius: 7px;
-        padding: 4px 10px;
-        color: var(--accent);
-        background: var(--tint);
-        font-weight: 610;
-        font-size: 13px;
-      }
-      article p {
-        min-height: 67px;
+      h3 {
+        font-size: 21px;
+        line-height: 1.35;
+        font-weight: 600;
       }
       a {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 10px;
         text-decoration: none;
-        background: var(--accent);
-        padding: 10px 15px;
-        border-radius: 9px;
-        font-weight: 600;
         color: white;
-        margin-top: 15px;
       }
-      a:hover {
-        filter: brightness(0.93);
+      a > span {
+        display: inline-flex;
+        gap: 9px;
+        align-items: center;
+        flex: none;
+        font-weight: 500;
+        font-size: 14px;
+        border-radius: 4px;
+        padding: 8px 13px;
+        background: var(--vdc-blue);
+        transition: background-color 0.15s;
       }
-      a span {
-        font-size: 19px;
-        line-height: 1.2;
+      a:hover > span,
+      a:focus-visible > span {
+        background: #284ecc;
+        box-shadow: 0 2px 13px #376cff66;
+      }
+      a:focus-visible,
+      summary:focus-visible,
+      nav a:focus-visible {
+        outline: 2px solid #9edbff;
+        outline-offset: 4px;
+      }
+      section > p {
+        color: #e4efff;
+        margin-bottom: 18px;
+        text-wrap: balance;
+      }
+      article p {
+        font-size: 14px;
+        color: #e4efff;
+        margin: 12px 0;
+        text-wrap: pretty;
       }
       details {
-        font-size: 12px;
-        margin-top: 15px;
-        color: #506783;
+        color: #c6dcff;
+        font-size: 13px;
       }
       summary {
+        margin-top: 12px;
+        width: fit-content;
         cursor: pointer;
+      }
+      summary:hover {
+        color: white;
       }
       code {
         display: block;
+        padding: 10px;
         margin-top: 8px;
-        overflow-wrap: anywhere;
-        color: #142b51;
         user-select: all;
+        background: #051637;
+        border-radius: 4px;
       }
-      aside {
-        border: 1px solid #f2d7b0;
-        padding: 14px 17px;
-        border-radius: 12px;
-        color: #804409;
-        background: #fff8ef;
+      footer {
+        padding: 8px 0 36px;
+        text-align: center;
+        color: #e3eeff;
         font-size: 13px;
+        text-shadow: 0 1px 4px #001334;
       }
-      @media (max-width: 760px) {
-        header small {
-          display: none;
+      footer div {
+        display: inline-block;
+        padding: 8px 16px;
+        background: #020c275e;
+        border-radius: 5px;
+      }
+      nav {
+        display: none;
+      }
+      @media (min-width: 901px) {
+        section > p,
+        article:not(:last-child) p {
+          min-height: 3.3em;
         }
-        h1 {
-          font-size: 22px;
+      }
+      @media (max-width: 1110px) {
+        .roles {
+          gap: 14px;
         }
         section {
-          grid-template-columns: 1fr;
-          gap: 12px;
-          margin: 20px 0;
-        }
-        article {
-          padding: 18px;
+          padding: 18px 18px 0;
         }
         h2 {
-          display: inline;
-          margin-left: 10px;
-          font-size: 20px;
+          font-size: 19px;
         }
-        article p {
-          min-height: 0;
-          margin-top: 8px;
+        h3 {
+          font-size: 18px;
+        }
+      }
+      @media (max-width: 900px) {
+        .roles {
+          grid-template-columns: 1fr;
+        }
+        .vdc-sky {
+          --orbit-size: 1500px;
+          --orbit-y: 695px;
+        }
+        main,
+        footer {
+          max-width: 660px;
+        }
+        main {
+          padding: 26px 0 16px;
+        }
+        header {
+          min-height: 60px;
+        }
+        main > p {
+          font-size: 14px;
+          margin: 6px auto 20px;
+        }
+        article {
+          padding: 15px 0;
+        }
+        h2 {
+          padding-bottom: 12px;
+        }
+        nav {
+          display: flex;
+          justify-content: center;
+          gap: 5px;
+          margin: 0 auto 20px;
+          padding: 4px;
+          border-radius: 28px;
+          max-width: 410px;
+          background: #22416eab;
+          border: 1px solid #b6d6ff55;
+        }
+        nav a {
+          flex: 1;
+          justify-content: center;
+          min-height: 36px;
+          white-space: nowrap;
+          border-radius: 24px;
+        }
+        nav a:hover {
+          background: var(--vdc-blue);
+        }
+        section {
+          scroll-margin-top: 14px;
+        }
+        section:target {
+          border-color: #8ed3ff;
+        }
+      }
+      @media (max-width: 480px) {
+        .local {
+          font-size: 12px;
+          gap: 4px;
+        }
+        h1 {
+          font-size: clamp(21px, 6.3vw, 28px);
+        }
+        h2 {
+          font-size: 18px;
+        }
+        .local svg {
+          display: none;
+        }
+        nav {
+          gap: 0;
+          font-size: 13px;
+        }
+        .vdc-sky {
+          --orbit-size: 1080px;
+          --orbit-y: 546px;
         }
       }
     </style>
   </head>
   <body>
+    __VDC_SKY__
+    <svg width="0" height="0" aria-hidden="true" class="symbols">
+      <symbol id="icon-applicant" viewBox="0 0 24 24">
+        <path d="M20 12v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h8M9 15l1-4L19 2l3 3-9 9zM17 4l3 3" />
+      </symbol>
+      <symbol id="icon-business" viewBox="0 0 24 24">
+        <path d="M8 5H4v16h16V5h-4M8 3h8v4H8zM8 14l3 3 5-6" />
+      </symbol>
+      <symbol id="icon-compliance" viewBox="0 0 24 24">
+        <path d="M12 2l8 3v6q0 6-8 11-8-5-8-11V5zM8 12l3 3 5-6" />
+      </symbol>
+    </svg>
     <header>
-      <div>
-        <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linejoin="round">
-          <path d="M3 6.5 12 2l9 4.5L12 11zM3 11l9 4.5 9-4.5M3 15.5l9 4.5 9-4.5" /></svg
-        ><strong>VDC Toolkit</strong><small>汽车数据合规</small><span>本地测试环境</span>
-      </div>
+      __VDC_BRAND__
+      <span class="local"
+        ><svg aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="5" y="10" width="14" height="11" rx="2" />
+          <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" /></svg
+        >本机角色入口</span
+      >
     </header>
     <main>
-      <h1>本机角色入口</h1>
-      <p>每个账号在独立标签页打开。可同时打开三种角色，观察同一任务如何流转。</p>
-      <section>__ACCOUNTS__</section>
-      <aside>
-        <strong>仅供本机测试管理员使用。</strong>
-        此文件包含全部账号的访问凭据，请勿分享或提交到仓库。登录码随服务重启更新。此处的角色仅用于本机验证。
-      </aside>
+      <h1>汽车数据合规工作台</h1>
+      <p>选择账号进入工作台。每个账号将在独立标签页中打开。</p>
+      <nav aria-label="定位角色">
+        <a href="#role-applicant">申请人</a>
+        <a href="#role-business">业务复核人</a>
+        <a href="#role-compliance">合规复核人</a>
+      </nav>
+      <div class="roles">__ACCOUNTS__</div>
     </main>
+    <footer>
+      <div>
+        <strong>仅限本机测试管理员使用。</strong>
+        此文件含全部账号的登录凭据，请勿分享或提交到仓库。服务重启后请重新打开入口文件。
+      </div>
+    </footer>
   </body>
 </html>

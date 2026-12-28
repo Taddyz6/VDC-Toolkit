@@ -46,6 +46,21 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.headers["X-VDC-Session"] = resp.json["session"]
 
+    def test_workspace_shell_and_brand_stay_local(self):
+        html = self.shell.text
+        self.assertEqual(html.count('class="vdc-sky"'), 1)
+        self.assertEqual(html.count('class="vdc-brand"'), 1)
+        self.assertNotIn("__VDC_", html)
+        self.assertIn('aria-label="工作台导航"', html)
+        self.assertIn('role="search"', html)
+        self.assertNotIn("<style", html)
+        self.assertNotIn("https://", html)
+        css = self.get("/static/style.css").text
+        self.assertIn(".vdc-sky", css)
+        self.assertNotIn("@import", css)
+        self.assertNotIn("https://", css)
+        self.assertIn("style-src 'self';", self.shell.headers["Content-Security-Policy"])
+
     def test_role_login_logout_and_static_separation(self):
         self.assertEqual(self.get("/static/portal.html").status_code, 404)
         self.assertEqual(self.get("/api/status").json["me"]["id"], "apply01")
@@ -228,7 +243,9 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.get(url).status_code, 404)
         for url in (
             "/static/app.js",
+            "/static/navigation.js",
             "/static/style.css",
+            "/static/shell.css",
             "/static/review.js",
             "/static/inspection.js",
             "/static/fields.js",

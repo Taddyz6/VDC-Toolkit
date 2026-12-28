@@ -233,7 +233,11 @@ export function table(headers, rows, cls = "") {
       el(
         "tr",
         "",
-        headers.map((h) => el("th", "", h)),
+        headers.map((h) => {
+          const heading = el("th", "", h);
+          heading.scope = "col";
+          return heading;
+        }),
       ),
     ),
     el(
@@ -243,7 +247,11 @@ export function table(headers, rows, cls = "") {
         el(
           "tr",
           "",
-          r.map((x) => el("td", "", x ?? "—")),
+          r.map((x, i) => {
+            const cell = el("td", "", x ?? "—");
+            cell.dataset.column = headers[i];
+            return cell;
+          }),
         ),
       ),
     ),
@@ -301,7 +309,8 @@ const sessionKey = "vdc.local.session";
 export const signedIn = () => Boolean(sessionStorage.getItem(sessionKey));
 export function signOut() {
   sessionStorage.removeItem(sessionKey);
-  $("workspace").hidden = true;
+  $("workspace").hidden = $("controls").hidden = $("menu").hidden = true;
+  $("nav-drawer").close();
   $("modal").close();
   location.replace("/");
 }

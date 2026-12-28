@@ -22,6 +22,10 @@ class ScopePageTests(ServiceCase):
         self.assertEqual(path.parent, self.task / "previews")
         html = path.read_text()
         self.assertIn("default-src 'none'", html)
+        self.assertEqual(html.count('class="vdc-sky"'), 1)
+        self.assertEqual(html.count('class="vdc-brand"'), 1)
+        self.assertNotIn("__VDC_", html)
+        self.assertNotIn('<link rel="stylesheet"', html)
         for word in (
             "<script",
             "<iframe",

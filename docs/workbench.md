@@ -29,6 +29,16 @@ python3 -m venv .venv
 - [OPA 自动分级](policy.md)可选。默认通过 `PATH` 查找 `opa`，也可如上指定程序。没有可执行文件时禁用分级，仍可处理普通任务。分级只在本机执行，限于已实现的中国规则。
 - 页面依赖 Python 和 Werkzeug。CSS、JavaScript 和 SVG 都在本机提供，无前端构建或第三方在线资源依赖。
 
+## 页面导航与任务搜索
+
+本机角色入口按申请人、业务复核人和合规复核人分栏。选中账号后，工作台只展示该账号可用的功能。点击顶部的“我的工作台”返回待办。“规模预警”及“历史预警”按各自的授权显示。窄屏可用右上角菜单切换页面，按 Esc 关闭菜单。
+
+- **找任务。** 在顶部输入任务编号、类型或经办账号，或勾选工单、图片、视频等类型。勾选多种类型时匹配其中任一种，关键词会继续缩小范围。搜索从当前账号可见的全部任务开始，可用列表上方的流程标签进一步筛选。
+- **查看结果。** 按回车或点击“搜索”定位到列表。“重置”清空搜索和类型筛选。搜索只改变列表，点选具体任务后才切换详情。窄屏可点“我的任务”旁的“展开”查看待办和样例。
+- **核对预警。** 顶部搜索查找本人可见的任务。要按授权范围、业务场景、时间和处置状态查询复核记录，请使用“历史预警”页内的条件。
+
+工作台与新生成的离线复核页使用同一套本地图形。地球插画参考 [Natural Earth 陆地轮廓](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/) 绘制，轮廓数据[属于公有领域](https://www.naturalearthdata.com/about/terms-of-use/)。地球上的光点和连线仅作装饰，与车辆位置和实际数据流向无关。
+
 ## 账号权限与我的待办
 
 | 角色及默认账号 | 哪些操作进入我的待办 | 可见范围和权限 |
@@ -415,6 +425,7 @@ export VDC_FIXTURES="$PWD/.tools/fixtures"
 .venv/bin/python -m tests.workbench.browser
 .venv/bin/python -m tests.workbench.browser --enterprise
 .venv/bin/python -m tests.workbench.browser --impact
+.venv/bin/python -m tests.workbench.browser --navigation
 ```
 
-最后三项分别验证个人名册、企业名册和历史任务复核、整改及验收的浏览器流程，需另备 Node.js、可由 Node 解析的 `playwright-core` 和本地 Chromium。可用 `CHROME_BIN` 指向本机 Chrome，`NODE_PATH` 指向开发依赖目录。测试启用临时工作目录和随机本机端口，拒绝外部请求，完成后关闭服务并清理样例。没有本机素材或 OPA 时，对应场景跳过。浏览器自动化依赖不随工作台运行。
+最后四项依次验证个人名册、企业名册、历史任务复核与整改、角色导航与搜索。浏览器测试需另备 Node.js、可由 Node 解析的 `playwright-core` 和本地 Chromium。可用 `CHROME_BIN` 指向本机 Chrome，`NODE_PATH` 指向开发依赖目录。测试启用临时工作目录和随机本机端口，拒绝外部请求，完成后关闭服务并清理样例。没有本机素材或 OPA 时，对应场景跳过。浏览器自动化依赖不随工作台运行。

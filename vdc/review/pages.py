@@ -7,6 +7,7 @@ from fractions import Fraction
 from importlib.resources import files
 from pathlib import Path
 
+from ..appearance import decorate
 from ..files import file_digest, parse_json, read_job, sha
 from ..media.metrics import evaluate
 from ..revisions import session, verify_current
@@ -99,7 +100,8 @@ def _html(payload):
     for c in "<>&":
         safe = safe.replace(c, f"\\u{ord(c):04x}")
     content = (
-        page.replace("$SCRIPT_HASH", digest)
+        decorate(page)
+        .replace("$SCRIPT_HASH", digest)
         .replace("$STYLE", style)
         .replace("$SCRIPT", script)
         .replace("$PAYLOAD", safe)

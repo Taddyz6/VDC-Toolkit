@@ -7,13 +7,13 @@
     <title>数据处理与复核 · VDC Toolkit</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/static/style.css" />
+    <link rel="stylesheet" href="/static/shell.css" />
     <script type="module" src="/static/app.js"></script>
   </head>
   <body>
     <svg aria-hidden="true" class="symbols" width="0" height="0">
-      <symbol id="i-mark" viewBox="0 0 24 24">
-        <path d="M3 6.5 12 2l9 4.5L12 11zM3 11l9 4.5 9-4.5M3 15.5l9 4.5 9-4.5" />
-      </symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18" /></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
       <symbol id="i-image" viewBox="0 0 24 24">
         <rect x="3" y="4" width="18" height="16" rx="3" />
         <circle cx="9" cy="9" r="1.6" />
@@ -32,6 +32,10 @@
         <rect x="4" y="10" width="16" height="11" rx="3" />
       </symbol>
       <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18" /></symbol>
+      <symbol id="i-help" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.5" />
+        <path d="M9 9a3 3 0 1 1 4.4 2.7c-.9.5-1.4 1-1.4 2M12 17v.15" />
+      </symbol>
       <symbol id="i-info" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
         <path d="M12 11v5M12 7.5V8" />
@@ -72,32 +76,49 @@
       </symbol>
       <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4" /></symbol>
     </svg>
-    <header>
-      <div class="wrap between">
-        <div class="brand row">
-          <span class="logo">
-            <svg aria-hidden="true"><use href="#i-mark" /></svg>
-          </span>
-          VDC Toolkit
-          <small>汽车数据合规</small>
+    __VDC_SKY__
+    <header class="masthead">
+      <div class="wrap topbar">
+        __VDC_BRAND__
+        <span id="local-label" class="row">
+          <svg aria-hidden="true"><use href="#i-lock" /></svg>仅限本机访问
+        </span>
+        <div id="nav-host">
+          <div id="controls" hidden>
+            <nav aria-label="工作台导航" id="navigation">
+              <button id="home" disabled>我的工作台</button>
+              <button id="new" disabled hidden>新建任务</button>
+              <button id="grade" disabled>数据分级</button>
+              <button id="alerts" hidden>
+                规模预警 <span id="alert-count" role="status" aria-live="polite">…</span>
+              </button>
+              <button id="audit" hidden>历史预警</button>
+            </nav>
+            <div class="account">
+              <button id="help" title="使用说明" aria-label="使用说明">
+                <svg aria-hidden="true"><use href="#i-help" /></svg><span>使用说明</span>
+              </button>
+              <span id="identity" hidden></span>
+              <button id="logout">退出</button>
+            </div>
+          </div>
         </div>
-        <div class="row">
-          <span id="live" role="status">本机登录</span>
-          <span id="identity" hidden></span>
-          <button id="help" hidden>
-            <svg aria-hidden="true"><use href="#i-info" /></svg>
-            使用说明
-          </button>
-          <button id="logout" hidden>退出</button>
-        </div>
+        <button id="menu" aria-label="打开导航" aria-expanded="false" aria-controls="nav-drawer" hidden>
+          <svg aria-hidden="true"><use href="#i-menu" /></svg>
+        </button>
       </div>
     </header>
+    <dialog id="nav-drawer" aria-labelledby="drawer-title">
+      <div class="between">
+        <h2 id="drawer-title">工作台导航</h2>
+        <button id="menu-close" class="icon" aria-label="关闭导航" autofocus>
+          <svg aria-hidden="true"><use href="#i-x" /></svg>
+        </button>
+      </div>
+    </dialog>
     <section id="signin" class="wrap" hidden>
       <form class="card" id="login-form" autocomplete="off">
-        <span class="scope-tag"
-          ><svg aria-hidden="true"><use href="#i-lock" /></svg>仅限本机访问</span
-        >
-        <h1>登录复核工作台</h1>
+        <h1>登录工作台</h1>
         <p class="muted">在启动窗口提示的“本机角色入口.html”中点击对应账号，或在这里输入该账号的登录码。</p>
         <label class="field"
           ><span class="fieldname">本机登录码</span>
@@ -116,56 +137,59 @@
       </form>
     </section>
     <main id="workspace" class="wrap" hidden>
-      <div class="page-title between">
-        <div>
+      <section class="hero" aria-label="任务检索">
+        <div class="hero-title">
           <h1>数据处理与复核</h1>
-          <p class="muted" id="subheading">本地工作台 · 仅供内部复核</p>
+          <p id="subheading">本地工作台</p>
         </div>
-        <div class="row page-actions">
-          <button class="outline" id="alerts" hidden>
-            <svg aria-hidden="true"><use href="#i-info" /></svg>
-            规模预警 <span id="alert-count" role="status" aria-live="polite">…</span>
-          </button>
-          <button class="outline" id="audit" hidden>
-            <svg aria-hidden="true"><use href="#i-time" /></svg>
-            历史预警
-          </button>
-          <button class="outline" id="grade" disabled>
-            <svg aria-hidden="true"><use href="#i-flow" /></svg>
-            数据分级
-          </button>
-          <button class="primary" id="new" disabled>
-            <svg aria-hidden="true"><use href="#i-plus" /></svg>
-            新建任务
-          </button>
-        </div>
-      </div>
+        <form role="search" aria-label="搜索我的任务" id="task-search" autocomplete="off">
+          <div class="search">
+            <input
+              type="search"
+              id="search"
+              aria-label="搜索任务"
+              placeholder="输入任务编号、类型或经办账号"
+            />
+            <button class="primary" type="submit">
+              <svg aria-hidden="true"><use href="#i-search" /></svg>搜索
+            </button>
+          </div>
+          <div class="kind-filter" role="group" aria-label="按任务类型筛选">
+            <label><input type="checkbox" value="service" />售后工单</label>
+            <label><input type="checkbox" value="image" />路测图片</label>
+            <label><input type="checkbox" value="video" />路测视频</label>
+            <label id="filter-scale" hidden><input type="checkbox" value="scale" />预警复核</label>
+            <button type="button" id="reset-search" title="清除搜索词和类型筛选" disabled>重置</button>
+          </div>
+        </form>
+      </section>
       <div id="connection" hidden role="alert"></div>
       <div class="layout">
         <aside class="card">
           <div class="between sidebar-title">
             <h2>
               我的任务
-              <span id="count"></span>
+              <span id="count" role="status"></span>
             </h2>
+            <button id="task-toggle" aria-expanded="false" aria-controls="task-list">
+              <span>展开</span><svg aria-hidden="true"><use href="#i-chevron" /></svg>
+            </button>
             <button id="refresh" class="icon" title="刷新任务列表" aria-label="刷新任务列表">
               <svg aria-hidden="true"><use href="#i-refresh" /></svg>
             </button>
           </div>
-          <div id="filters" aria-label="按流程筛选"></div>
-          <label class="search">
-            <svg aria-hidden="true"><use href="#i-search" /></svg>
-            <input type="search" id="search" aria-label="搜索任务" placeholder="搜索编号、类型或经办账号" />
-          </label>
-          <div id="tasks" aria-label="任务"></div>
-          <section id="examples" hidden>
-            <h3>用样例体验流程</h3>
-            <p class="muted">载入后可检查申请内容，再提交预检。</p>
-            <div id="sample-cards"></div>
-          </section>
-          <div class="footnote row">
-            <svg aria-hidden="true"><use href="#i-lock" /></svg>
-            <span>文件保存在本机，不提供外发。</span>
+          <div id="task-list">
+            <div id="filters" aria-label="按流程筛选"></div>
+            <div id="tasks" tabindex="-1" role="region" aria-label="任务"></div>
+            <section id="examples" hidden>
+              <h3>用样例体验流程</h3>
+              <p class="muted">载入后可检查申请内容，再提交预检。</p>
+              <div id="sample-cards"></div>
+            </section>
+            <div class="footnote row">
+              <svg aria-hidden="true"><use href="#i-lock" /></svg>
+              <span>文件保存在本机，不提供外发。</span>
+            </div>
           </div>
         </aside>
         <article id="desk" class="card" aria-label="当前任务" tabindex="-1">
@@ -174,7 +198,10 @@
       </div>
     </main>
     <footer class="wrap between">
-      <span id="version">VDC Toolkit</span>
+      <div class="row">
+        <span id="live" role="status">本机登录</span>
+        <span id="version">VDC Toolkit</span>
+      </div>
       <span>内部复核记录仅用于本地验证</span>
     </footer>
     <dialog id="modal" aria-labelledby="dialog-title">

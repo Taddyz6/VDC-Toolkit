@@ -54,6 +54,10 @@ class LocalLoginTests(unittest.TestCase):
                 self.assertNotIn("?entry=", html)
                 self.assertIn("业务复核人", html)
                 self.assertNotIn("<script", html)
+                self.assertEqual(html.count('class="vdc-sky"'), 1)
+                self.assertEqual(html.count('class="vdc-brand"'), 1)
+                self.assertNotIn("__VDC_", html)
+                self.assertNotIn('<link rel="stylesheet"', html)
             self.assertFalse(page.exists())
 
     def test_roster_file_rejects_duplicate_ids_and_invalid_data(self):

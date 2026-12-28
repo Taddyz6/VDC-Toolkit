@@ -190,12 +190,19 @@ class WorkflowTests(ImpactCase):
         ready = self.view(target)
         with self.assertRaises(ValueError):
             self.conclude(ready, checked=False)
-        self.conclude(ready, decision="followup", comment="已登记后续核查")
+        self.conclude(
+            ready,
+            decision="followup",
+            comment="已登记后续核查",
+            requirement="请核对该任务的留存情况",
+        )
         self.assertEqual(card.path.read_bytes(), old)
         self.assertEqual(self.open_case(), case)
         self.assertEqual(self.view(target)["impact"]["state"], "done")
-        for who in ("jia", "biz1"):
-            self.assertNotIn("impact", self.view(target, who))
+        self.assertNotIn("impact", self.view(target, "biz1"))
+        request = self.view(target, "jia")["impact"]
+        self.assertEqual(request["remediation"]["state"], "requested")
+        self.assertNotIn("已登记后续核查", str(request))
         self.assertFalse(self.todo(target, "audit1"))
 
     def test_hidden_task_goes_only_to_its_assignee_and_never_to_the_alert_owner(self):
@@ -405,7 +412,7 @@ class TimingTests(ImpactCase):
         self.assertNotIn("topic", str(self.todo(a, "jia")))
 
 
-class ImpactHttpTests(ImpactCase):
+class ImpactHttpCase(ImpactCase):
     def setUp(self):
         super().setUp()
         from werkzeug.test import Client
@@ -439,6 +446,8 @@ class ImpactHttpTests(ImpactCase):
             json=data,
         )
 
+
+class ImpactHttpTests(ImpactHttpCase):
     def test_request_is_bound_to_the_assignee_and_cannot_be_forwarded(self):
         for account, status in (
             (None, 401),
@@ -563,7 +572,7 @@ class ResilienceTests(ImpactCase):
         self.act(left, "audit1", "review", decision="reject", reason="scope")
         a = self.view(old)
         self.assertEqual(a["impact"]["items"][0]["cause"], "decrease")
-        self.conclude(a, decision="followup")
+        self.conclude(a, decision="followup", requirement="请重新核对本版本的统计口径")
         case = self.resolve(self.open_case())
         changed = self.board.submit(
             request("jia"), orders((2, 2), (4, 4)), user="jia", parent=left["id"]
@@ -644,8 +653,16 @@ class MediaImpactTests(ImpactCase):
             self.assertEqual(len(self.todo(old, "audit1")), 1)
             self.assertEqual(len(current["impact"]["items"]), 1)
             self.assertNotIn("road.", str(current["impact"]))
-            self.conclude(current)
+            before = self.internal(current, "audit1", include_scale=True)
+            self.conclude(current, decision="followup", requirement="请回查遮盖范围并补充说明")
+            self.assertEqual(self.todo(old, "jia")[0]["step"], "提交整改材料")
+            self.handle(self.view(old, "jia"), "jia", "submit", comment="已核对本次遮盖范围")
+            self.handle(self.view(old), "audit1", "accept", checked=True, comment="本次核查通过")
+            result = self.view(old)["impact"]["items"][0]["remediation"]
+            self.assertEqual((result["state"], result["submissions"]), ("accepted", 1))
+            self.assertEqual(before, self.internal(old, "audit1", include_scale=True))
         self.assertNotIn("impact", self.view(separate))
+        self.assertNotIn("impact", self.view(separate, "jia"))
 
 
 class ImpactSummaryTests(ImpactCase):

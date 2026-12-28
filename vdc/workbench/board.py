@@ -477,6 +477,8 @@ class Board:
             # linked record already removed by the applicant.
             if card.meta.get("authority"):
                 data.pop("batch_offer", None)
+                if "purge" in data["allowed"] and self.reviews.holds_task(card.meta):
+                    data["allowed"].remove("purge")
                 if who["role"] == "compliance" and data["state"] == "COMPLIANCE":
                     with self.reviews.lock:
                         data["scale_gate"] = self._gate(card.meta)
@@ -814,6 +816,8 @@ class Board:
         self.worker.schedule(card, preflight)
 
     def _purge(self, card):
+        if self.reviews and card.meta.get("authority") and self.reviews.holds_task(card.meta):
+            raise Conflict("请核对本任务的整改记录，确认已完成验收后再清理。")
         key = card.meta["id"]
         if (
             card.folder != self.root / key

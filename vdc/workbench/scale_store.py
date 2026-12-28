@@ -97,6 +97,7 @@ class CaseStore:
                 + scale_sources.SCHEMA
                 + task_impact.SCHEMA
             )
+            task_impact.upgrade(self.db)
         except Exception:
             self.db.close()
             raise
@@ -364,7 +365,11 @@ class CaseStore:
         for meta, row in tasks:
             if task_impact.eligible(meta, who):
                 source, version = task_scale.identity(meta)
-                groups.setdefault(meta["authority"]["scope"], {})[version] = (source, row)
+                groups.setdefault(meta["authority"]["scope"], {})[version] = (
+                    source,
+                    row,
+                    meta["handlers"],
+                )
         with self.lock:
             for scope, selected in groups.items():
                 task_impact.inbox(self.db, _binding(self.org, scope), selected, who)
@@ -401,6 +406,10 @@ class CaseStore:
             cases = task_scale.related(self.db, meta, binding, self._linked_case)
             marks = task_scale.freeze(self.db, meta, phase, binding, grant, cases)
             yield {"scale_proofs": marks}
+
+    def holds_task(self, meta):
+        with self.lock:
+            return task_impact.holds_task(self.db, meta)
 
     def forget_task(self, meta):
         with self.lock, self.db:

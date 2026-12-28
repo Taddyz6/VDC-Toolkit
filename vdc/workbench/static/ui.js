@@ -147,6 +147,55 @@ export function commentBox(label, hint) {
   return { field: field(label, box), read: () => box.value.trim().replace(/[\r\n]+/g, " ") };
 }
 
+export function materialBox(label, hint) {
+  const comment = commentBox(label, hint);
+  const file = input("", "", "file");
+  file.className = "case-file";
+  file.accept = ".txt,.csv,.md";
+  const content = el(
+    "div",
+    "stack",
+    comment.field,
+    field("文本附件（可选）", file),
+    el(
+      "p",
+      "note",
+      "请填写说明或添加一份已脱敏的 UTF-8 纯文本材料。支持 TXT、CSV、MD，最多 32 KiB。仅保存文本和摘要，不保留文件名。",
+    ),
+  );
+  async function read() {
+    const data = {};
+    if (comment.read()) data.comment = comment.read();
+    if (file.files.length) {
+      const chosen = file.files[0],
+        type = chosen.name.split(".").pop().toLowerCase();
+      if (!/\.(txt|md|csv)$/i.test(chosen.name) || !chosen.size || chosen.size > 32768)
+        throw Error("请提供 32 KiB 以内的非空 TXT、CSV 或 MD 文件。");
+      const contents = await chosen.arrayBuffer();
+      try {
+        data.file = { type, text: new TextDecoder("utf-8", { fatal: true }).decode(contents) };
+      } catch {
+        throw Error("请将文本材料另存为 UTF-8 编码。");
+      }
+    }
+    if (!data.comment && !data.file) throw Error("请填写说明或添加文本附件。");
+    return data;
+  }
+  return { content, read };
+}
+
+export function textAttachment(f) {
+  return f
+    ? el(
+        "details",
+        "case-attachment",
+        el("summary", "", "查看附件 · " + f.type.toUpperCase() + " · " + f.bytes + " 字节"),
+        el("pre", "", f.text),
+        el("p", "note", "SHA-256 · " + f.sha256),
+      )
+    : null;
+}
+
 export function field(title, node, cls = "") {
   return el("label", "field " + cls, el("span", "fieldname", title), node);
 }

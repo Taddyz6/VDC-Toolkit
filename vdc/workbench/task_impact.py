@@ -9,6 +9,7 @@ from collections import Counter
 from ..files import as_json, parse_json, sha
 from . import scale_review as review
 from . import scale_sources as sources
+from . import task_remediation as remedy
 from . import task_scale
 from .access import Denied, visible
 from .records import Conflict, now
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS scale_impacts (
     source_tag TEXT NOT NULL,
     version_tag TEXT NOT NULL,
     state TEXT NOT NULL,
+    remedy TEXT NOT NULL DEFAULT '',
     updated TEXT NOT NULL,
     body BLOB NOT NULL,
     token TEXT NOT NULL,
@@ -43,6 +45,31 @@ STATES = {"review": "待复核", "material": "待补件", "ready": "补件待复
 MISMATCH = "历史任务复核依据不一致，请核对本机记录。"
 
 
+def upgrade(db):
+    """Derive only the routing column on old ledgers, never change existing records."""
+    if any(row["name"] == "remedy" for row in db.execute("PRAGMA table_info(scale_impacts)")):
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ALTER TABLE scale_impacts ADD COLUMN remedy TEXT NOT NULL DEFAULT ''")
+        rows = db.execute("SELECT binding,version_tag,body,token FROM scale_impacts")
+        for row in rows:
+            try:
+                if not isinstance(row["body"], bytes) or sha(row["body"]) != row["token"]:
+                    continue
+                data = parse_json(row["body"])
+                if data["binding"] != row["binding"] or data["version"] != row["version_tag"]:
+                    continue
+                status = remedy.Timeline(data["events"]).state
+            except (KeyError, TypeError, AttributeError, ValueError, IndexError):
+                continue
+            if status:
+                db.execute(
+                    "UPDATE scale_impacts SET remedy=? WHERE binding=? AND version_tag=?",
+                    (status, row["binding"], row["version_tag"]),
+                )
+
+
 def eligible(meta, who):
     return bool(
         meta.get("authority")
@@ -57,24 +84,46 @@ def _read(db, binding, meta, *, applicant=False):
     row = db.execute(
         "SELECT * FROM scale_impacts WHERE binding=? AND version_tag=?", (binding, version)
     ).fetchone()
-    if not row or (applicant and row["state"] != "material"):
+    if not row or (applicant and row["state"] != "material" and row["remedy"] in ("", "draft")):
         return None
+    if row["source_tag"] != source:
+        raise Conflict(MISMATCH)
+    return _checked(row, meta["handlers"])
+
+
+def _checked(row, handlers):
     if not isinstance(row["body"], bytes) or sha(row["body"]) != row["token"]:
         raise Conflict(MISMATCH)
     try:
         value = parse_json(row["body"])
         last = value["events"][-1]
+        track = remedy.Timeline(value["events"], handlers)
         if (
-            row["source_tag"] == source
-            and value["version"] == version
-            and value["binding"] == binding
+            row["remedy"] == track.state
+            and value["version"] == row["version_tag"]
+            and value["binding"] == row["binding"]
             and row["state"] == last["state"]
             and row["updated"] == last["at"]
         ):
-            return value["events"], row["token"]
-    except (KeyError, TypeError, ValueError, IndexError):
+            return value["events"], row["token"], track
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         pass
     raise Conflict(MISMATCH)
+
+
+def holds_task(db, meta):
+    """Cleanup removes all bindings. Check each journal even if the index says closed."""
+    rows = db.execute(
+        "SELECT * FROM scale_impacts WHERE source_tag=?", (task_scale.source_tag(meta),)
+    )
+    for row in rows:
+        if row["remedy"] not in ("", "accepted"):
+            return True
+        try:
+            _checked(row, meta["handlers"])
+        except Conflict:
+            return True
+    return False
 
 
 def _verified(db, binding, meta, *, applicant=False):
@@ -93,17 +142,18 @@ def _save(db, binding, meta, events, token):
     source, version = task_scale.identity(meta)
     body = as_json({"binding": binding, "version": version, "events": events})
     last = events[-1]
+    status = remedy.Timeline(events, meta["handlers"]).state
     if token is None:
         cursor = db.execute(
-            "INSERT INTO scale_impacts(binding,source_tag,version_tag,state,updated,body,token) "
-            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(binding,version_tag) DO NOTHING",
-            (binding, source, version, last["state"], last["at"], body, sha(body)),
+            "INSERT INTO scale_impacts(binding,source_tag,version_tag,state,updated,body,token,remedy) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(binding,version_tag) DO NOTHING",
+            (binding, source, version, last["state"], last["at"], body, sha(body), status),
         )
     else:
         cursor = db.execute(
-            "UPDATE scale_impacts SET state=?,updated=?,body=?,token=? "
+            "UPDATE scale_impacts SET state=?,updated=?,body=?,token=?,remedy=? "
             "WHERE binding=? AND source_tag=? AND version_tag=? AND token=?",
-            (last["state"], last["at"], body, sha(body), binding, source, version, token),
+            (last["state"], last["at"], body, sha(body), status, binding, source, version, token),
         )
     if cursor.rowcount != 1:
         raise Conflict("历史任务复核已更新，请刷新。")
@@ -175,7 +225,7 @@ def assess(db, binding, case, records, members, *, recovering):
         if version not in verified or tag not in tags:
             continue
         try:
-            history, token = _read(db, binding, meta) or ([], None)
+            history, token, _ = _read(db, binding, meta) or ([], None, None)
             if any(e.get("case") == case["id"] and e["point"] == point for e in history):
                 continue
             outcome = _stage_and_reason(
@@ -210,13 +260,28 @@ def assess(db, binding, case, records, members, *, recovering):
         _save(db, binding, meta, [*history, entry], token)
 
 
-def route(data, who, state, updated):
-    if state not in STEPS or (state == "material") != (who["role"] == "applicant"):
+def route(data, who, state, status, updated, handlers):
+    applicant = who["role"] == "applicant"
+    actions = []
+    if status in remedy.STEPS and (status in remedy.APPLICANT) == applicant:
+        actions.append(remedy.STEPS[status])
+    if state in STEPS and (state == "material") == applicant:
+        actions.append(STEPS[state])
+    if not actions:
+        # Waiting for the other party is trackable, never another todo.
+        if data["state"] == "ARCHIVED" and status in ("submitted", "requested", "returned"):
+            role = "compliance" if status == "submitted" else "applicant"
+            data.update(
+                step=remedy.STEPS[status],
+                handler=handlers[role],
+                handler_role=role,
+                updated=max(data["updated"], updated),
+            )
         return
     data.update(
         mine=True,
         handled=False,
-        step=STEPS[state],
+        step=" · ".join(actions),
         handler=who["id"],
         handler_role=who["role"],
         updated=max(data["updated"], updated),
@@ -230,14 +295,15 @@ def inbox(db, binding, selected, who):
         batch = versions[start : start + 400]
         placeholders = ",".join("?" for _ in batch)
         states = db.execute(
-            "SELECT version_tag,source_tag,state,updated FROM scale_impacts "
-            f"WHERE binding=? AND version_tag IN ({placeholders}) AND state!='done'",
+            "SELECT version_tag,source_tag,state,remedy,updated FROM scale_impacts "
+            f"WHERE binding=? AND version_tag IN ({placeholders}) "
+            "AND (state!='done' OR remedy NOT IN ('','accepted'))",
             (binding, *batch),
         )
-        for version, source, state, updated in states:
-            expected, row = selected[version]
+        for version, source, state, status, updated in states:
+            expected, row, handlers = selected[version]
             if expected == source:
-                route(row, who, state, updated)
+                route(row, who, state, status, updated, handlers)
 
 
 def _progress(events):
@@ -247,15 +313,22 @@ def _progress(events):
     for i in reversed(range(len(events))):
         event = events[i]
         if event["kind"] == "resolve":
-            end = event
+            end = i
         elif event["kind"] == "assess":
             completed[i] = end
     return completed
 
 
-def _outcome(end, state):
-    if end:
-        return {"state": "done", "outcome": DECISIONS[end["decision"]], "resolved": end["at"]}
+def _outcome(events, position, track):
+    if position is not None:
+        end = events[position]
+        return {
+            "state": "done",
+            "outcome": DECISIONS[end["decision"]],
+            "resolved": end["at"],
+            **track.summary(position),
+        }
+    state = events[-1]["state"]
     return {"state": state, "outcome": STATES[state]}
 
 
@@ -307,7 +380,7 @@ def project(db, binding, meta, who, grant, read):
     record = _verified(db, binding, meta, applicant=applicant)
     if not record:
         return None
-    events, token = record
+    events, token, track = record
     state = events[-1]["state"]
     work = {"state": state, "token": token}
     if state == "material":
@@ -335,13 +408,18 @@ def project(db, binding, meta, who, grant, read):
                 "metric": case["metric"],
                 "label": case["label"],
                 **_measurement(case, entry["point"], event),
-                **_outcome(closed[i], state),
+                **_outcome(events, closed[i], track),
             }
         )
+    if visible_remedy := track.view(applicant):
+        work["remediation"] = visible_remedy
     if applicant:
-        return {**work, "allowed": ["material"]}
+        if state != "material":
+            work.pop("state")
+        work["allowed"] = ["material"] if state == "material" else []
+        return work
     work["allowed"] = ["request", "resolve"] if state in ("review", "ready") else []
-    work["events"] = [e for e in events if e["kind"] != "assess"]
+    work["events"] = [e for e in events if e["kind"] in ("request", "material", "resolve")]
     if items:
         work["items"] = items
     return work
@@ -352,15 +430,17 @@ def act(db, binding, meta, who, grant, read, args):
     if not work:
         raise Denied
     op = args.get("op")
-    if not isinstance(op, str) or op not in ("material", "request", "resolve"):
+    if not isinstance(op, str):
         raise Denied
     if args.get("token") != work["token"]:
         raise Conflict("历史任务复核已更新，请刷新后核对。")
-    if op not in work["allowed"]:
+    if op not in work["allowed"] and op not in remedy.OPS:
         raise Denied
     fields = {k: v for k, v in args.items() if k not in {"op", "token"}}
     event = {"kind": op, "at": now()}
-    if op == "request":
+    if op in remedy.OPS:
+        event.update(remedy.action(op, fields, work.get("remediation"), who))
+    elif op == "request":
         if (
             fields.keys() != {"topic"}
             or not isinstance(fields["topic"], str)
@@ -373,6 +453,9 @@ def act(db, binding, meta, who, grant, read, args):
             raise ValueError("请仅提交本任务的脱敏说明。")
         event.update(state="ready", comment=review.checked_text(fields["comment"]))
     else:
+        if fields.get("decision") == "followup":
+            event["requirement"] = remedy.instruction(fields.pop("requirement", None))
+            event["actor"] = who["id"]
         if (
             fields.keys() != {"decision", "checked", "comment"}
             or fields["checked"] is not True
@@ -388,6 +471,8 @@ def act(db, binding, meta, who, grant, read, args):
     record = _read(db, binding, meta)
     if not record or record[1] != work["token"]:
         raise Conflict("历史任务复核已更新，请刷新后核对。")
+    if op in remedy.OPS:
+        event["state"] = record[0][-1]["state"]
     _save(db, binding, meta, [*record[0], event], work["token"])
 
 
@@ -408,7 +493,7 @@ class ImpactView:
         record = _verified(self.db, self.binding, meta)
         if not record:
             return {}
-        events, _ = record
+        events, _, track = record
         projected = {}
         for index, end in _progress(events).items():
             entry = events[index]
@@ -422,7 +507,7 @@ class ImpactView:
                 "reason": entry["reason"],
                 "phase": STAGES[entry["stage"]],
                 "explanation": REASONS[entry["reason"]],
-                **_outcome(end, events[-1]["state"]),
+                **_outcome(events, end, track),
             }
         return projected
 

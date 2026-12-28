@@ -259,7 +259,7 @@ def checked_text(value, *, multiline=False):
     return value if multiline else value.strip()
 
 
-def _material(value):
+def checked_material(value):
     if (
         not isinstance(value, dict)
         or value.keys() != {"type", "text"}
@@ -269,7 +269,7 @@ def _material(value):
     text = checked_text(value["text"], multiline=True)
     raw = text.encode("utf-8")
     if len(raw) > FILE_BYTES:
-        raise ValueError("单份预警材料不能超过 32 KiB。")
+        raise ValueError("单份材料不能超过 32 KiB。")
     return {"type": value["type"], "text": text, "bytes": len(raw), "sha256": sha(raw)}
 
 
@@ -295,7 +295,7 @@ def apply_action(case, grant, user, action, args):
         if not data or data.keys() - {"comment", "file"}:
             raise ValueError("请提供材料或已脱敏的说明。")
         if "file" in data:
-            doc = _material(data["file"])
+            doc = checked_material(data["file"])
             files = [e["file"] for e in case["events"] if "file" in e]
             if len(files) >= 16:
                 raise ValueError("本次预警的文本附件已达 16 份上限，可继续填写材料说明。")

@@ -330,9 +330,45 @@ def _impacts(comparison):
     yield ""
     yield "仅列本人有权核对的批次，处理进度以本次导出为准。后续复核不改写原审批或归档报告。"
     yield ""
-    yield from _head("重开时点", "批次代号", "当时阶段", "判定依据", "处理进度或结论")
+    yield from _head("重开时点", "批次代号", "当时阶段", "判定依据", "复核进度或结论", "整改进度")
     for row in rows:
-        yield _table(row["label"], row["ref"], row["phase"], row["explanation"], row["outcome"])
+        status = row.get("remediation", {}).get("status", "—")
+        yield _table(
+            row["label"], row["ref"], row["phase"], row["explanation"], row["outcome"], status
+        )
+    yield ""
+    follow = comparison["remediation_counts"]
+    if follow["total"]:
+        yield from _remediation(rows, follow)
+
+
+def _remediation(rows, counts):
+    yield "#### 整改跟进"
+    yield ""
+    yield (
+        f"涉及 {counts['total']} 个可见版本，按每个版本的最新整改进度计数。"
+        f"待明确要求 {counts['draft']} 个，待整改 {counts['requested']} 个，"
+        f"已退回待整改 {counts['returned']} 个，待验收 {counts['submitted']} 个，已验收 {counts['accepted']} 个。"
+    )
+    yield ""
+    yield "历史复核办结后，整改仍需单独验收。多次重开合并办理的整改只列一次，不附要求、材料或意见原文。"
+    yield ""
+    labels = {"issue": "下达要求", "submit": "提交材料", "return": "退回补正", "accept": "验收通过"}
+    seen = set()
+    for row in rows:
+        item = row.get("remediation")
+        if not item:
+            continue
+        key = (row["ref"], item["cycle"])
+        if key in seen:
+            continue
+        seen.add(key)
+        yield (
+            f"- {row['ref']} · 第 {item['cycle']} 轮整改 · {item['status']}。"
+            f"提交 {item['submissions']} 次，退回 {item['returns']} 次。"
+        )
+        for event in item["timeline"]:
+            yield f"  - {_time(event['at'])} · {labels[event['kind']]}"
     yield ""
 
 

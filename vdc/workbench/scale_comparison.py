@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from ..files import as_json
 from ..grading.cumulative import movements
-from . import task_impact
+from . import task_impact, task_remediation
 from .records import Conflict
 from .scale_review import display_events
 
@@ -148,7 +148,11 @@ def compare(db, case, reader, *, details, limit):
         "from_resolution": _delta(latest_value, latest),
     }
     if followups.proofs:
-        summary.update(impacts=impacts, impact_counts=task_impact.counts(impacts))
+        summary.update(
+            impacts=impacts,
+            impact_counts=task_impact.counts(impacts),
+            remediation_counts=task_remediation.counts(impacts),
+        )
     if details:
         summary.update(sources=sources, ledgers=rows)
     return summary

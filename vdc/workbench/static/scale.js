@@ -11,6 +11,8 @@ import {
   icon,
   idLabel,
   input,
+  materialBox,
+  textAttachment,
   modal,
   notice,
   select,
@@ -163,40 +165,8 @@ function evidence(t) {
 }
 
 function materials(t, ctx) {
-  const comment = commentBox("材料说明", "说明已核对的范围、口径和结果，不粘贴原始信息");
-  const file = input("", "", "file");
-  file.className = "case-file";
-  file.accept = ".txt,.csv,.md";
-  const content = el(
-    "div",
-    "stack",
-    comment.field,
-    field("文本附件（可选）", file),
-    el(
-      "p",
-      "note",
-      "请填写说明或添加一份已脱敏的 UTF-8 纯文本材料。支持 TXT、CSV、MD，最多 32 KiB。仅保存文本和摘要，不保留文件名。",
-    ),
-  );
-  async function send() {
-    const data = {};
-    if (comment.read()) data.comment = comment.read();
-    if (file.files.length) {
-      const chosen = file.files[0],
-        type = chosen.name.split(".").pop().toLowerCase();
-      if (!/\.(txt|md|csv)$/i.test(chosen.name) || !chosen.size || chosen.size > 32768)
-        throw Error("请提供 32 KiB 以内的非空 TXT、CSV 或 MD 文件。");
-      const contents = await chosen.arrayBuffer();
-      try {
-        data.file = { type, text: new TextDecoder("utf-8", { fatal: true }).decode(contents) };
-      } catch {
-        throw Error("请将文本材料另存为 UTF-8 编码。");
-      }
-    }
-    if (!data.comment && !data.file) throw Error("请填写说明或添加文本附件。");
-    return ctx.act(t, "material", data);
-  }
-  return { content, send };
+  const editor = materialBox("材料说明", "说明已核对的范围、口径和结果，不粘贴原始信息");
+  return { content: editor.content, send: async () => ctx.act(t, "material", await editor.read()) };
 }
 function contactForm(t, ctx) {
   const upload = materials(t, ctx);
@@ -352,15 +322,7 @@ function eventRow(e, t) {
         )
       : null,
     e.reason ? el("p", "note", endings[e.reason]) : null,
-    f
-      ? el(
-          "details",
-          "case-attachment",
-          el("summary", "", "查看附件 · " + f.type.toUpperCase() + " · " + f.bytes + " 字节"),
-          el("pre", "", f.text),
-          el("p", "note", "SHA-256 · " + f.sha256),
-        )
-      : null,
+    textAttachment(f),
   );
 }
 

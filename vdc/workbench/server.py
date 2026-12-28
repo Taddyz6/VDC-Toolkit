@@ -44,6 +44,7 @@ ASSETS = {
     "/static/scale-comparison.js": ("scale-comparison.js", "text/javascript"),
     "/static/task-scale.js": ("task-scale.js", "text/javascript"),
     "/static/task-impact.js": ("task-impact.js", "text/javascript"),
+    "/static/task-remediation.js": ("task-remediation.js", "text/javascript"),
     "/static/audit.js": ("audit.js", "text/javascript"),
     "/static/organization.js": ("organization.js", "text/javascript"),
     "/static/history.js": ("history.js", "text/javascript"),
@@ -255,7 +256,11 @@ class Web:
                 if req.mimetype != "application/json":
                     return error(415, "请使用 JSON 提交本次操作。")
                 req.max_content_length = (
-                    4 if action in ("report", "sources", "comparison") else 192 if scale else 64
+                    4
+                    if action in ("report", "sources", "comparison")
+                    else 192
+                    if scale or action == "impact"
+                    else 64
                 ) * 1024
                 data = parse_json(req.get_data(cache=False))
                 return reply(self.board.action(key, action, data, user=user))

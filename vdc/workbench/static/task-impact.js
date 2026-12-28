@@ -1,6 +1,7 @@
 // Follow-up is independent of the task's sealed approval and archive.
 import { button, commentBox, el, field, fmt, modal, notice, select, tick } from "./ui.js";
 import { qty } from "./alerts.js";
+import { remediationPanel, requirementBox, remedyProgress, remedyOverview } from "./task-remediation.js";
 
 const topics = {
   authority: "核对本版本的授权范围、适用依据和有效期",
@@ -40,8 +41,13 @@ function editor(task, ctx, op) {
     );
   }
   const material = op === "material";
-  const text = commentBox(material ? "材料说明" : "复核意见", guidance);
+  const text = commentBox(material ? "材料说明" : "内部复核意见", guidance);
   const outcome = select({ "": "请选择结论", ...decisions }, "");
+  const requirement = requirementBox();
+  requirement.field.hidden = true;
+  outcome.addEventListener("change", () => {
+    requirement.field.hidden = outcome.value !== "followup";
+  });
   const confirmed = tick("已核对本版本授权依据及需跟进的事项。");
   modal(
     material ? "补充任务材料" : "完成任务复核",
@@ -52,11 +58,12 @@ function editor(task, ctx, op) {
         ? notice("本次材料要求", topics[current.topic])
         : notice(
             "核对本版本全部待办",
-            "办结本任务当前待复核事项。原审批和归档保持不变，选择另行整改时须另作跟进。",
+            "原审批和归档保持不变。选择“另行整改”会向原申请人发送要求，未完成的整改合并办理。",
           ),
       material ? null : field("任务复核结论", outcome),
       text.field,
-      el("span", "note", guidance),
+      el("span", "note", material ? guidance : "复核意见仅供内部记录，不发送给申请人。"),
+      material ? null : requirement.field,
       material ? null : confirmed.box,
     ),
     material ? "提交材料" : "确认办结",
@@ -65,7 +72,8 @@ function editor(task, ctx, op) {
       if (!comment) throw Error("请填写脱敏说明。");
       if (material) return send({ comment });
       if (!outcome.value || !confirmed.i.checked) throw Error("请选定结论并确认核对依据。");
-      return send({ checked: true, decision: outcome.value, comment });
+      const extra = outcome.value === "followup" ? requirement.read() : {};
+      return send({ checked: true, decision: outcome.value, comment, ...extra });
     },
   );
 }
@@ -123,18 +131,21 @@ function basis(item, ctx) {
     item.resolved
       ? el("p", "note", fmt(item.resolved, true) + " · 复核结论为“" + item.outcome + "”。")
       : null,
+    remedyProgress(item.remediation),
   );
 }
 
 export function impactPanel(t, ctx) {
   const work = t.impact;
   if (work.unavailable) return notice("历史任务复核暂不可用", "请核对本机历史任务记录后刷新。", "red");
+  const remedy = work.remediation ? remediationPanel(t, ctx) : null;
+  if (!work.state) return remedy;
   const applicant = work.allowed.includes("material");
   const open = work.items?.filter((i) => i.state !== "done") || [];
   const prior = work.items?.filter((i) => i.state === "done") || [];
   const last = work.events?.at(-1);
   const actions = { material: "补充任务材料", resolve: "完成任务复核", request: "要求任务补件" };
-  return el(
+  const review = el(
     "section",
     "task-impact",
     el(
@@ -179,9 +190,13 @@ export function impactPanel(t, ctx) {
         )
       : null,
   );
+  return remedy ? el("div", "impact-panels", remedy, review) : review;
 }
 
-export function impactSummary({ impacts: rows, impact_counts: counts }, inspect) {
+export function impactSummary(
+  { impacts: rows, impact_counts: counts, remediation_counts: remedies },
+  inspect,
+) {
   if (!rows) return null;
   if (!rows.length)
     return el(
@@ -189,7 +204,7 @@ export function impactSummary({ impacts: rows, impact_counts: counts }, inspect)
       "note impact-empty",
       "历史任务影响 · 暂无可核对的历史任务记录。仅核对重开时已审批且当前有权查看的参与版本。",
     );
-  const pending = counts.total - counts.done;
+  const pending = remedies?.pending_versions ?? counts.total - counts.done;
   return el(
     "section",
     "impact-summary",
@@ -215,6 +230,7 @@ export function impactSummary({ impacts: rows, impact_counts: counts }, inspect)
         ([key, name]) => el("span", "", name, el("strong", "", String(counts[key]))),
       ),
     ),
+    remedyOverview(remedies),
     rows
       .slice()
       .reverse()
@@ -226,7 +242,11 @@ export function impactSummary({ impacts: rows, impact_counts: counts }, inspect)
             "div",
             "between",
             el("strong", "", row.label + " · " + row.phase + " · " + row.ref + " · V" + row.generation),
-            el("span", "impact-state" + (row.state === "done" ? " done" : ""), row.outcome),
+            el(
+              "span",
+              "impact-state" + (row.state === "done" && !row.remediation ? " done" : ""),
+              row.outcome,
+            ),
           ),
           el(
             "div",
@@ -234,6 +254,7 @@ export function impactSummary({ impacts: rows, impact_counts: counts }, inspect)
             el("span", "note", row.explanation),
             button("定位任务", () => inspect(row.point, row.page, row.ref), "link", "right"),
           ),
+          remedyProgress(row.remediation),
         ),
       ),
   );

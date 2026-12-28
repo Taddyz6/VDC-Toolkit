@@ -3948,6 +3948,7 @@ button.compare-sources[aria-expanded="true"] {
 
 /* Follow-up has a separate status from the immutable task and its archive. */
 .task-impact,
+.remediation,
 .impact-summary {
   display: grid;
   gap: 10px;
@@ -3961,6 +3962,7 @@ button.compare-sources[aria-expanded="true"] {
 .task-impact {
   margin: 0 0 16px;
 }
+.remediation .between,
 .task-impact .between,
 .impact-actions,
 .impact-entry .between {
@@ -4008,6 +4010,7 @@ button.compare-sources[aria-expanded="true"] {
 }
 @media (max-width: 640px) {
   .task-impact,
+  .remediation,
   .impact-summary {
     padding: 12px;
   }
@@ -4035,4 +4038,66 @@ button.compare-sources[aria-expanded="true"] {
 .impact-counts strong {
   font-size: 16px;
   color: var(--ink);
+}
+
+.remediation {
+  margin-bottom: 16px;
+  border-color: #efd8b2;
+  background: linear-gradient(110deg, #fff9ee, #fff);
+}
+.remedy-title {
+  font-size: 16px;
+  color: var(--amber);
+}
+.remediation.done {
+  border-color: #bde6da;
+  background: linear-gradient(110deg, #f2fbf7, #fff);
+}
+.remediation.done .remedy-title,
+.remedy-progress .complete {
+  color: var(--green);
+}
+.remedy-entry {
+  min-width: 0;
+  padding: 10px 13px;
+  background: white;
+  border: 1px solid var(--line);
+  border-left: 3px solid #7599eb;
+  border-radius: 8px;
+}
+.remedy-entry .between {
+  font-size: 13px;
+}
+.remedy-entry p {
+  margin-top: 4px;
+}
+.remedy-entry.is-issue {
+  border-left-color: #db9a38;
+}
+.remedy-entry.is-return {
+  border-left-color: #d87464;
+}
+.remedy-entry.is-accept {
+  border-left-color: var(--green);
+}
+.remediation .impact-log .remedy-entry {
+  margin-top: 8px;
+}
+.remedy-totals,
+.remedy-progress {
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  background: white;
+}
+.remedy-progress {
+  display: flex;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+}
+.remedy-progress strong {
+  color: var(--amber);
 }

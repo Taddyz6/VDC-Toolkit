@@ -61,6 +61,10 @@ _TEL_HINT = re.compile(rf"{_CONTACT}{_SEP}(?P<value>[+(\d][\d\s.()·-]*)")
 _VIN_HINT = re.compile(
     patterns.VIN_LABEL + r"\s*[:=]?\s*(?P<value>[A-Z0-9][A-Z0-9 -]{1,})", re.IGNORECASE | re.ASCII
 )
+# At least one of these characters is necessary for the phone, VIN,
+# email, plate or ID patterns below. Never skip free-text/known-value
+# checks, including Chinese addresses such as 示例路十号.
+_FORMAT_CHAR = re.compile(r"[A-Za-z\d@_.+(\-零〇一二三四五六七八九幺两]")
 _REVIEW_HINTS = patterns.SIGNALS
 _REVIEW = "备注中有无法安全处理的片段，请人工复核"
 Span = tuple[int, int, str]
@@ -181,8 +185,7 @@ def residuals(text: str, known: dict[str, str]) -> set[str]:
     return hits
 
 
-def _residuals(text, view, known):
-    hits = {label for _, _, label in _known_spans(view, known)} if known else set()
+def _format_residuals(text, view, hits):
     # Wider separators than the writer, including numbers broken across lines.
     if (
         _TEL_HINT.search(view)
@@ -194,6 +197,13 @@ def _residuals(text, view, known):
         not _VERSION.search(view[max(0, m.start() - 40) : m.start()]) for m in _VIN.finditer(view)
     ):
         hits.add("vin")
+    hits.update(label for label, pattern in _REVIEW_HINTS.items() if pattern.search(view))
+
+
+def _residuals(text, view, known):
+    hits = {label for _, _, label in _known_spans(view, known)} if known else set()
+    if _FORMAT_CHAR.search(view):
+        _format_residuals(text, view, hits)
     if _ADDRESS_HINT.search(view):
         hits.add("address")
     if any(
@@ -210,7 +220,6 @@ def _residuals(text, view, known):
             and not _masked_question(text, view, m)
         ):
             hits.add(m.lastgroup)
-    hits.update(label for label, pattern in _REVIEW_HINTS.items() if pattern.search(view))
     return hits
 
 

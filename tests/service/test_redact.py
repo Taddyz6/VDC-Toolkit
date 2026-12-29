@@ -4,6 +4,26 @@ from vdc.service.redact import redact, residuals
 
 
 class NoteTests(unittest.TestCase):
+    def test_short_notes_with_non_ascii_or_incomplete_formats_still_raise_signals(self):
+        for note, kind in (
+            ("邮箱：_", "email"),
+            ("电子邮箱：．", "email"),
+            ("＠", "email"),
+            ("手机：一二三四五六七", "phone"),
+            ("电话：(待查", "phone"),
+            ("电话：١٢٣٤", "phone"),
+            ("[电话]转７", "phone"),
+            ("VIN：AB", "vin"),
+            ("地址：演示", "address"),
+            ("样本路三号", "address"),
+            ("京 A B2345", "plate"),
+            ("证件号：AB", "id_card"),
+            ("车主是未知", "owner_name"),
+        ):
+            with self.subTest(note=note):
+                self.assertIn(kind, residuals(note, {}))
+        self.assertIn("owner_name", residuals("请转交小样", {"小样": "owner_name"}))
+
     def test_name_boundaries(self):
         for field in ("车主姓名：", "车主为", "联系人姓名："):
             text, hits = redact(field + "李四，等待复查。", {})

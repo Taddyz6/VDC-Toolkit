@@ -27,7 +27,7 @@ _LATIN = r"(?:[A-Z]?[a-z]{3,10})(?![a-zA-Z0-9_.@\-])"
 # These can look like plausible names even in a speaker position. Keep the
 # distinctions local to weak conversational cues, never to explicit fields.
 _TERMS = """
-    方位 水温 高速公路 雷达 路程 车速 里程 胎压 机油 液温 冷媒 油温
+    方位 水温 高速公路 雷达 特斯拉 迈凯伦 凯迪拉克 别克 奥迪 奥拓 斯柯达 后台 路程 车速 里程 胎压 机油 液温 冷媒 油温
     林肯 金龙 福特 江铃 长安 长城 金杯 阿里 阿里云 阿维塔 车友 车队 门店 工位 车间 地点
     马达 方向 方向灯 马力 车型 空挡 冷却 车载 路况 路口 路面 高速 高速路 高峰 高档 高端 高亮
     高温 高低压 电机 机油 车子 车主 司机 乘客 公司 服务站 平台 程序 接口 技术 班组 客服 售后
@@ -143,6 +143,29 @@ _INTRODUCED = re.compile(
     rf"(?=[ \t,]{{1,3}}(?:他|她|微信|电话|手机|联系|已经|刚才))"
 )
 _GREETING = re.compile(rf"(?:亲爱的|尊敬的)[ \t]{{0,2}}(?P<name>{_NAMED})(?=[,!:、。 \t])")
+# A request for somebody's contact details need not contain the detail
+# itself. Pair a plausible name with a speech act or a personal attribute.
+_HAS_INTENT = re.compile(
+    r"邮|短信|电话|手机|号码|微信|消息|回复|发送|聊天|联系|联络|生日|预约|会议|开会|见面|会面"
+)
+# A narrow set of common transliteration syllables, restricted to contact
+# requests. Do not extend the general-purpose surname list to arbitrary nouns.
+_TRANSLITERATED = r"[约迈彼玛杰詹艾汤托凯史丹莉琳莎芭露娜妮戴鲍蒂罗亚劳本吉][克翰尔丽姆莉夫娜德特森瑞迪妮斯西丝里拉伊]{1,2}?"
+_ADDRESSEE = rf"(?:{_NAMED}|{_TRANSLITERATED})"
+_MESSAGE = r"(?:(?:电子)?邮件|短信|微信|消息)"
+_ACTIVITY = rf"(?:{_MESSAGE}|邮箱|电话|手机|号码|联系方式|联络方式|生日|预约|会议|开会|会面|见面|回复|聊天记录)"
+_INTENT = re.compile(
+    rf"(?:^|[ \t:;。!?,\n、(]|给|回复|来自于?|发自|发送给|发给|向|与|跟|和|我有|任何|查询|一下|"
+    rf"有没有|查找|告诉我|显示|请问|帮我查|关于|收到|找到|打开|阅读|帮忙查|提醒我|安排|把|查看|看看|查查)"
+    rf"[ \t]{{0,2}}(?P<name>{_ADDRESSEE})[ \t]{{0,2}}"
+    rf"(?=的?(?:(?:最近|最新|新|未读|所有|下次|下一个)的?)?{_ACTIVITY}|"
+    rf"发送|发(?:来|给我)?的{_MESSAGE}|有(?:个)?(?:会议|预约)|"
+    rf"(?:发|写|转发)(?:一?[个条封]|一下)?{_MESSAGE}|打(?:一个|个)?电话)"
+)
+_RECIPIENT = re.compile(
+    rf"(?:{_MESSAGE}(?:发|发送|转发|转)?给|打电话给|电话打给|抄送给)"
+    rf"[ \t]{{0,2}}(?P<name>{_ADDRESSEE})(?={_END}|请|说|告诉|询问|关于|确认|重新|提醒)"
+)
 _SUBJECT = re.compile(
     rf"(?:^|[ \t:;。!?,\n、])(?P<name>{_NAMED})"
     r"(?=你[把有在先看那要帮叫记好]|你的|负责|会提前|说|问[我他她您你]|来电|帮忙|表示|反馈|打来|转达|给我|告诉|通知我|发来|发了|昨天来|开车|要我|提醒|微信号|搬家|搬了|来接|这周|要去)"
@@ -182,35 +205,43 @@ def _turns(view):
             yield *m.span("name"), "owner_name", "dialogue.speaker"
 
 
+_FORM_CUE = re.compile(r"人|户主|名字")
+_ROLE_CUE = re.compile(r"人|驾驶员|患者|户主")
+_HANDOFF_CUE = re.compile(r"[住收车]")
+_SPEECH_CUE = re.compile(r"说|来电|表示|通知我|发来|转达|告诉")
+
+
+def _patterns(view):
+    """Avoid full name scans when a required role or verb is absent."""
+    if _HAS_INTENT.search(view):
+        yield _INTENT
+        yield _RECIPIENT
+    if _HAS_TITLE.search(view):
+        yield _TITLED
+    yield _MENTION
+    yield _ACCOMPANIED
+    yield _SUBJECT
+    if _HANDOFF_CUE.search(view):
+        yield _HANDOFF
+    if "亲爱的" in view or "尊敬的" in view:
+        yield _GREETING
+    if "叫" in view or "名字" in view:
+        yield _INTRODUCED
+    if _FORM_CUE.search(view):
+        yield _PERSON_FIELD
+    if ("," in view or ";" in view or "、" in view) and _ROLE_CUE.search(view):
+        yield _RECORD
+    if _SPEECH_CUE.search(view):
+        yield _SPEECH
+    if " " in view or "\t" in view:
+        yield _SALUTATION
+        yield _ENGLISH
+
+
 def matches(view):
     if ":" in view:
         yield from _turns(view)
-    for pattern in (
-        _TITLED,
-        _MENTION,
-        _ACCOMPANIED,
-        _SUBJECT,
-        _HANDOFF,
-        _GREETING,
-        _INTRODUCED,
-        _PERSON_FIELD,
-        _RECORD,
-        _SPEECH,
-        _SALUTATION,
-        _ENGLISH,
-    ):
-        if pattern in (_SALUTATION, _ENGLISH) and " " not in view and "\t" not in view:
-            continue
-        if pattern is _INTRODUCED and "叫" not in view and "名字" not in view:
-            continue
-        if pattern is _GREETING and "亲爱的" not in view and "尊敬的" not in view:
-            continue
-        if pattern is _HANDOFF and not any(cue in view for cue in ("住", "收", "车")):
-            continue
-        if pattern is _RECORD and not ("," in view or ";" in view or "、" in view):
-            continue
-        if pattern is _TITLED and not _HAS_TITLE.search(view):
-            continue
+    for pattern in _patterns(view):
         for match in pattern.finditer(view):
             name = match["name"]
             if possible(name) or (

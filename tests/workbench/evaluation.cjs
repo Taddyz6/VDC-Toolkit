@@ -81,6 +81,8 @@ module.exports = async function run({ applicant, business, compliance, login, us
       { text: "示例甲来取车", expect: "redact", spans: [[0, 3, "owner_name"]] },
       { text: "邮箱qa@example.orghhh", expect: "redact", spans: [[2, 16, "email"]] },
       { text: "交车点在模拟村36号。", expect: "redact", spans: [[4, 10, "address"]] },
+      { text: "欧丽请给我煮一杯咖啡。", expect: "keep", spans: [] },
+      { text: "巡检人员青溪王，工号已核对。", expect: "redact", spans: [[4, 7, "owner_name"]] },
       {
         text: "通知王小乙，电话19900000001",
         expect: "redact",
@@ -103,14 +105,20 @@ module.exports = async function run({ applicant, business, compliance, login, us
   await find(".ev-head h2")
     .getByText(/工单校验/)
     .waitFor();
+  await done("dialogue");
   await done("context");
   await done();
-  const privateText = /19900000001|示例甲|模拟村|王小乙|qa@example/;
+  const privateText = /19900000001|示例甲|模拟村|王小乙|青溪王|欧丽|qa@example/;
   assert.doesNotMatch(await find(".ev-center").innerText(), privateText);
   assert.match(await find(".ev-results").innerText(), /共多遮 3 个字符/);
   await capture("evaluation-dialogue");
   await tab("compare");
   await find(".ev-comparison").waitFor();
+  const chosen = await find(".ev-selectors select option:checked").allTextContents();
+  assert.match(chosen[0], / · 对话增强 · /);
+  assert.match(chosen[1], / · 对话增强 2 · /);
+  assert.equal(await find(".ev-comparison .fixed strong").innerText(), "2");
+  assert.equal(await find(".ev-comparison .new strong").innerText(), "0");
   assert.match(await find(".ev-body").innerText(), /各类别未全遮情况/);
   assert.match(await find(".ev-body").innerText(), /非敏感字符误遮率/);
   const exported = p.waitForEvent("download");

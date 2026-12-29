@@ -6,7 +6,7 @@ a label ending in a colon, or a name-shaped string alone is not evidence.
 
 import re
 
-from .context import FAMILY_NAMES, NAME_PATTERN, plausible_name
+from .context import FAMILY_NAMES, NAME_BOUNDARIES, NAME_PATTERN, original_span, plausible_name
 
 _HAN = r"[\u3400-\u9fff]"
 # Less common surnames are enabled for explicit speaker and role cues only.
@@ -15,14 +15,16 @@ _FAMILY = f"[{FAMILY_NAMES}{_RARE}]"
 # Supplementary single surnames apply only with a close contact, explicit
 # title or role. Don't expand weak sentence-initial cues with ambiguous words.
 _MORE = "曲鞠麦佘敖尉区桂池封宫寇古管虞哈权鄢楚殳农咸幸牟索鄂战巫晁谬井燕晋全融阙蒯贡郏储景栾隽廉都终练沙满戎柴羊富展甘冼胥牛符惠国宗蔚"
-_STRONG = f"[{FAMILY_NAMES}{_RARE}{_MORE}]"
+STRONG_SURNAME = f"[{FAMILY_NAMES}{_RARE}{_MORE}]"
 CONTACT_NAME = (
     rf"(?!(?:申请人|联系人|车主|顾问|家属|项目|司机|房东|同事|朋友|乘客|客户))"
-    rf"(?:(?:司马|东方|诸葛|上官|夏侯|欧阳|司徒|慕容|尉迟|南宫){_HAN}{{1,3}}?|{_STRONG}{_HAN}{{1,4}}?)"
+    rf"(?:(?:司马|东方|诸葛|上官|夏侯|欧阳|司徒|慕容|尉迟|南宫){_HAN}{{1,3}}?|{STRONG_SURNAME}{_HAN}{{1,4}}?)"
 )
 _ALIAS = rf"(?:[阿小老]{_HAN}|(?P<repeat>{_HAN})(?P=repeat))"
 _NAMED = rf"(?:{NAME_PATTERN}?|[{_RARE}]{_HAN}{{1,2}}?|{_ALIAS})"
-_SPACED = rf"(?:{_HAN}{{1,2}}[ \t]{{1,2}}{_STRONG}|{_STRONG}[ \t]{{1,2}}{_HAN}{{1,2}})"
+_SPACED = (
+    rf"(?:{_HAN}{{1,2}}[ \t]{{1,2}}{STRONG_SURNAME}|{STRONG_SURNAME}[ \t]{{1,2}}{_HAN}{{1,2}})"
+)
 _LATIN = r"(?:[A-Z]?[a-z]{3,10})(?![a-zA-Z0-9_.@\-])"
 # These can look like plausible names even in a speaker position. Keep the
 # distinctions local to weak conversational cues, never to explicit fields.
@@ -60,7 +62,7 @@ _NOT_NAME = re.compile(
 _TITLE = r"(?:先生|女士|太太|师傅|教授|技师|老师|医生|工程师|律师|经理)"
 _HAS_TITLE = re.compile(_TITLE)
 _TITLED = re.compile(
-    rf"(?:^|[ \t:;。!?,\n、(]|这边是|本人是|协助|申请人|送修人|借款人|车主姓名|同乘人|请问|请找|叫|是|给|请|让|由|在|一下|咨询|与|和|向|的|建议|包括|告知|通知|尊敬的|邀请|致|"
+    rf"(?:{NAME_BOUNDARIES}|\(|这边是|本人是|协助|申请人|送修人|借款人|车主姓名|同乘人|请问|请找|叫|是|给|请|让|由|在|一下|咨询|与|和|向|的|建议|包括|告知|通知|尊敬的|邀请|致|"
     rf"客户|用户|车主|驾驶员|接车人|顾问|联系人|来电人|患者|负责人|原告|被告|房东|承租方|出租方|租客|拜访了|签收|请转告|这位|谢谢|感谢|多谢)"
     rf"[ :=]{{0,3}}(?P<name>(?!谢谢|感谢|多谢){CONTACT_NAME}|{_ALIAS}|{_FAMILY})(?={_TITLE})"
 )
@@ -111,8 +113,8 @@ _ACCOMPANIED = re.compile(
     rf"(?P<name>{NAME_PATTERN}?|{_ALIAS})(?={_VERB}|过去|交流|谈|商量|为我|配合)"
 )
 _SPEECH = re.compile(
-    rf"(?:^|[ \t:;。!?,\n、]|负责人|客户|同事|技师|朋友|驾驶员|用户|经办人|申请人|接车人|房东|今天|昨天|刚刚|刚才|谢谢|感谢)"
-    rf"(?P<name>(?!谢谢|感谢){_STRONG}{_HAN}{{1,4}}?)(?={_REQUEST_VERB}|说(?!明)|打电话|打来|帮忙|来电|表示|通知我|发来|转达|告诉)"
+    rf"(?:{NAME_BOUNDARIES}|负责人|客户|同事|技师|朋友|驾驶员|用户|经办人|申请人|接车人|房东|今天|昨天|刚刚|刚才|谢谢|感谢)"
+    rf"(?P<name>(?!谢谢|感谢){STRONG_SURNAME}{_HAN}{{1,4}}?)(?={_REQUEST_VERB}|说(?!明)|打电话|打来|帮忙|来电|表示|通知我|发来|转达|告诉)"
 )
 # In a labelled field a syllable such as 来 or 会 can be the last
 # character of a name. Require the next separator, not just a verb cue.
@@ -152,7 +154,7 @@ _ENGLISH = re.compile(
 # Pair a human role with a concrete service action. A mere occurrence
 # of 车 or an unqualified reference to a street is not enough.
 _HANDOFF = re.compile(
-    rf"(?:^|[ \t:;。!?,\n、(]|这是|是|请问|交给|安排|由|客户|朋友|同事|司机|家属|联系人)"
+    rf"(?:{NAME_BOUNDARIES}|\(|这是|是|请问|交给|安排|由|客户|朋友|同事|司机|家属|联系人)"
     rf"(?P<name>{_NAMED})"
     rf"(?=住在|居住于|签收|代收|负责接车|代为取车|的车(?:辆|钥匙|牌|架号|子|{_END}))"
 )
@@ -173,7 +175,7 @@ _ADDRESSEE = rf"(?:{_NAMED}|{_TRANSLITERATED})"
 _MESSAGE = r"(?:(?:电子)?邮件|短信|微信|消息)"
 _ACTIVITY = rf"(?:{_MESSAGE}|邮箱|电话|手机|号码|联系方式|联络方式|生日|预约|会议|开会|会面|见面|回复|聊天记录)"
 _INTENT = re.compile(
-    rf"(?:^|[ \t:;。!?,\n、(]|给|回复|来自于?|发自|发送给|发给|向|与|跟|和|我有|任何|查询|一下|"
+    rf"(?:{NAME_BOUNDARIES}|\(|给|回复|来自于?|发自|发送给|发给|向|与|跟|和|我有|任何|查询|一下|"
     rf"有没有|查找|告诉我|显示|请问|帮我查|关于|收到|找到|打开|阅读|帮忙查|提醒我|安排|把|查看|看看|查查)"
     rf"[ \t]{{0,2}}(?P<name>{_ADDRESSEE})[ \t]{{0,2}}"
     rf"(?=的?(?:(?:最近|最新|新|未读|所有|下次|下一个)的?)?{_ACTIVITY}|"
@@ -185,9 +187,13 @@ _RECIPIENT = re.compile(
     rf"[ \t]{{0,2}}(?P<name>{_ADDRESSEE})(?={_END}|请|说|告诉|询问|关于|确认|重新|提醒)"
 )
 _SUBJECT = re.compile(
-    rf"(?:^|[ \t:;。!?,\n、])(?P<name>{_NAMED})"
+    rf"(?:{NAME_BOUNDARIES})(?P<name>{_NAMED})"
     rf"(?={_REQUEST_VERB}|你[把有在先看那要帮叫记好]|你(?:今天|明天|现在|方便|能否|今晚|下午|上午)|你的|负责|会提前|说|问[我他她您你]|来电|帮忙|表示|反馈|打来|转达|给我|告诉|通知我|发来|发了|昨天来|开车|要我|提醒|微信号|搬家|搬了|来接|这周|要去)"
 )
+
+
+def record_status(name):
+    return _RECORD_STATUS.search(name)
 
 
 def possible(name):
@@ -248,6 +254,7 @@ def _turns(view):
 _FORM_CUE = re.compile(r"人|户主|名字")
 _ROLE_CUE = re.compile(r"人|驾驶员|患者|户主|户[:=]")
 _HANDOFF_CUE = re.compile(r"[住收车]")
+_ENGLISH_CUE = re.compile(r"[A-Za-z]{2}")
 _SPACED_CUE = re.compile(rf"{_HAN}[ \t]{{1,2}}{_HAN}")
 _SPEECH_CUE = re.compile(r"说|来电|表示|通知我|发来|转达|告诉|打电话|打来|帮忙")
 
@@ -266,7 +273,7 @@ _LIST_CUE = re.compile(
 _CONJUNCTION = re.compile(r"[ \t]{0,2}(?:、|和|跟|与|及|或者?|以及)[ \t]{0,2}")
 _LIST_END = rf"(?:{_END}|都(?:可以|行|要|能|在)|到店|处理|取车|还车|负责|接车|签收|确认|一起|一组|同时|参加)"
 _LIST_MEMBER = re.compile(rf"(?P<name>{CONTACT_NAME})(?={_CONJUNCTION.pattern}|{_LIST_END})")
-_COLLEAGUE = rf"(?:{NAME_PATTERN}|{_STRONG}{_HAN}{{1,2}})"
+_COLLEAGUE = rf"(?:{NAME_PATTERN}|{STRONG_SURNAME}{_HAN}{{1,2}})"
 _HAS_JOIN = re.compile(r"[、和跟与及或]")
 _TOGETHER = re.compile(
     rf"(?:^|[ \t:;。!?,\n、])(?P<first>{_COLLEAGUE})[ \t]{{0,2}}(?:跟|和|与)[ \t]{{0,2}}"
@@ -274,12 +281,12 @@ _TOGETHER = re.compile(
 )
 
 
-def _lists(view):
-    for cue in _LIST_CUE.finditer(view):
+def listed_names(view, pattern, accept):
+    for cue in pattern.finditer(view):
         people = []
         pos = cue.end()
         while item := _LIST_MEMBER.match(view, pos):
-            if not possible(item["name"]):
+            if not accept(item["name"]):
                 break
             people.append(item.span("name"))
             join = _CONJUNCTION.match(view, item.end())
@@ -289,6 +296,10 @@ def _lists(view):
         if len(people) >= 2:
             for start, end in people:
                 yield start, end, "owner_name", "dialogue.speaker"
+
+
+def _lists(view):
+    yield from listed_names(view, _LIST_CUE, possible)
     if "一" in view or "同组" in view:
         for m in _TOGETHER.finditer(view):
             if possible(m["first"]) and possible(m["second"]):
@@ -297,9 +308,9 @@ def _lists(view):
 
 
 def _patterns(view):
+    """Avoid full name scans when a required role or verb is absent."""
     if _ROSTER_CUE.search(view):
         yield _ROSTER
-    """Avoid full name scans when a required role or verb is absent."""
     if _HAS_INTENT.search(view):
         yield _INTENT
         if "给" in view:
@@ -323,7 +334,8 @@ def _patterns(view):
         yield _SPEECH
     if (" " in view or "\t" in view) and _SPACED_CUE.search(view):
         yield _SALUTATION
-        yield _ENGLISH
+        if _ENGLISH_CUE.search(view):
+            yield _ENGLISH
 
 
 def matches(view):
@@ -331,12 +343,13 @@ def matches(view):
         yield from _lists(view)
     if ":" in view:
         yield from _turns(view)
+    padded = " " + view
     for pattern in _patterns(view):
-        for match in pattern.finditer(view):
+        for match in pattern.finditer(padded):
             name = match["name"]
-            if pattern is _RECORD and _RECORD_STATUS.search(name):
+            if pattern is _RECORD and record_status(name):
                 continue
             if possible(name) or (
                 pattern is _RECORD and _WEEKDAY_NAME.fullmatch(name) and name[-1] not in _SCHEDULE
             ):
-                yield *match.span("name"), "owner_name", "dialogue.speaker"
+                yield *original_span(match, "name"), "owner_name", "dialogue.speaker"

@@ -566,12 +566,16 @@ export function evaluationPage(status, home) {
         return;
       }
       if (!other.some((r) => r.id === prior)) {
-        // A dialogue comparison needs scores recorded with the same annotation
-        // diagnostics. Prefer that pair, and keep all historical runs selectable.
-        const contextRun =
-          s.counts.notes && run.profile === "current" && run.strategy === data.profiles.text.current
-            ? other.find((r) => r.profile === "context" && r.version.source === run.version.source)
-            : null;
+        // Older releases stored the previous dialogue strategy as "current".
+        // Match its recorded name before falling back to a different baseline.
+        const text = data.profiles.text;
+        let previous;
+        if (s.counts.notes && run.profile === "current" && run.strategy === text.current) {
+          previous =
+            other.find((r) => r.profile === "dialogue" && r.version.source === run.version.source) ||
+            other.find((r) => r.strategy === text.dialogue) ||
+            other.find((r) => r.profile === "context" && r.version.source === run.version.source);
+        }
         const changed = other.filter(
           (r) =>
             r.version.source !== run.version.source ||
@@ -579,7 +583,7 @@ export function evaluationPage(status, home) {
             r.version.policy !== run.version.policy,
         );
         prior = (
-          contextRun ||
+          previous ||
           changed.find((r) => r.profile === run.profile && r.strategy === run.strategy) ||
           changed[0] ||
           other.find((r) => r.profile !== run.profile) ||

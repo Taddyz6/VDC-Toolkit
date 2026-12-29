@@ -9,7 +9,7 @@ from ..policy import evaluate
 from ..service.benchmark import EXACT
 from ..service.catalog import LABELS
 from ..service.classify import classify
-from ..service.patterns import CONTEXTUAL
+from ..service.patterns import CONTEXTUAL, CURRENT_DIALOGUE
 from ..service.preflight import column_issue, value_signals
 from ..service.redact import folded_view, redact
 from .datasets import PROTECTED
@@ -254,7 +254,8 @@ def text_score(records, profile, progress):
         "reference": "standard",
         "extended": "cn_extended",
         "context": "cn_context",
-        "current": "cn_dialogue",
+        "dialogue": "cn_dialogue",
+        "current": CURRENT_DIALOGUE,
     }[profile]
     score = Score()
     fields = records["fields"]

@@ -7,7 +7,9 @@ Patterns operate on a one-code-point-per-character folded view of the note.
 import re
 from collections.abc import Iterator
 
-CONTEXTUAL = ("cn_context", "cn_dialogue")
+CURRENT_DIALOGUE = "cn_dialogue_v2"
+DIALOGUES = ("cn_dialogue", CURRENT_DIALOGUE)
+CONTEXTUAL = ("cn_context", *DIALOGUES)
 PROFILES = ("standard", "cn_extended", *CONTEXTUAL)
 VERSION = re.compile(
     r"(?:版本(?:号)?|固件|软件|(?<![a-z0-9_])(?:version|build|v))\s*[:=]?\s*$",
@@ -103,28 +105,63 @@ def whole_value(view: str) -> set[str]:
 
 
 _LETTER = re.compile("[a-zA-Z]")
+MOBILE_PREFIX = re.compile(r"1[3-9]")
+_WIDE_SEPARATOR = re.compile(r"·|[ .-]{2}")
+_VIN_CHARS = re.compile(r"[A-Za-z0-9]{17}")
+
+
+def possible_vin(view: str) -> bool:
+    """Also accept all-numeric VINs. Separated VINs use a separate labelled rule."""
+    return len(view) >= 17 and _VIN_CHARS.search(view) is not None
+
+
+def possible_vin_label(view: str) -> bool:
+    return "车架号" in view or "车辆识别" in view or "v" in view or "V" in view
 
 
 def matches(view: str, profile: str) -> Iterator[tuple[int, int, str, str]]:
     if profile not in PROFILES:
         raise ValueError("未知备注处理规则。")
-    # Each supported phone starts with/includes 0 or 1, as do the century
-    # markers 19 and 20 in ID cards. Plates and email suffixes require a letter.
-    phone_or_id = "0" in view or "1" in view
-    letters = _LETTER.search(view)
-    if not phone_or_id and not letters and len(view) < 17:
+    # Guard only by characters required by the actual pattern. The independent
+    # residual checks also handle numbers with unsupported separators.
+    if len(view) < 6:
         return
+    mobile = len(view) >= 11 and "1" in view and MOBILE_PREFIX.search(view)
+    zero = "0" in view
+    if not (mobile or zero or _LETTER.search(view) or len(view) >= 17):
+        return
+    simple_phones = []
     for rule, label, pattern in BASIC + (EXTENDED if profile != "standard" else ()):
-        if (label in ("phone", "id_card") and not phone_or_id) or (
-            label == "vin" and len(view) < 17
+        if pattern is PHONE or pattern is _MOBILE:
+            if not mobile:
+                continue
+            # Both rules accept the same spans unless wider gaps occur.
+            # Preserve the two rule IDs and original emission order.
+            if pattern is _MOBILE and not _WIDE_SEPARATOR.search(view):
+                for start, end in simple_phones:
+                    yield start, end, label, rule
+                continue
+        elif (
+            (pattern is LANDLINE and not zero)
+            or (pattern is _AREA_NUMBER and not (zero and "(" in view))
+            or (pattern is VIN and not possible_vin(view))
+            or (pattern is _GROUPED_VIN and not possible_vin_label(view))
+            or (pattern is _EMAIL and "@" not in view)
+            or (pattern is _ID and not ("19" in view or "20" in view))
         ):
             continue
-        if (label in ("email", "plate") and not letters) or (pattern is _EMAIL and "@" not in view):
-            continue
-        for match in pattern.finditer(view):
+        # PHONE permits an arbitrary gap after 86. Start at the first
+        # mobile prefix only when no earlier country code is possible.
+        # Keep the original string for lookbehind and source positions.
+        start_at = 0
+        if (pattern is PHONE or pattern is _MOBILE) and view.find("86", 0, mobile.start()) < 0:
+            start_at = mobile.start()
+        for match in pattern.finditer(view, start_at):
             if label in ("vin", "phone") and VERSION.search(
                 view[max(0, match.start() - 40) : match.start()]
             ):
                 continue
             start, end = match.span("value") if pattern is _GROUPED_VIN else match.span()
+            if pattern is PHONE:
+                simple_phones.append((start, end))
             yield start, end, label, rule

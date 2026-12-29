@@ -12,6 +12,7 @@ from ..grading.task import configure
 from ..media.contract import FORMATS
 from ..service import protection
 from ..service.classify import classify
+from ..service.patterns import CURRENT_DIALOGUE
 from ..service.preflight import analyze_tables, inspect_job
 from ..service.schema import ALLOW, NECESSITY, OPTIONAL_INPUT, OPTIONAL_OUTPUT, PRIVATE
 from ..service.scope import layout_for
@@ -185,7 +186,7 @@ def _prepare_service(config, files):
         "purpose": "restart_reproduction",
         "internal": {"orders_only": empty, "omit": sorted(excluded)},
         "comments": comments,
-        "note_profile": "cn_dialogue",
+        "note_profile": CURRENT_DIALOGUE,
     }
     if strategy:
         protection.validate(strategy, excluded)

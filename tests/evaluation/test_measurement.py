@@ -289,6 +289,21 @@ class Metrics(unittest.TestCase):
         observed = score({"notes": [row(expect="observe")]})
         self.assertEqual(observed["details"]["overmask"]["rows"], 0)
 
+    def test_current_resolves_device_commands_and_keeps_legacy_results_reproducible(self):
+        records = {
+            "notes": [
+                row(text="小度请给我煮一杯咖啡。", spans=[], expect="keep"),
+                row(text="客户欧丽请说话。", spans=[[2, 4, "owner_name"]]),
+            ]
+        }
+        latest = score(records)
+        self.assertEqual(latest["details"]["overmask"]["affected"], 0)
+        self.assertEqual(latest["metrics"]["redaction"]["count"], 1)
+        self.assertEqual(latest["metrics"]["keep"]["count"], 1)
+        prior = score(records, "dialogue")
+        self.assertEqual(prior["details"]["overmask"]["affected"], 1)
+        self.assertEqual(prior["metrics"]["redaction"]["count"], 1)
+
     def test_real_structured_runs_have_same_input_and_fresh_aliases(self):
         inputs = []
         for current in (False, True):

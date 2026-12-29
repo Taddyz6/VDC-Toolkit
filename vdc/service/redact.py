@@ -47,6 +47,8 @@ _ATTRIBUTES = f"{_CONTACT}|{_ADDRESS}|{patterns.EMAIL_LABEL}|{patterns.PLATE_LAB
 _NAME = rf"{_NAME}(?!的?[ \t]*(?:{_ATTRIBUTES}))"
 _SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+|[为是][ \t]*)"
 _OWNER = re.compile(_NAME)
+# Necessary substrings shared by all owner and destination labels above.
+_FIELD_CUE = re.compile(r"姓名|联系人|车主|送修人|地址|车点|车地点|上门地点")
 _FIELDS = re.compile(rf"(?P<address>{_ADDRESS}){_SEP}|(?P<owner_name>{_NAME}){_SEP}")
 _BREAK = re.compile(rf"[,。;!?、\r\n]|(?:{_NAME}|{_CONTACT}|{_ADDRESS}){_SEP}")
 _NARRATIVE = re.compile(r"车机|重启|故障|升级|回访|复查|断电|导航|反馈|黑屏|报错|版本")
@@ -56,6 +58,7 @@ _NAME_HINT = re.compile(
 _ADDRESS_HINT = re.compile(
     r"(?:街道|小区|大道|[路街巷弄])\s*[0-9一二三四五六七八九十]+\s*[号栋幢楼室]"
 )
+_PHONE_DIGITS = re.compile(r"\d{10}")
 _PHONE_GAPS = re.compile(r"[\s.()·-]+")
 _TEL_HINT = re.compile(rf"{_CONTACT}{_SEP}(?P<value>[+(\d][\d\s.()·-]*)")
 _VIN_HINT = re.compile(
@@ -130,6 +133,8 @@ def _masked_question(text, view, field):
 
 
 def _tagged(view: str, text: str, conversational: bool):
+    if not _FIELD_CUE.search(view):
+        return
     for field in _FIELDS.finditer(view):
         start = field.end()
         if view.startswith("■", start) or (conversational and _masked_question(text, view, field)):
@@ -153,7 +158,13 @@ def _unsafe(text: str) -> bool:
 
 
 def _phone_matches(compact: str) -> Iterator[re.Match]:
+    if len(compact) < 10 or not _PHONE_DIGITS.search(compact):
+        return
     for pattern in (_PHONE, _LANDLINE):
+        if pattern is _PHONE and not patterns.MOBILE_PREFIX.search(compact):
+            continue
+        if pattern is _LANDLINE and "0" not in compact:
+            continue
         for match in pattern.finditer(compact):
             if not _VERSION.search(compact[max(0, match.start() - 40) : match.start()]):
                 yield match
@@ -193,8 +204,12 @@ def _format_residuals(text, view, hits):
         or (("0" in view or "1" in view) and any(_phone_matches(_PHONE_GAPS.sub("", view))))
     ):
         hits.add("phone")
-    if _VIN_HINT.search(view) or any(
-        not _VERSION.search(view[max(0, m.start() - 40) : m.start()]) for m in _VIN.finditer(view)
+    if (patterns.possible_vin_label(view) and _VIN_HINT.search(view)) or (
+        patterns.possible_vin(view)
+        and any(
+            not _VERSION.search(view[max(0, m.start() - 40) : m.start()])
+            for m in _VIN.finditer(view)
+        )
     ):
         hits.add("vin")
     hits.update(label for label, pattern in _REVIEW_HINTS.items() if pattern.search(view))
@@ -206,6 +221,8 @@ def _residuals(text, view, known):
         _format_residuals(text, view, hits)
     if _ADDRESS_HINT.search(view):
         hits.add("address")
+    if not _FIELD_CUE.search(view):
+        return hits
     if any(
         re.match(r"[\u3400-\u9fff]", view[m.end() :]) and not re.match(_SEP, view[m.end() :])
         for m in _OWNER.finditer(view)
@@ -311,15 +328,17 @@ def redact(
     direct = (
         [(*span, "known") for span in _known_spans(view, known)] + signals if known else signals
     )
-    tagged = list(_tagged(view, text, profile == "cn_dialogue"))
+    tagged = list(_tagged(view, text, profile in patterns.DIALOGUES))
     hints = list(chinese_context.matches(view, signals)) if contextual else []
     candidates = direct + hints + tagged
     methods = _winners(candidates)
     if hints and any(rule.startswith("context.") for rule in methods.values()):
         _render(text, view, known, _winners(direct + tagged), manual, False)
     output, spans = _render(text, view, known, methods, manual, contextual)
-    if profile == "cn_dialogue":
-        refined = dialogue.additions(view, signals, tagged, hints)
+    if profile in patterns.DIALOGUES:
+        refined = dialogue.additions(
+            view, signals, tagged, hints, extended=profile == patterns.CURRENT_DIALOGUE
+        )
         if refined is not None:
             updated = _winners(direct + refined)
             if updated != methods:

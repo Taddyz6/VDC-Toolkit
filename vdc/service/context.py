@@ -14,8 +14,43 @@ _SURNAME = (
 )
 _NAME = rf"(?:[{_SURNAME}]|欧阳|诸葛|上官|司马|东方|夏侯)[\u3400-\u9fff]{{1,2}}"
 _BOUNDARY = r"(?:^|[,;:。!?\n、 \t])"
+# Use a single leading space as the start boundary for name scans. A
+# flat set of literal prefixes lets the regex engine skip unrelated text.
+# Return source coordinates immediately and never expose the padded string.
+NAME_BOUNDARIES = "|".join(re.escape(c) for c in ",;:。!?\n、 \t")
+_PERSON_ROLES = "|".join(
+    role + r"[ :=]{0,3}"
+    for role in [
+        "客户",
+        "车主",
+        "用户",
+        "联系人",
+        "收件人",
+        "寄件人",
+        "登记人",
+        "报修人",
+        "送修人",
+        "驾驶员",
+        "驾驶人",
+        "司机",
+        "请联系",
+        "经办人",
+        "患者",
+        "核实",
+        "交接给",
+        "移交给",
+        "转交给",
+    ]
+)
+
+
+def original_span(match, group):
+    start, end = match.span(group)
+    return start - 1, end - 1
+
+
 _PERSON = re.compile(
-    rf"(?:{_BOUNDARY}|(?:客户|车主|用户|联系人|收件人|寄件人|登记人|报修人|送修人|驾驶员|驾驶人|司机|请联系|经办人|患者|核实|交接给|移交给|转交给)[ :=]{{0,3}}|(?<=\))和)"
+    rf"(?:{NAME_BOUNDARIES}|{_PERSON_ROLES}|\)和)"
     rf"(?P<value>{_NAME})(?<!的)(?=[ \t]{{0,3}}(?:[,;。(\n]|$|的?(?:身份证|证件号|手机号|联系电话|联系方式|住址|户籍地址|车牌|名下车辆)|住在|完成实名|身份[,;]|同学的|将[^,。;]{{1,6}}交接给))"
 )
 _NO_NAME = re.compile(
@@ -26,17 +61,18 @@ _NO_NAME = re.compile(
 # Conversational fragments need an independent, nearby contact/vehicle match.
 _TITLE = r"(?:先生|女士|师傅|老师|经理|工程师|技师|同学)"
 _CONTACT_CUE = r"(?:手机|电话|号码?|邮箱|邮件|车牌|身份证|证件|住址|姓名|微信|联系方式|联系号码)"
-_ACTION = r"(?:联系人|请联系|联系(?!方式)|找|回访|致电|打给|寄给|发给|转交给|交给|给|询问|问了|问一下|确认一下|核实一下|帮|通知|转告|接听人|回访人|收件人|收货人|来电人|驾驶员|车主|司机|叫|名字|姓名|技师|顾问|微信加|加微信)"
+_ACTION_WORDS = r"联系人|请联系|联系(?!方式)|找|回访|致电|打给|寄给|发给|转交给|交给|给|询问|问了|问一下|确认一下|核实一下|帮|通知|转告|接听人|回访人|收件人|收货人|来电人|驾驶员|车主|司机|叫|名字|姓名|技师|顾问|微信加|加微信"
+_ACTION = rf"(?:{_ACTION_WORDS})"
 _HAS_TITLE = re.compile(_TITLE)
 _HUMAN = re.compile(
-    rf"(?:{_BOUNDARY}|尊敬的|您好|请问|{_ACTION})[ :=]{{0,2}}(?P<value>{_NAME})(?={_TITLE})"
+    rf"(?:{NAME_BOUNDARIES}|尊敬的|您好|请问|{_ACTION_WORDS})[ :=]{{0,2}}(?P<value>{_NAME})(?={_TITLE})"
 )
 _INTRO = re.compile(
     rf"(?:我叫|本人姓名|我的名字(?:是|叫)|我的姓名是|姓名(?:是|为)|名字叫)[ :=]{{0,3}}"
     rf"(?P<value>{_NAME})(?=[,;:。!?\n、 \t]|$)"
 )
 _SPOKEN = re.compile(
-    rf"(?:{_BOUNDARY}|(?<=[0-9])|{_ACTION}|我是|他是|她是|这是|那位|那个|就是|是)[ :=]{{0,3}}"
+    rf"(?:{NAME_BOUNDARIES}|0|1|2|3|4|5|6|7|8|9|{_ACTION_WORDS}|我是|他是|她是|这是|那位|那个|就是|是)[ :=]{{0,3}}"
     rf"(?P<value>{_NAME}?)(?=[^\u3400-\u9fff]|$|的?(?:{_CONTACT_CUE}|[0-9]|$)|打电话|发邮件|打这个|说[他她]|查一下)"
 )
 _EXCLUDE = re.compile(
@@ -55,17 +91,17 @@ def plausible_name(value):
     return not (_NO_NAME.search(value) or _EXCLUDE.fullmatch(value))
 
 
-def _spoken(view, found):
+def _spoken(view, padded, found):
     for pattern in (_HUMAN, _INTRO) if _HAS_TITLE.search(view) else (_INTRO,):
-        for m in pattern.finditer(view):
+        for m in pattern.finditer(padded):
             if plausible_name(m["value"]):
-                yield *m.span("value"), "owner_name", "context.owner_name"
+                yield *original_span(m, "value"), "owner_name", "context.owner_name"
     if not found:
         return
-    for m in _SPOKEN.finditer(view):
+    for m in _SPOKEN.finditer(padded):
         if not plausible_name(m["value"]):
             continue
-        a, b = m.span("value")
+        a, b = original_span(m, "value")
         left, right = view[max(0, a - 10) : a], view[b : b + 13]
         cue = re.search(_ACTION + r"[ :=]{0,3}$", left) or re.match(
             r"[ ,:]{0,3}(?:的?" + _CONTACT_CUE + r"|发邮件|打电话|打这个|说[他她]|查一下)", right
@@ -112,16 +148,18 @@ def needs_review(view):
 
 def matches(view, anchors):
     """Require another independently recognized entity near a candidate name."""
-    locations = [m.span("value") for m in _LOCATION.finditer(view)] if "号" in view else []
+    possible_location = "号" in view and ("市" in view or "省" in view or "自治区" in view)
+    locations = [m.span("value") for m in _LOCATION.finditer(view)] if possible_location else []
     for start, end in locations:
         yield start, end, "address", "context.address"
     found = [(i, j) for i, j, k, _ in anchors if k in {"plate", "phone", "id_card", "email", "vin"}]
     found.extend(locations)
-    yield from _spoken(view, found)
+    padded = " " + view
+    yield from _spoken(view, padded, found)
     if not found:
         return
-    for match in _PERSON.finditer(view):
-        start, end = match.span("value")
+    for match in _PERSON.finditer(padded):
+        start, end = original_span(match, "value")
         if not plausible_name(match["value"]):
             continue
         left = view[max(0, start - 10) : start]

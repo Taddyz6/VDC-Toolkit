@@ -7,7 +7,7 @@ Match a short grammatical link to a separate contact, role or destination.
 import re
 from bisect import bisect_left
 
-from . import speakers
+from . import speakers, utterance
 
 # Only the *matching* view of these cues is normalized. Every replacement
 # is 1:1, and all output and audit offsets still use the untouched source.
@@ -25,7 +25,9 @@ _VARIANTS = str.maketrans(
     "汤积学报险证编亲长"
     "系纪录记会议开队辆预参刚让载货检协询办于讯访间别销费验账银当轮驾连紧启码组志们对带随实调丽毕庞聂严钮阎骆显变台传动态档护结状周总团赶条听钟系板",
 )
+_SERVICE_VARIANTS = _VARIANTS | str.maketrans("奧歐愛診課繳兩帳審讓給", "奥欧爱诊课缴两账审让给")
 _HAS_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _VARIANTS) + "]")
+_HAS_SERVICE_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _SERVICE_VARIANTS) + "]")
 
 _ASCII = re.ASCII | re.IGNORECASE
 _HAN = r"[\u3400-\u9fff]"
@@ -111,14 +113,36 @@ _POSTAL_CUE = rf"(?:{_RESIDENT}|地址|寄到|寄至|寄往|送到|送至|收货
 # components with the block, but don't turn a seat or circuit into a place.
 _HAS_BLOCK = re.compile(r"[A-Za-z][ \t]{0,2}[座栋幢]")
 _LANDMARK = r"(?:街道|大道|大街|路|街|巷|弄|大厦|公寓|花园|广场|小区|园区|苑)"
+_NOT_COMPONENT = (
+    rf"(?!{_HAN}{{0,16}}(?:电路|回路|线路|道路|公路|通道|检查|检修|排查|路测|测试|座椅|住址|地址))"
+)
+_LETTERED = r"[A-Za-z][ \t]{0,2}(?:座(?!椅|舱|位|垫|套|架|圈)|栋|幢)"
 _BLOCK = re.compile(
     rf"(?:{_POSTAL_CUE}|交车点|交车地点|接车点|取车点|送车点|签收地点|(?:登记|户籍|所在|参保)地(?!址)|住所|"
     r"送往|搬到|我在|停在|约在|到了|抵达|前往|到|去)"
     rf"[ \t:=]{{0,3}}(?:均为|位于|是|为|在)?{_SPACE}"
-    rf"(?P<place>(?!{_HAN}{{0,16}}(?:电路|回路|线路|道路|公路|通道|检查|检修|排查|路测|测试|座椅|住址|地址))"
-    rf"{_HAN}{{1,16}}{_LANDMARK}[ \t]{{0,2}}[A-Za-z][ \t]{{0,2}}(?:座(?!椅|舱|位|垫|套|架|圈)|栋|幢)"
+    rf"(?P<place>{_NOT_COMPONENT}{_HAN}{{1,16}}{_LANDMARK}[ \t]{{0,2}}{_LETTERED}"
     rf"(?:{_BUILDING}){{0,4}}(?:{_HOUSE}(?:{_BUILDING}){{0,3}}|[0-9]{{3,6}}|[0-9]{{1,2}}-[0-9]{{2,5}})?)"
     rf"(?={_PLACE_END}|楼下|楼上|取车|还车|取件|签收|交车|见面|上门|送货|送件|送材料|已登记|已确认|已附)"
+)
+
+# Noisy dictation and transcribed forms: a road + tower letter is strong
+# evidence, but only in a destination phrase. Limit corrections to the cue,
+# keep compound towers together, and require a recognizable right boundary.
+_RECORDED_PLACE = (
+    rf"(?:{_POSTAL_CUE}|地点|场所|住所|房屋|住宅|公寓|宿舍|交车点|取车点|接车点|送车点|"
+    rf"登记地|参保地|所在地|户籍地|送往|搬到|我在|停在|约在|前往|到达|抵达|去|"
+    rf"址地|[住地][是为]址|地(?=[是为]{_HAN}{{1,6}}[市县区]))"
+)
+# A common 0/O transcription error in a six-position postal suffix.
+_POSTAL_DIGITS = r"(?![0-9]{0,4}[Oo][0-9]{0,4}[Oo])[0-9Oo]{6}"
+_RECORDED_BLOCK = re.compile(
+    rf"{_RECORDED_PLACE}(?!址)(?:[ ,]{{0,2}}{_HAN}{{0,6}}(?:写|填|记)(?:了|的是))?"
+    rf"[ \t:=]{{0,3}}(?:均为|位于|[是为在]{{1,2}})?{_SPACE}"
+    rf"(?P<place>(?:{_LETTERED}号楼)?{_NOT_COMPONENT}{_HAN}{{1,16}}{_LANDMARK}"
+    rf"[ \t]{{0,2}}{_LETTERED}(?:[ \t]{{0,2}}{_LETTERED})?号?"
+    rf"(?:(?!所属|所在){_HAN}{{1,6}}[市县区省]){{0,2}}(?:{_POSTAL_DIGITS})?)"
+    rf"(?={_PLACE_END}|所属|吗(?:$|[?,。!])|送(?:材料|资料|配件|车|件|传票|货|餐)|单元?(?:$|[。;]))"
 )
 
 # Some forms put the house number first or separate each unit with a comma.
@@ -139,16 +163,19 @@ _COMPONENT = re.compile(
 _DISTRICT = re.compile(rf",[ \t]{{0,3}}{_HAN}{{1,8}}(?:市|区|县|镇|乡){_PLACE_END}")
 
 
-def _blocks(view, contacts):
+def _blocks(view, contacts, extended):
     # The end of the search slice is also an address boundary. A formatted
     # phone (including its initial group of three digits) or email belongs
     # entirely to its own recognizer, even without a separator.
+    patterns = (_BLOCK, _RECORDED_BLOCK) if extended else (_BLOCK,)
     start = 0
     for i, j in contacts:
         if start < i:
-            yield from _BLOCK.finditer(view, start, i)
+            for rule in patterns:
+                yield from rule.finditer(view, start, i)
         start = max(start, j)
-    yield from _BLOCK.finditer(view, start)
+    for rule in patterns:
+        yield from rule.finditer(view, start)
 
 
 def _address(view, match):
@@ -199,7 +226,7 @@ _CONFIRM = re.compile(
 _NAMED_TITLE = re.compile(rf"(?P<name>{speakers.CONTACT_NAME})(?:先生|女士|师傅|老师)")
 
 
-def _refine_fields(view, tagged, extra, signals):
+def _refine_fields(view, tagged, extra, signals, extended):
     """Split '地址：…村17号 电话…' only with proof of both complete values.
 
     The field scanner otherwise absorbs the contact label. No known value,
@@ -230,6 +257,8 @@ def _refine_fields(view, tagged, extra, signals):
             ):
                 continue
         if label == "address" and i in addresses and addresses[i] < j:
+            if extended and view[addresses[i] : j] == "吗":
+                continue
             code = _POSTCODE.match(view, addresses[i])
             if code and code.end() == j and addresses.get(code.start("code")) == j:
                 continue
@@ -268,12 +297,15 @@ def _residence_hints(view, hints, fields, extra):
         yield span
 
 
-def additions(view, signals, tagged, hints):
+def additions(view, signals, tagged, hints, *, extended=False):
     """Refine only contextual suggestions after the previous policy has passed."""
-    if _HAS_VARIANT.search(view):
+    if extended:
+        if _HAS_SERVICE_VARIANT.search(view):
+            view = view.translate(_SERVICE_VARIANTS)
+    elif _HAS_VARIANT.search(view):
         view = view.translate(_VARIANTS)
-    extra = list(matches(view, signals))
-    fields = list(_refine_fields(view, tagged, extra, signals)) if tagged else tagged
+    extra = list(matches(view, signals, extended=extended))
+    fields = list(_refine_fields(view, tagged, extra, signals, extended)) if tagged else tagged
     filtered = speakers.filter_context(view, hints) if hints else hints
     if filtered and "居住地址" in view:
         filtered = list(_residence_hints(view, filtered, fields, extra))
@@ -288,7 +320,7 @@ def _person(m, key="name"):
         yield *m.span(key), "owner_name", "dialogue.owner_name"
 
 
-def matches(view, signals):
+def matches(view, signals, *, extended=False):
     """Yield extra candidates only. The caller separately verifies prior holds."""
     contacts = sorted({(i, j) for i, j, kind, _ in signals if kind in {"phone", "email"}})
 
@@ -313,7 +345,7 @@ def matches(view, signals):
                         yield from _person(m)
 
     if ("座" in view or "栋" in view or "幢" in view) and _HAS_BLOCK.search(view):
-        for m in _blocks(view, contacts):
+        for m in _blocks(view, contacts, extended):
             yield from _address(view, m)
     if _HAS_STREET.search(view):
         for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
@@ -321,7 +353,10 @@ def matches(view, signals):
                 continue
             for m in pattern.finditer(view):
                 yield from _address(view, m)
-    yield from speakers.matches(view)
+    if not extended or not utterance.device_command(view):
+        yield from speakers.matches(view)
+        if extended:
+            yield from utterance.references(view)
     if not contacts:
         return
     if "," in view or ";" in view:

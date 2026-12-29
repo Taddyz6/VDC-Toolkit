@@ -4,8 +4,10 @@ import unittest
 from pathlib import Path
 
 from vdc.files import csv_rows, read_job
+from vdc.service.preflight import inspect_job
 from vdc.workbench.intake import Upload, create, preflight
 from vdc.workbench.samples import EXAMPLE
+from vdc.workflow import run
 
 
 def sheet(body=EXAMPLE, name="uploads.csv"):
@@ -35,6 +37,34 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("model", plan["outputs"]["vehicles"])
         self.assertIn("remove", [x["action"] for x in plan["columns"]["orders"]])
         self.assertNotIn("ZZZ", str(plan))
+
+    def test_uploaded_notes_reach_the_same_rules_in_inspection_and_candidate(self):
+        body = (
+            "车架号,工单号,软件版本,备注\n"
+            "ZZZ90000000000001,O1,2.0,巡检人员青溪王，工号已核实。\n"
+            "ZZZ90000000000001,O2,2.0,欧丽请给我煮一杯咖啡。\n"
+            "ZZZ90000000000002,O3,2.0,办公地点位于星光路Ａ座Ｂ座，车机重启。\n"
+        )
+        src = self.source / "input"
+        src.mkdir()
+        job = create(src, self.id, service(), sheet(body.encode()))
+        self.assertEqual(read_job(job)[0]["note_profile"], "cn_dialogue_v2")
+        origin = (src / "orders.csv").read_bytes()
+        preview = inspect_job(job, notes=True)
+        self.assertEqual(preview["state"], "READY")
+        self.assertEqual(preview["notes"]["rules"]["dialogue.record"], 1)
+        engine = self.source / "work"
+        state = run(job, engine)
+        folder = engine / self.id / state["digest"]
+        result = (folder / "candidate/orders.csv").read_text()
+        self.assertIn("巡检人员[姓名]，工号已核实。", result)
+        self.assertIn("欧丽请给我煮一杯咖啡。", result)
+        self.assertIn("办公地点位于[地址]，车机重启。", result)
+        for value in ("青溪王", "星光路"):
+            self.assertNotIn(value, result)
+            self.assertNotIn(value, str(preview))
+            self.assertNotIn(value, (folder / "findings.jsonl").read_text())
+        self.assertEqual((src / "orders.csv").read_bytes(), origin)
 
     def test_flattened_order_with_multiple_events_and_empty_fault(self):
         header = "车架号,工单号,软件版本,故障码,相对秒数\n"

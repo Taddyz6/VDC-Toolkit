@@ -4,6 +4,7 @@ from collections import Counter
 
 from .. import workflow
 from ..files import TABLES, as_json, csv_bytes, csv_rows, sha
+from ..service.patterns import CURRENT_DIALOGUE
 from .score import Score
 
 
@@ -52,7 +53,7 @@ def score_tables(sample, current, root, progress):
         "recipient": "internal-review",
         "processing_authorized": True,
         "authorization_ref": "local-evaluation",
-        "note_profile": "cn_dialogue" if current else "standard",
+        "note_profile": CURRENT_DIALOGUE if current else "standard",
         "internal": {"orders_only": False, "omit": [], "strategy": strategy},
     }
     path = root / "job.json"

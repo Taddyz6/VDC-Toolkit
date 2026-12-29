@@ -610,6 +610,100 @@ class DialogueTests(unittest.TestCase):
         for note in ("Alice：门店尚未确认。", "Current：异常。\nCurrent：过流。"):
             self.assertEqual(dialogue(note), (note, {}))
 
+    def test_personal_form_fields_are_not_truncated_at_a_verb_like_character(self):
+        for label in ("持卡人", "户主", "名字", "報案人", "申请人", "报案人", "投保人"):
+            for sep in ("：", ": ", "\t", " "):
+                with self.subTest(label=label, sep=sep):
+                    self.check(
+                        label + sep + "李小来；已通知。", label + sep + "[姓名]；已通知。", "李小来"
+                    )
+        self.check(
+            "驾驶记录：报案人：张小甲，事故时间待查。",
+            "驾驶记录：报案人：[姓名]，事故时间待查。",
+            "张小甲",
+        )
+        self.check(
+            "张小甲乙，手机号已改为" + PHONE + "。",
+            "[姓名]，手机号已改为[电话]。",
+            "张小甲乙",
+            PHONE,
+        )
+        for t in (
+            "设备名字：高德。",
+            "变量名字：陈列。",
+            "报案人：未填写。",
+            "户主：已确认。",
+            "申请人：待核实。",
+            "持卡人：未知。",
+            "名字：长安。",
+            "电池模块，手机显示正常。",
+            "服务站，手机号码" + PHONE,
+        ):
+            with self.subTest(t=t):
+                self.assertEqual(dialogue(t)[0], t.replace(PHONE, "[电话]"))
+
+    def test_weekday_prefix_needs_independent_identity_context(self):
+        self.check("持卡人：周一宁，出生日期：待核。", "持卡人：[姓名]，出生日期：待核。", "周一宁")
+        self.check("申请人：周三甲，证件号码待核。", "申请人：[姓名]，证件号码待核。", "周三甲")
+        for t in (
+            "持卡人：周一来，出生日期待查。",
+            "请联系周一来取车。",
+            "申请人：周二，出生日期：待定。",
+            "同事周三来取车。",
+            "申请人：周一到，手机号待核。",
+            "预约在周五，周末取车。",
+        ):
+            with self.subTest(t=t):
+                self.assertEqual(dialogue(t), (t, {}))
+
+    def test_preposed_postal_code_and_traditional_road_components(self):
+        for value in (
+            "000 模擬市樣本路三段１２號之３",
+            "00001 測試縣樣本街３號５樓",
+            "000000 示例市東區試驗巷5號之8",
+            "000 示例街道9號",
+        ):
+            with self.subTest(value=value):
+                self.check(
+                    "報案人：陳小甲，住" + value + "，已記錄。",
+                    "報案人：[姓名]，住[地址]，已記錄。",
+                    "陳小甲",
+                    value,
+                )
+        self.assertEqual(dialogue("临时停住，000 样例街，等待拖车。")[1], {})
+
+    def test_split_rows_need_independent_evidence_before_trimming_address(self):
+        address = "演示市东区示例路23号"
+        cid = "990000199001010017"
+        for note, expected, targets in (
+            (
+                "通讯地址:" + address + " | 电话:" + PHONE,
+                "通讯地址:[地址] | 电话:[电话]",
+                (address, PHONE),
+            ),
+            (
+                "收货地址 " + address + "  身份证 " + cid,
+                "收货地址 [地址]  身份证 [证件号]",
+                (address, cid),
+            ),
+            (
+                "通讯地址\t" + address + "\t证件号 " + cid,
+                "通讯地址\t[地址]\t证件号 [证件号]",
+                (address, cid),
+            ),
+            (
+                "邮件地址：" + EMAIL + " | 户籍地址：" + address,
+                "邮件地址：[邮箱] | 户籍地址：[地址]",
+                (EMAIL, address),
+            ),
+            ("邮件地址：" + EMAIL, "邮件地址：[邮箱]", (EMAIL,)),
+        ):
+            with self.subTest(note=note):
+                self.check(note, expected, *targets)
+        self.assertEqual(dialogue("地址：" + address + "  身份证 信息不清")[0], "地址：[地址]")
+        self.assertEqual(dialogue("地址：" + address + " | 另一个门牌")[0], "地址：[地址]")
+        self.assertEqual(dialogue("邮件地址：" + EMAIL + " 还有其他部分")[0], "邮件地址：[地址]")
+
     def test_old_tasks_priority_manual_edits_and_holds(self):
         text = "cc一下陈小甲 邮箱是" + EMAIL
         self.assertIn("陈小甲", redact(text, {}, profile="cn_context")[0])

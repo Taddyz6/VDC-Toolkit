@@ -16,12 +16,12 @@ _VARIANTS = str.maketrans(
     "喬請車駛電話機聯絡郵遞發轉來達顧負責問簽師經維員戶說給寫這個與領"
     "內後無號樓棟區鎮縣鄉單層處鄰園門點東廣場項氣遲統計購約務廠幫見為"
     "時稱雲確認應還準備過續險業關塊訂棗蔣劍藝錢萬陸韓龔華溫優寧聞魯齊"
-    "湯積學",
+    "湯積學報險證編親長",
     "陈张刘黄赵吴孙杨郑邓谢冯苏许马叶简卢罗萧钟赖颜庄边邝蓝谭贾龙吕贺"
     "乔请车驶电话机联络邮递发转来达顾负责问签师经维员户说给写这个与领"
     "内后无号楼栋区镇县乡单层处邻园门点东广场项气迟统计购约务厂帮见为"
     "时称云确认应还准备过续险业关块订枣蒋剑艺钱万陆韩龚华温优宁闻鲁齐"
-    "汤积学",
+    "汤积学报险证编亲长",
 )
 _HAS_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _VARIANTS) + "]")
 
@@ -126,9 +126,25 @@ def _address(view, match):
     return i, end, "address", "dialogue.address"
 
 
+# A postal code can precede a street in a residence field. Mask it only
+# with a numbered destination and an explicit residence/delivery context.
+_POSTCODE_FIRST = re.compile(
+    rf"(?:{_POSTAL_CUE}|{_BOUNDARY}住)[ \t:=是为在]{{0,4}}"
+    rf"(?P<place>(?:[0-9]{{3}}|[0-9]{{5,6}})[ \t]{{1,3}}"
+    rf"{_ROAD}(?:{_SECTION})?(?:{_NUMBER}巷)?(?:{_NUMBER}弄)?{_HOUSE}{_TOWER}){_PLACE_END}"
+)
+_LEADING_CONTACT = re.compile(
+    rf"{_BOUNDARY}(?P<name>{speakers.CONTACT_NAME})[ \t]{{0,2}}[,;][ \t]{{0,2}}"
+    r"(?:手机号?|电话|联络电话|联系方式|邮箱)"
+)
 _CONTACT_NAME = re.compile(speakers.CONTACT_NAME)
 _DIRECT = re.compile(_SEPARATOR)
-_AFTER_PLACE = re.compile(r"[ \t]{1,4}(?:手机|电话|联系电话|邮箱)")
+_AFTER_PLACE = re.compile(r"[ \t]{1,4}(?:手机|电话|联系电话|邮箱|身份证|证件号)[ \t]{0,3}")
+_EMAIL_FIELD = re.compile(r"(?:电子)?邮件地址[ :=为是\t]{1,5}$")
+_NEXT_ADDRESS = re.compile(
+    r"[ \t]{0,3}\|[ \t]{0,3}(?:户籍|通讯|家庭|联系|收货|居住)?地址[ \t:=是为]{1,4}"
+)
+_NEXT_PHONE = re.compile(r"[ \t]{0,3}\|[ \t]{0,3}(?:联系电话|手机|电话)[ \t:=是为]{1,4}")
 
 
 # A field may consume a trailing question or a simple pickup instruction.
@@ -152,7 +168,10 @@ def _refine_fields(view, tagged, extra, signals):
     for i, j, kind, _ in extra:
         if kind == "address":
             addresses[i] = max(j, addresses.get(i, 0))
-    contacts = {(i, j) for i, j, kind, _ in signals if kind in {"phone", "email"}}
+    contacts = {(i, j) for i, j, kind, _ in signals if kind in {"phone", "email", "id_card"}}
+    phones = {i for i, _, kind, _ in signals if kind == "phone"}
+    mail = {i: j for i, j, kind, _ in signals if kind == "email"}
+    address_fields = {i for i, _, kind, _ in tagged if kind == "address"}
     for i, j, label, rule in tagged:
         # The base field scanner reads the first 是 as the separator.
         if (
@@ -161,9 +180,20 @@ def _refine_fields(view, tagged, extra, signals):
             and view[max(0, i - 1) : i + 2] == "是不是"
         ):
             continue
+        # 邮件地址 also matches the generic 地址 field. Split only an
+        # independently matched email followed by an actual new field.
+        if label == "address" and i in mail and _EMAIL_FIELD.search(view, max(0, i - 12), i):
+            field = _NEXT_ADDRESS.match(view, mail[i])
+            if mail[i] == j or (
+                field and mail[i] < j < field.end() and field.end() in address_fields
+            ):
+                continue
         if label == "address" and i in addresses and addresses[i] < j:
             match = _AFTER_PLACE.match(view, addresses[i], j)
             if match and (match.end(), j) in contacts:
+                continue
+            field = _NEXT_PHONE.match(view, addresses[i])
+            if field and j < field.end() and field.end() in phones:
                 continue
         if label == "address":
             suffix = _CONFIRM.search(view, i, j)
@@ -221,12 +251,18 @@ def matches(view, signals):
                         yield from _person(m)
 
     if any(ch in view for ch in ("路", "街", "道", "巷", "弄")):
-        for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST):
+        for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
             for m in pattern.finditer(view):
                 yield _address(view, m)
     yield from speakers.matches(view)
     if not contacts:
         return
+    for m in _LEADING_CONTACT.finditer(view):
+        pos = bisect_left(contacts, (m.end(),))
+        if pos < len(contacts):
+            gap = view[m.end() : contacts[pos][0]]
+            if len(gap) <= 16 and not re.search(r"[。!?;\n]", gap):
+                yield from _person(m)
     for m in _REQUEST.finditer(view):
         if followed_by_contact(m.end(), direct=True):
             yield from _person(m)

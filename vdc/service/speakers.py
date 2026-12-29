@@ -101,12 +101,23 @@ _SPEECH = re.compile(
     rf"(?:^|[ \t:;。!?,\n、]|负责人|客户|同事|技师|朋友|驾驶员|用户|经办人|申请人|接车人|房东)"
     rf"(?P<name>{_STRONG}{_HAN}{{1,4}}?)(?=说(?!明)|来电|表示|通知我|发来|转达|告诉)"
 )
+# In a labelled field a syllable such as 来 or 会 can be the last
+# character of a name. Require the next separator, not just a verb cue.
+_PERSON_FIELD = re.compile(
+    rf"(?:持卡人|户主|报案人|投保人|被保险人|申请人|委托人|收货人|签收人|驾驶人|"
+    rf"经办人|接车人|报修人|送修人|(?:^|[ \t:;。!?,\n、|]|客户|本人|我的)名字)"
+    rf"(?:[ \t:=]{{1,4}}|是|为)(?P<name>{CONTACT_NAME})(?=$|[ \t:;。!?,\n、|])"
+)
+# A third syllable after a weekday can be part of a real name. Only
+# consider it between two form fields, never in an appointment sentence.
+_WEEKDAY_NAME = re.compile(r"周[一二三四五六日][\u3400-\u9fff]")
+_SCHEDULE = frozenset("来去到回见早晚前后上下取送约还改开交办提领报收接走出")
 _RECORD = re.compile(
-    rf"(?:签收人|签字人|收货人|联系人|联络人|参保人|投保人|申请人|驾驶员|经办人|授权人|"
+    rf"(?:签收人|签字人|收货人|户主|持卡人|报案人|联系人|联络人|参保人|投保人|申请人|驾驶员|经办人|授权人|"
     rf"负责人|患者|对接人|收件人|寄件人|委托人|受托人|激活人|取车人|接车人|送修人)"
     rf"[ :=是为]{{0,3}}(?P<name>{_HAN}{{2,5}}|{_SPACED})"
     r"(?=[ \t]{0,3}[,;、][ \t]{0,3}(?:预留|个人|工作|紧急)?(?:联系)?"
-    r"(?:手机|电话|邮箱|住址|身份证|证件|性别|年龄|编号|员工号|员工工号|工单号|工号|住院号|授权|车牌|车架号))"
+    r"(?:手机|电话|邮箱|住址|身份证|证件|性别|年龄|出生日期|出生年月|编号|员工号|员工工号|工单号|工号|住院号|授权|车牌|车架号))"
 )
 _SALUTATION = re.compile(
     rf"(?:尊敬的|亲爱的|收件人|申请人|开发者|负责人|先生|女士|小姐|联系人)"
@@ -182,6 +193,7 @@ def matches(view):
         _HANDOFF,
         _GREETING,
         _INTRODUCED,
+        _PERSON_FIELD,
         _RECORD,
         _SPEECH,
         _SALUTATION,
@@ -200,5 +212,8 @@ def matches(view):
         if pattern is _TITLED and not _HAS_TITLE.search(view):
             continue
         for match in pattern.finditer(view):
-            if possible(match["name"]):
+            name = match["name"]
+            if possible(name) or (
+                pattern is _RECORD and _WEEKDAY_NAME.fullmatch(name) and name[-1] not in _SCHEDULE
+            ):
                 yield *match.span("name"), "owner_name", "dialogue.speaker"

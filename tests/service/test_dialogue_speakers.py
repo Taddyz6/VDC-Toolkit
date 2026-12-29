@@ -396,3 +396,16 @@ class SpeakerTests(DialogueCase):
         ):
             with self.subTest(msg=msg):
                 self.assertEqual(dialogue(msg), (msg, {}))
+
+    def test_report_headings_and_relationship_terms_do_not_identify_people(self):
+        for label in ("周报", "周報", "週報", "月报", "日报", "年報", "关系", "關係", "关系说明"):
+            with self.subTest(label=label):
+                text = label + "：已填写。"
+                self.assertEqual(dialogue(text), (text, {}))
+        for role in ("老板", "老闆", "店主", "師傅", "客服"):
+            with self.subTest(role=role):
+                text = role + "你好，想提前预约保养。"
+                self.assertEqual(dialogue(text), (text, {}))
+        self.check("周報：聯繫周小甲或關小乙。", "周報：聯繫[姓名]或[姓名]。", "周小甲", "關小乙")
+        self.check("周小甲：我在店里。", "[姓名]：我在店里。", "周小甲")
+        self.check("关小乙：您好。", "[姓名]：您好。", "关小乙")

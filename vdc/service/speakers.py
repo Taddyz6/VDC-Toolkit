@@ -27,6 +27,7 @@ _LATIN = r"(?:[A-Z]?[a-z]{3,10})(?![a-zA-Z0-9_.@\-])"
 # These can look like plausible names even in a speaker position. Keep the
 # distinctions local to weak conversational cues, never to explicit fields.
 _TERMS = """
+    日报 周报 月报 季报 年报 简报 报表 关系 老板 店主
     早班 晚班 夜班 白班 主持 付款人 收款人 记录人 安排 方位 水温 高速公路 雷达 特斯拉 迈凯伦 凯迪拉克 别克 奥迪 奥拓 斯柯达 后台 路程 车速 里程 胎压 机油 液温 冷媒 油温
     林肯 金龙 福特 江铃 长安 长城 金杯 阿里 阿里云 阿维塔 车友 车队 门店 工位 车间 地点
     马达 方向 方向灯 马力 车型 空挡 冷却 车载 路况 路口 路面 高速 高速路 高峰 高档 高端 高亮

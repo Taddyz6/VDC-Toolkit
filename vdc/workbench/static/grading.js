@@ -49,12 +49,7 @@ export function basisView(basis, caption, open = false) {
         rows.map((r) => [
           rowLabel(r),
           r.criterion,
-          el(
-            "div",
-            "",
-            r.observed,
-            r.explanation && r.state !== "unknown" ? el("p", "note", r.explanation) : null,
-          ),
+          el("div", "", r.observed, r.explanation ? el("p", "note", r.explanation) : null),
         ]),
         "grade-table",
       ),

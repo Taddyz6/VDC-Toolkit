@@ -115,6 +115,8 @@ export function fieldCheck(submit) {
       };
       box.append(choice.box);
     }
+    if (profile.strategy_effects?.length)
+      box.append(notice("脱敏策略影响预估", profile.strategy_effects.join(""), "amber"));
     box.append(details(profile));
     box.querySelector(".notice").scrollIntoView({ block: "nearest" });
   }

@@ -366,6 +366,10 @@ def amend(
         ):
             raise ValueError("只能移除本版仍保留的车型、备注或故障代号。")
         job["internal"]["omit"] = sorted(old.union(omit))
+        if "model" in omit and "strategy" in job["internal"]:
+            job["internal"]["strategy"].pop("model_min", None)
+            if not job["internal"]["strategy"]:
+                del job["internal"]["strategy"]
         # Automatic grading still needs all labels on the unmodified original.
         if "note" in omit and "auto_grade" not in job:
             job.pop("corrections", None)

@@ -56,6 +56,27 @@ function ledger(key, info, catalog, initial, dirty) {
   const complete = tick("已核实统计范围完整", initial?.complete);
   const traced = tick("已追溯原始批次并核实累计口径", initial?.traced);
   const cutoff = control("date", initial?.as_of);
+  const measures = catalog.other_measures?.[key];
+  const measure = measures ? select({ "": "按所需口径核实", ...measures }, initial?.measure || "") : null;
+  const unitHint = el("p", "muted", "其他口径只作线索。切换口径将清空本项的批次数值与核实勾选。");
+  if (measure) {
+    box.append(field("台账统计口径", measure), unitHint);
+    unitHint.hidden = !measure.value;
+    measure.onchange = () => {
+      // A number entered in kilometres or person-visits must never become a
+      // verified count just because the operator switched the drop-down back.
+      for (const node of list.querySelectorAll("input")) node.value = "";
+      traced.i.checked = complete.i.checked = false;
+      unitHint.hidden = !measure.value;
+      for (const label of list.querySelectorAll(".measure-name")) label.textContent = quantity();
+      dirty();
+    };
+  }
+  function quantity() {
+    return measure?.value
+      ? measures[measure.value]
+      : (kind === "union" ? "本批去重数" : "本批原始量") + "（" + info.unit + "）";
+  }
   if (yearly) box.append(field("年度统计截止日", cutoff));
   const list = el("div", "grade-batches");
   const rows = [];
@@ -87,10 +108,45 @@ function ledger(key, info, catalog, initial, dirty) {
       cell("fused", "已实际融合关联", "bool");
     } else if (kind === "links") {
       cell("associated", "有已确认的关联关系", "bool");
-      cell("result", key === "linked_person" ? "可据此识别个人" : "可据此推断所述信息", "bool");
+      const personal = key === "linked_person";
+      cell("result", personal ? "可据此识别个人" : "可据此推断所述信息", "bool");
+      const direct = grid.lastElementChild;
+      const mode = tick("由已核实的结果数推导", data.confirmed_results != null);
+      const count = control("int", data.confirmed_results);
+      const all = tick("本组已逐项查全", data.fully_checked === true);
+      const extra = el(
+        "div",
+        "grade-count",
+        field(personal ? "已证实可识别的人数" : "已证实可推断的结果数", count),
+        all.box,
+        el("p", "muted", "须先确认有关联。零结果且未查全时仍需补证，数量不计入年度人数。"),
+      );
+      const syncMode = () => {
+        direct.hidden = mode.i.checked;
+        extra.hidden = !mode.i.checked;
+      };
+      mode.i.onchange = () => {
+        count.value = direct.querySelector("select").value = "";
+        all.i.checked = false;
+        syncMode();
+        dirty();
+      };
+      syncMode();
+      grid.append(mode.box, extra);
+      const directResult = values.result;
+      values.result = () => (mode.i.checked ? undefined : directResult());
+      values.confirmed_results = () => {
+        if (!mode.i.checked) return undefined;
+        const n = read(count, "int");
+        if (n === null) throw Error("请填写已核实的结果数，或取消按数量推导。");
+        return n;
+      };
+      values.fully_checked = () => (mode.i.checked ? all.i.checked : undefined);
     } else {
       if (yearly) cell("on", "批次日期", "date");
-      cell("value", (kind === "union" ? "本批去重数" : "本批原始量") + "（" + info.unit + "）", info.type);
+      const valueNode = control(info.type, data.value);
+      values.value = () => read(valueNode, info.type);
+      grid.append(field(el("span", "measure-name", quantity()), valueNode));
       if (kind === "union" && rows.length) cell("overlap", "与前序并集重叠（" + info.unit + "）", "int");
     }
     const minus = button(
@@ -135,6 +191,7 @@ function ledger(key, info, catalog, initial, dirty) {
       const result = { complete: complete.i.checked };
       if (kind === "span") return { ...result, ...rows[0].read() };
       if (yearly) result.as_of = read(cutoff, "date");
+      if (measure?.value) result.measure = measure.value;
       if (kind === "source") result.traced = traced.i.checked;
       result.batches = rows.map((row) => row.read());
       return result;

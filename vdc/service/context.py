@@ -1,0 +1,151 @@
+"""Bounded Chinese service-note cues. Only used by the cn_context profile."""
+
+import re
+
+# A surname is only a plausibility check, not a standalone name recognizer.
+_SURNAME = (
+    "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻"
+    "柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳鲍史唐费薛雷贺倪汤滕殷"
+    "罗毕郝邬安常乐于傅皮卞齐康伍余元顾孟黄穆萧尹姚邵汪祁毛米贝明臧计伏成戴"
+    "宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱"
+    "高夏蔡田胡霍凌柯卢莫房缪丁邓单杭洪包诸崔吉龚程邢裴陆翁段焦侯刘龙"
+    "万石白廖谭易肖赖温文樊辛覃向乔武付查欧叶黎曾闫翟詹隋"
+    "聂甄阎卓冉邝宁关兰耿靳仇简谈游商解"
+)
+_NAME = rf"(?:[{_SURNAME}]|欧阳|诸葛|上官|司马|东方|夏侯)[\u3400-\u9fff]{{1,2}}"
+_BOUNDARY = r"(?:^|[,;:。!?\n、 \t])"
+_PERSON = re.compile(
+    rf"(?:{_BOUNDARY}|(?:客户|车主|用户|联系人|收件人|寄件人|登记人|报修人|送修人|驾驶员|驾驶人|司机|请联系|经办人|患者|核实|交接给|移交给|转交给)[ :=]{{0,3}}|(?<=\))和)"
+    rf"(?P<value>{_NAME})(?<!的)(?=[ \t]{{0,3}}(?:[,;。(\n]|$|的?(?:身份证|证件号|手机号|联系电话|联系方式|住址|户籍地址|车牌|名下车辆)|住在|完成实名|身份[,;]|同学的|将[^,。;]{{1,6}}交接给))"
+)
+_NO_NAME = re.compile(
+    r"先生|女士|同学|师傅|老师|经理|工单|登记|未填|联系|车主|电话|客户|系统|车辆|测试|工厂|公司|服务|故障|重启|车机|配件|版本|用户|提供|反馈|问题|维修|表示|高温|低温|冷车|蓝牙|方向盘|白屏|路测|回访|定位|配对|车灯|导航|充电|制动|电池|断开|空调|升级|加速|正常|异常|已知|待定"
+)
+# A bare family name at a word boundary is never sufficient. Clear
+# introductions and forms of address work without a second identifier.
+# Conversational fragments need an independent, nearby contact/vehicle match.
+_TITLE = r"(?:先生|女士|师傅|老师|经理|工程师|技师|同学)"
+_CONTACT_CUE = r"(?:手机|电话|号码?|邮箱|邮件|车牌|身份证|证件|住址|姓名|微信|联系方式|联系号码)"
+_ACTION = r"(?:联系人|请联系|联系(?!方式)|找|回访|致电|打给|寄给|发给|转交给|交给|给|询问|问了|问一下|确认一下|核实一下|帮|通知|转告|接听人|回访人|收件人|收货人|来电人|驾驶员|车主|司机|叫|名字|姓名|技师|顾问|微信加|加微信)"
+_HUMAN = re.compile(
+    rf"(?:{_BOUNDARY}|尊敬的|您好|请问|{_ACTION})[ :=]{{0,2}}(?P<value>{_NAME})(?={_TITLE})"
+)
+_INTRO = re.compile(
+    rf"(?:我叫|本人姓名|我的名字(?:是|叫)|我的姓名是|姓名(?:是|为)|名字叫)[ :=]{{0,3}}"
+    rf"(?P<value>{_NAME})(?=[,;:。!?\n、 \t]|$)"
+)
+_SPOKEN = re.compile(
+    rf"(?:{_BOUNDARY}|(?<=[0-9])|{_ACTION}|我是|他是|她是|这是|那位|那个|就是|是)[ :=]{{0,3}}"
+    rf"(?P<value>{_NAME}?)(?=[^\u3400-\u9fff]|$|的?(?:{_CONTACT_CUE}|[0-9]|$)|打电话|发邮件|打这个|说[他她]|查一下)"
+)
+_EXCLUDE = re.compile(
+    r"(?:吉利|江淮|金杯|马自达|宝马|大众|长安|长城|荣威|小鹏|理想|红旗|五菱|王朝|蓝屏|黑屏|白色|蓝色|高压|高频|高德|高架|高配|"
+    r"周[一二三四五六日末]|王者|关机|关闭|陆续|张贴|明天|明早|升级后|地址|收到|过来|绑定|填错|用户|名字|另外|麻烦|给我|一下|"
+    r"先生|女士|加我|再发|及时|来电|已修复|尚未|经销商|订单|门店|客服|技师|试驾|总成|处理|电话|车牌|尾号|还有|转给|已知|"
+    r"维修站|可以|支付|支持|系统|回电|联系|谢谢|方式|加油|花费|金属|单号|问题|配件|成品|常见|已知|登记|维修|温度|[^的]+的)"
+)
+
+
+def _spoken(view, found):
+    for pattern in (_HUMAN, _INTRO):
+        for m in pattern.finditer(view):
+            if not (_NO_NAME.search(m["value"]) or _EXCLUDE.fullmatch(m["value"])):
+                yield *m.span("value"), "owner_name", "context.owner_name"
+    if not found:
+        return
+    for m in _SPOKEN.finditer(view):
+        if _NO_NAME.search(m["value"]) or _EXCLUDE.fullmatch(m["value"]):
+            continue
+        a, b = m.span("value")
+        left, right = view[max(0, a - 10) : a], view[b : b + 13]
+        cue = re.search(_ACTION + r"[ :=]{0,3}$", left) or re.match(
+            r"[ ,:]{0,3}(?:的?" + _CONTACT_CUE + r"|发邮件|打电话|打这个|说[他她]|查一下)", right
+        )
+        for start, end in found:
+            if b <= start <= b + 32:
+                gap = view[b:start]
+            elif a - 28 <= end <= a:
+                gap = view[end:a]
+            else:
+                continue
+            if re.search(r"[。!?\n]", gap):
+                continue
+            if cue or re.fullmatch(r"[ ,:-]{0,3}(?:的|的号码?|是|就是)?[ ,:-]{0,3}", gap):
+                yield a, b, "owner_name", "context.owner_name"
+                break
+
+
+_LOCATION = re.compile(
+    rf"(?:{_BOUNDARY}(?![^,。;]{{0,10}}(?:居住地|住址|住在|住处|地址|交车点|送车点))|(?:居住地|住址|住在|住处|地址|交车点|送车点)[ :=为是]{{0,3}})"
+    r"(?P<value>[\u3400-\u9fff]{2,12}(?:省|市|自治区)[\u3400-\u9fff]{1,16}(?:区|县|市|镇)"
+    r"[\u3400-\u9fff0-9]{1,16}(?:路|街|大道|巷|弄)[0-9一二三四五六七八九十]{1,6}号"
+    r"(?:[A-Za-z0-9一二三四五六七八九十-]{1,8}(?:楼|栋|幢|单元|室|层)){0,4})"
+    r"(?=[ \t]{0,3}(?:$|[,。;!?、\r\n]))"
+)
+_CUE = re.compile(
+    r"(?:手机|电话|身份证|邮箱|车牌|姓名|证件号|联系人|联系方式|号牌|住址|户籍地址|地址|名下车辆)"
+)
+_ROLE = re.compile(
+    r"(?:客户|车主|用户|联系人|收件人|寄件人|登记人|报修人|送修人|驾驶员|驾驶人|司机|请联系|经办人|患者|核实|交接给|移交给|转交给)[ :=]{0,3}$"
+)
+
+
+_UNRESOLVED = re.compile(
+    r"(?:登记人|收件人|寄件人|收货人|回访人|报修人|来电人|驾驶员|送修人|客户姓名|经办人|我叫|本人姓名|我的名字(?:是|叫)|姓名(?:是|为)|名字叫)[ :=]{0,3}"
+    r"(?P<value>[\u3400-\u9fff·]{2,6})(?=[ \t]{0,3}(?:[,;。(\n]|$))"
+)
+
+
+def needs_review(view):
+    """After substitution, stop rather than release a possible unhandled name."""
+    return any(not _NO_NAME.search(m["value"]) for m in _UNRESOLVED.finditer(view))
+
+
+def matches(view, anchors):
+    """Require another independently recognized entity near a candidate name."""
+    locations = [m.span("value") for m in _LOCATION.finditer(view)]
+    for start, end in locations:
+        yield start, end, "address", "context.address"
+    found = [(i, j) for i, j, k, _ in anchors if k in {"plate", "phone", "id_card", "email", "vin"}]
+    found.extend(locations)
+    yield from _spoken(view, found)
+    if not found:
+        return
+    for match in _PERSON.finditer(view):
+        start, end = match.span("value")
+        if _NO_NAME.search(match["value"]) or _EXCLUDE.fullmatch(match["value"]):
+            continue
+        left = view[max(0, start - 10) : start]
+        right = view[end : end + 14]
+        if not (
+            _ROLE.search(left)
+            or _CUE.search(right)
+            or right.startswith(("(", "住在"))
+            or re.match(r"将[^,。;]{1,6}交接给", right)
+        ):
+            continue
+        if any(end <= i <= end + 32 and not re.search(r"[。!?\n]", view[end:i]) for i, _ in found):
+            yield start, end, "owner_name", "context.owner_name"
+
+
+# A labelled out-of-scope number is a review signal. No inference of
+# document validity, issuer, balance or identity is supported here.
+_NUMERIC = r"[ :=为是#]{0,5}(?:[A-Z0-9][ \t-]?){5,34}[A-Z0-9]"
+_DOCUMENT = re.compile(
+    r"(?:护照|港澳通行证|驾驶证|居住证|通行证|passport|driver[ '’s]*licen[sc]e)"
+    r"(?:号码?|编号|[ \t]+(?:no\.?|number))?" + _NUMERIC,
+    re.IGNORECASE | re.ASCII,
+)
+_PAYMENT = re.compile(
+    r"(?:银行卡|信用卡|储蓄卡|借记卡|开户账号|银行账户|银行账号|credit[ _-]*card|bank[ _-]*account)"
+    r"(?:号码?|编号|[ \t]+(?:no\.?|number))?" + _NUMERIC,
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def outside_scope(view):
+    return {
+        kind
+        for kind, pattern in (("other_document", _DOCUMENT), ("payment_account", _PAYMENT))
+        if pattern.search(view)
+    }

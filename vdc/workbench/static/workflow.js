@@ -354,6 +354,14 @@ function planned(t, ctx) {
         : null,
     ),
   );
+  if (p.strategy) {
+    const values = [];
+    if (p.strategy.version) values.push("软件版本保留至次版本");
+    if (p.strategy.model_min) values.push("关联车辆少于 " + p.strategy.model_min + " 辆的车型置空");
+    box.append(el("p", "note", "结构化列处理 · " + values.join("，") + "。备注另行核对。"));
+    if (p.strategy_effects?.length)
+      box.append(notice("脱敏策略影响预估", p.strategy_effects.join(""), "amber"));
+  }
   if (p.classification) box.append(classification(p.classification));
   if (p.population) box.append(scopeLine(p.population));
   if (t.history && !t.summary) box.append(historyView(t, ctx));
@@ -433,6 +441,19 @@ function planned(t, ctx) {
     );
     box.append(need);
     const cols = el("details", "fold", el("summary", "", "字段识别与处理动作"));
+    for (const f of p.receipt || [])
+      if (f.annotations) {
+        box.append(
+          el(
+            "p",
+            "note",
+            (f.key === "sheet" ? "合并工单" : label(f.key)) +
+              "第 " +
+              f.annotations.columns.join("、") +
+              " 列参考了来源字段注释。请核实来源定义。",
+          ),
+        );
+      }
     const positions = p.receipt?.find((item) => item.key === "sheet")?.positions;
     for (const k of ["orders", "vehicles", "faults"]) {
       const matrix = p.columns[k];
@@ -794,6 +815,18 @@ function failure(t, ctx) {
   const [head, body] = feedback[t.state];
   const block = el("div", "stack", notice(head, body, t.state === "INVALID" ? "red" : "amber"));
   for (const issue of t.plan.issues || []) block.append(el("p", "issue", issue));
+  if (t.plan.unsupported_notes?.length) {
+    const types = t.plan.unsupported_notes.map((k) =>
+      k === "other_document" ? "其他证件号码" : "支付或银行账号",
+    );
+    block.append(
+      el(
+        "p",
+        "note",
+        "疑似包含" + types.join("、") + "。当前规则不支持处理，请移除备注或核实来源后重新提交。",
+      ),
+    );
+  }
   if (t.plan.note_rows?.length)
     block.append(el("p", "muted", "需核对工单行号（最多 100 行）　" + t.plan.note_rows.join("、")));
   const actions = el("div", "row");

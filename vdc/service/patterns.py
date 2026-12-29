@@ -7,7 +7,7 @@ Patterns operate on a one-code-point-per-character folded view of the note.
 import re
 from collections.abc import Iterator
 
-PROFILES = ("standard", "cn_extended")
+PROFILES = ("standard", "cn_extended", "cn_context")
 VERSION = re.compile(
     r"(?:版本(?:号)?|固件|软件|(?<![a-z0-9_])(?:version|build|v))\s*[:=]?\s*$",
     re.IGNORECASE | re.ASCII,
@@ -104,7 +104,7 @@ def whole_value(view: str) -> set[str]:
 def matches(view: str, profile: str) -> Iterator[tuple[int, int, str, str]]:
     if profile not in PROFILES:
         raise ValueError("未知备注处理规则。")
-    for rule, label, pattern in BASIC + (EXTENDED if profile == "cn_extended" else ()):
+    for rule, label, pattern in BASIC + (EXTENDED if profile != "standard" else ()):
         for match in pattern.finditer(view):
             if label in ("vin", "phone") and VERSION.search(
                 view[max(0, match.start() - 40) : match.start()]

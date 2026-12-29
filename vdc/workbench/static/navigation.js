@@ -45,7 +45,9 @@ export function navigation() {
       menu.hidden = controls.hidden = false;
     },
     select(mode) {
-      const active = { create: "new", grading: "grade", alerts: "alerts", audit: "audit" }[mode] || "home";
+      const active =
+        { create: "new", grading: "grade", evaluation: "evaluate", alerts: "alerts", audit: "audit" }[mode] ||
+        "home";
       for (const button of $("navigation").children) {
         if (button.id === active) button.setAttribute("aria-current", "page");
         else button.removeAttribute("aria-current");

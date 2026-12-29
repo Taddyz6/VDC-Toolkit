@@ -148,7 +148,7 @@ def _score_frame(stats, objects, detections, masks, previous, tracks, fps, misse
     return streaks
 
 
-def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
+def evaluate(folder: Path, truth: Path, *, on_miss=None, on_frame=None) -> dict:
     """Read all four JSONL files in coverage order. Return aggregate metrics only."""
     paths = [folder / f"{name}.jsonl" for name in ("coverage", "findings", "actions")] + [truth]
     stats = {
@@ -212,6 +212,8 @@ def evaluate(folder: Path, truth: Path, *, on_miss=None) -> dict:
                 fps,
                 misses,
             )
+            if on_frame is not None:
+                on_frame(frames, frame, width, height, objects, masks, misses)
             if on_miss is not None and misses:
                 on_miss(asset, frame, misses)
             frames_with_fps += int(fps is not None)

@@ -21,10 +21,17 @@ class Classification(TypedDict):
 # Exact aliases. In particular, "vehicle_id" is not an alias for VIN.
 _AMBIGUOUS = "vehicle_key"
 _ALIASES = {
-    _AMBIGUOUS: ("vehicle_id", "车辆ID", "车辆编号", "车辆标识", "车辆标识符"),
+    _AMBIGUOUS: ("vehicle_id", "chassis_ref", "车辆ID", "车辆编号", "车辆标识", "车辆标识符"),
     "vin": (
         "VIN",
         "vin_code",
+        "Vehicle.VehicleIdentification.VIN",
+        "VIN码",
+        "VIN号",
+        "vin_no",
+        "chassis_number",
+        "chassis_no",
+        "底盘号",
         "vin_number",
         "vehicle_identification_number",
         "车架号",
@@ -35,6 +42,9 @@ _ALIASES = {
     ),
     "vehicle_id": (
         "internal_vehicle_id",
+        "dol_vehicle_id",
+        "车辆档案号",
+        "车辆内部ID",
         "vehicle_key",
         "内部车辆编号",
         "内部车辆ID",
@@ -46,6 +56,10 @@ _ALIASES = {
         "order_id",
         "ticket_id",
         "work_order_id",
+        "work_order_no",
+        "service_order_no",
+        "维修单号",
+        "工单流水号",
         "order_no",
         "ticket_no",
         "工单号",
@@ -68,6 +82,11 @@ _ALIASES = {
     "phone": (
         "phone",
         "phone_number",
+        "contact_mobile",
+        "contact_phone",
+        "callback_phone",
+        "联系人手机",
+        "回访手机号",
         "telephone",
         "tel",
         "mobile",
@@ -97,6 +116,10 @@ _ALIASES = {
     ),
     "plate": (
         "license_plate",
+        "Vehicle.VehicleIdentification.LicensePlate",
+        "license_plate_no",
+        "registration_plate",
+        "机动车号牌",
         "license_plate_number",
         "plate_number",
         "plate_no",
@@ -143,17 +166,28 @@ _ALIASES = {
         "notes",
         "remark",
         "remarks",
+        "memo",
+        "service_memo",
         "description",
         "备注",
         "工单备注",
         "故障描述",
         "故障现象",
     ),
-    "model": ("model", "vehicle_model", "car_model", "车型", "车辆型号"),
+    "model": (
+        "Vehicle.VehicleIdentification.Model",
+        "model",
+        "vehicle_model",
+        "car_model",
+        "车型",
+        "车辆型号",
+    ),
     "version": (
         "version",
         "software_version",
         "sw_version",
+        "ivi_software_version",
+        "车机系统版本",
         "sw_ver",
         "版本号",
         "软件版本",
@@ -164,6 +198,8 @@ _ALIASES = {
     "fault_code": (
         "fault_code",
         "dtc",
+        "dtc_code",
+        "诊断故障代码",
         "diagnostic_trouble_code",
         "故障码",
         "故障代码",
@@ -201,9 +237,33 @@ for _term in ("内部主键", "内部编号", "系统车号", "内部车辆标�
 _COMMENT_LABELS = {_normalize(a): label for a, label in _COMMENTS.items()}
 
 
+# Only strip documented source-system qualifiers, never arbitrary prefixes.
+_SOURCE = re.compile(r"^(?:dms|tsp|obd|crm|售后系统|车联网平台)[._:\s-]+", re.IGNORECASE)
+_SEMANTIC = {
+    "vehicleidentificationnumber(vin)": "vin",
+    "车辆识别代号(vin)": "vin",
+    "车架号(vin)": "vin",
+    "vin(车架号)": "vin",
+    "vin(车辆识别代号)": "vin",
+}
+_FRAGMENT = re.compile(
+    r"(?:vin|车架号|车辆识别代号|vehicle[\s_-]*id).{0,15}(?:[0-9]\s*[-_~至]\s*[0-9]|[前后末尾]\s*[\d一二三四五六七八九十两]+|截断|掩码|哈希|摘要|脱敏|hash|prefix|suffix|partial|masked|last[\s_-]*\d+)"
+    r"|(?:first|last|前|后|末|尾)\s*[\d一二三四五六七八九十两]+\s*(?:characters?|digits?|位)(?:\s+of)?(?:\s+(?:the|each vehicle's))?.{0,35}(?:vin|vehicle identification number|车架号|车辆识别代号)"
+    r"|(?:partial|hashed|masked|truncated|截断|脱敏)[\s_-]*(?:vin|车架号|车辆识别代号)",
+    re.IGNORECASE,
+)
+# Distinguish a column definition from the stated provenance of a derived attribute.
+_DERIVED = re.compile(
+    r"(?:as determined by decoding|decoded from|derived from)\s+(?:the\s+)?(?:vehicle identification number\s*)?(?:\(vin\)|vin)(?=\s*[.,;]?\s*$)"
+    r"|(?:由|根据)(?:VIN|车架号|车辆识别代号)(?:解析|推导|解码)(?:得到|得出|而来)?",
+    re.IGNORECASE,
+)
+
+
 def header_category(header: str) -> str | None:
     """Dictionary hint only. The neutral vehicle_key still needs disambiguation."""
-    return _HEADERS.get(_normalize(header))
+    key = _normalize(_SOURCE.sub("", unicodedata.normalize("NFKC", header)))
+    return _HEADERS.get(key) or _SEMANTIC.get(key)
 
 
 def _term_pattern(term: str) -> str:
@@ -230,6 +290,10 @@ _SECONDS = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 def is_vin_format(value: str) -> bool:
     """Check lexical form only. Market-specific validity is a separate decision."""
     return _VIN.fullmatch(value) is not None
+
+
+_MODEL_YEAR = re.compile(r"\bmodel[\s_-]*year\b|车型(?:年份|年款)|车辆年款", re.IGNORECASE)
+_YEAR_HEADER = {"modelyear", "车型年款", "车型年份", "车辆年款", "年款"}
 
 
 def _comment_labels(comment: str) -> set[str]:
@@ -293,7 +357,26 @@ def classify(
     if kind not in {"vehicles", "orders", "faults"}:
         return result(None, "未知表类型")
     name = header_category(header)
-    hints = _comment_labels(comment)
+    # Only allow exact paths in the supported VSS branches. For example a
+    # license-plate *lamp* signal may mention plates in its description.
+    path = _normalize(header)
+    if (
+        path.startswith(
+            (
+                "vehicle.vehicleidentification.",
+                "vehicle.body.lights.licenseplate",
+                "vehicle.diagnostics.dtc",
+            )
+        )
+        and not name
+    ):
+        return result(None, "车辆信号路径不在当前支持范围内，不能按局部词语或说明中的示例推断")
+    metadata = unicodedata.normalize("NFKC", header + "\n" + comment)
+    if _normalize(header) in _YEAR_HEADER or _MODEL_YEAR.search(metadata):
+        return result(None, "车型年份与车型、软件版本含义不同，需核对年份字段用途")
+    if _FRAGMENT.search(metadata):
+        return result(None, "截断或变换标识不能作为完整车辆键，需核实来源及关联条件")
+    hints = _comment_labels(_DERIVED.sub("", unicodedata.normalize("NFKC", comment)))
     if _UNCERTAIN.search(unicodedata.normalize("NFKC", comment)):
         return result(None, "注释包含否定或不确定表述")
     if name:
@@ -309,6 +392,8 @@ def classify(
             reason = "主表内部编号格式" if kind == "vehicles" else "唯一匹配主表键域"
             return result(label, reason)
     if not hints:
+        if values and all(is_vin_format(v) for v in values):
+            return result(None, "未匹配字段定义，样例符合 17 位车架号格式，不能仅凭长度判定")
         return result(None, "未匹配已知字段或注释")
     if len(hints) != 1:
         return result(None, "字段名与注释冲突或存在多个候选类别")
@@ -332,4 +417,6 @@ def classify(
         and any(v.upper() not in vin_keys for v in values)
     ):
         return result(None, "车辆识别代号与主表不一致")
+    if path.startswith("vehicle.vehicleidentification.") and name == label:
+        return result(label, "车辆信号规范（VSS）完整路径匹配")
     return result(label, "字段别名匹配" if name == label else "注释提供明确类别")

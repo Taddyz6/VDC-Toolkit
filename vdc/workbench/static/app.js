@@ -517,7 +517,7 @@ function online(ok, msg) {
   $("connection").hidden = ok;
   $("connection").textContent = msg || "";
   $("home").disabled = $("new").disabled = !ok;
-  $("grade").disabled = !ok;
+  $("grade").disabled = $("evaluate").disabled = !ok;
 }
 async function load(force = false) {
   if (loading && !force) return loading;
@@ -546,6 +546,7 @@ async function load(force = false) {
         $("identity").hidden = $("workspace").hidden = false;
         nav.show();
         $("new").hidden = !isApplicant();
+        $("evaluate").hidden = me.role !== "compliance";
         $("signin").hidden = true;
         if (isApplicant()) sampleCards();
         if (status.alerts) alerts.start();
@@ -722,6 +723,16 @@ function workspacePanel(name, panel) {
 }
 const alerts = alertController((panel) => workspacePanel("alerts", panel), home, caseLink);
 $("new").onclick = () => create();
+$("evaluate").onclick = async () => {
+  if (mode === "evaluation") return move();
+  const stamp = epoch;
+  try {
+    const { evaluationPage } = await import("./evaluation.js");
+    if (stamp === epoch) workspacePanel("evaluation", evaluationPage(ctx.status, home));
+  } catch (e) {
+    toast(errorText(e), true);
+  }
+};
 $("grade").onclick = () => {
   if (mode === "grading") return move();
   ++epoch;

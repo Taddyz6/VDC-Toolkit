@@ -36,6 +36,9 @@ ASSETS = {
     "/static/style.css": ("style.css", "text/css"),
     "/static/shell.css": ("shell.css", "text/css"),
     "/static/app.js": ("app.js", "text/javascript"),
+    "/static/evaluation.js": ("evaluation.js", "text/javascript"),
+    "/static/evaluation-results.js": ("evaluation-results.js", "text/javascript"),
+    "/static/evaluation.css": ("evaluation.css", "text/css"),
     "/static/navigation.js": ("navigation.js", "text/javascript"),
     "/static/ui.js": ("ui.js", "text/javascript"),
     "/static/intake.js": ("intake.js", "text/javascript"),
@@ -138,7 +141,7 @@ class Web:
         if (
             len(options) != 1
             or set(req.form) != {"config"}
-            or len(options[0]) > (4096 if fields_only else 128 * 1024)
+            or len(options[0]) > (48 * 1024 if fields_only else 128 * 1024)
         ):
             return error(400, "任务申请信息不完整或重复。")
         config = parse_json(options[0].encode("utf-8"))
@@ -188,6 +191,10 @@ class Web:
             return reply({"session": self.logins.enter(data)})
         session = req.headers.get("X-VDC-Session", "")
         user = self.logins.resolve(session)
+        if path == "/api/evaluation" or path.startswith("/api/evaluation/"):
+            from .evaluation_api import dispatch
+
+            return dispatch(self, req, user)
         if path in ("/api/scale-audit", "/api/scale-audit/report"):
             return self._scale_audit(req, user)
         if path == "/api/alerts":

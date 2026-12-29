@@ -249,6 +249,7 @@ async function test() {
       impact: require("./impact.cjs"),
       enterprise: require("./enterprise.cjs"),
       navigation: require("./navigation.cjs"),
+      evaluation: require("./evaluation.cjs"),
     };
     if (Object.hasOwn(scenarios, process.argv[6])) {
       const scenario = scenarios[process.argv[6]];
@@ -271,6 +272,7 @@ async function test() {
         root,
       });
       assert.deepEqual(failures, []);
+      await context.close();
       return;
     }
     for (const page of [business, compliance]) {
@@ -914,6 +916,7 @@ async function test() {
     await $("#identity").waitFor();
     assert.match(await $("#identity").textContent(), /biz02/);
     assert.deepEqual(failures, []);
+    await context.close();
     console.log("PASS logout · other two sessions unchanged");
   } catch (e) {
     if (p)

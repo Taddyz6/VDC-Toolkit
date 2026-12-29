@@ -127,7 +127,7 @@ def read_job(path: Path) -> tuple[dict, dict[str, bytes | Path]]:
     layout_for(job)
 
     if job.get("note_profile", "standard") not in PROFILES:
-        raise ValueError("备注处理规则仅支持 standard 和 cn_extended。")
+        raise ValueError("备注处理规则仅支持 standard、cn_extended 和 cn_context。")
     comments = job.get("comments", {})
     if not isinstance(comments, dict) or any(
         t not in TABLES

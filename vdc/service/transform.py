@@ -7,9 +7,10 @@ import unicodedata
 from collections import Counter
 
 from ..files import TABLES, csv_bytes, csv_rows
+from . import protection
 from .preflight import Inputs, note_corrections, private_values
 from .redact import redact, residuals
-from .schema import KEYS, PRIVATE, action_for
+from .schema import KEYS, PRIVATE
 
 PREFIX = {"vin": "V", "order_id": "W", "fault_id": "F"}
 CODES = re.compile(r"[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff._ /-]{0,63}")
@@ -129,7 +130,7 @@ def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, li
         for number, row in enumerate(data.tables[table], 1):
             excluded = table == "vehicles" and row["vin"] not in used
             for field, value in row.items():
-                action = action_for(table, field, data.layout)
+                action = data.action(table, field, row)
                 counts, spans, rules = {}, [], []
                 if excluded:
                     action = "exclude"
@@ -173,7 +174,7 @@ def transform(
         vehicles[vin] = alias(db, "vin", vin)
         vehicle = {"vehicle_alias": vehicles[vin]}
         if "model" in data.layout["vehicles"]:
-            vehicle["model"] = row.get("model", "")
+            vehicle["model"] = "" if row.get("model") in data.suppressed else row.get("model", "")
             _check_cell(vehicle["model"], "model", f"vehicles 数据行 {index}")
         output["vehicles"].append(vehicle)
 
@@ -185,7 +186,11 @@ def transform(
         token = alias(db, "order_id", key)
         orders[key] = (token, vin)
         _check_cell(row["version"], "version", where)
-        order = {"order_alias": token, "vehicle_alias": vehicles[vin], "version": row["version"]}
+        order = {
+            "order_alias": token,
+            "vehicle_alias": vehicles[vin],
+            "version": protection.version(row["version"], data.strategy),
+        }
         if "note" in data.layout["orders"]:
             known = private_values(data.master[vin], row)
             try:

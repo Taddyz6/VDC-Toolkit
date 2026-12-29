@@ -1,7 +1,7 @@
 """Combine independent, scoped fact sets without blending their thresholds."""
 
 from ..policy import encode_facts, evaluate, rule_hash
-from .aggregate import KINDS, MAX_BATCHES, derive
+from .aggregate import KINDS, MAX_BATCHES, OTHER_MEASURES, derive
 from .dictionary import BOOK, FIELDS, fields_for, lookup, reference
 from .explain import LIMITS, NAMES, markdown
 
@@ -57,6 +57,7 @@ def catalog():
         "families": groups,
         "fields": FIELDS,
         "derivations": KINDS,
+        "other_measures": OTHER_MEASURES,
         "max_batches": MAX_BATCHES,
         "max_cases": MAX_CASES,
     }

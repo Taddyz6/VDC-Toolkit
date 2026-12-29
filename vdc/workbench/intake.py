@@ -10,11 +10,12 @@ from ..grading.automatic import plan_for
 from ..grading.observations import media_profile
 from ..grading.task import configure
 from ..media.contract import FORMATS
+from ..service import protection
 from ..service.classify import classify
 from ..service.preflight import analyze_tables, inspect_job
 from ..service.schema import ALLOW, NECESSITY, OPTIONAL_INPUT, OPTIONAL_OUTPUT, PRIVATE
 from ..service.scope import layout_for
-from .fields import inspect_sheet
+from .fields import annotations, bind_annotations, inspect_sheet
 from .registration import public_scope, register
 from .samples import EXAMPLE, PAIR_DIGESTS
 
@@ -23,7 +24,7 @@ MAX_UPLOAD = 512 * MIB
 MAX_ROWS = 10000
 MAX_FRAMES = 18000
 MAX_IMAGES = 50
-FIELD_OPTIONS = {"contact", "omit", "vin_definition"}
+FIELD_OPTIONS = {"contact", "omit", "vin_definition", "strategy", "annotations"}
 ITEMS = {
     "product_test": {"image": "test_picture", "video": "test_video"},
     "perception": {"image": "camera_picture", "video": "camera_video"},
@@ -137,10 +138,13 @@ def _prepare_service(config, files):
         raise ValueError("仅可取消保留车型、备注和故障代号。")
     if len(set(omit)) != len(omit) or type(config.get("contact", False)) is not bool:
         raise ValueError("可选字段重复或字段说明无效。")
+    strategy = config.get("strategy", {})
+    protection.validate(strategy, omit)
     comments, empty, profile = {}, False, None
     if len(files) == 1 and files[0].field == "sheet" and not config.get("contact"):
         _, fields, rows = _table(files[0])
-        profile = inspect_sheet(fields, rows, files[0].receipt, config)
+        notes = annotations(config.get("annotations", {}), ["sheet"])
+        profile = inspect_sheet(fields, rows, files[0].receipt, config, notes.get("sheet"))
         if profile["issues"]:
             return None, {}, profile
         try:
@@ -152,9 +156,17 @@ def _prepare_service(config, files):
     elif len(files) == 3 and {f.field for f in files} == set(TABLES):
         if "vin_definition" in config:
             raise ValueError("标准三表须依据车辆主表核对车辆键，不能使用合并工单的 VIN 声明。")
-        tables = {f.field: _table(f)[0] for f in files}
+        comments = annotations(config.get("annotations", {}), TABLES)
         if config.get("contact"):
-            comments = {"orders": {"contact_col": "回访电话"}}
+            if "contact_col" in comments.get("orders", {}):
+                raise ValueError("回访电话列已提供注释，请勿重复指定。")
+            comments.setdefault("orders", {})["contact_col"] = "回访电话"
+        tables = {}
+        for f in files:
+            body, headers, _ = _table(f)
+            tables[f.field] = body
+            if config.get("annotations"):
+                bind_annotations(f.receipt, headers, comments.get(f.field, {}))
     else:
         raise ValueError("请上传单张合并工单，或分别提供车辆、工单和故障三张表。")
     # Never request an optional field absent from the supplied sheet.
@@ -162,7 +174,9 @@ def _prepare_service(config, files):
     for table, body in tables.items():
         headers, rows = csv_rows(body, table, allow_empty=empty and table == "faults")
         labels = {
-            classify(h, "", [r[i] for r in rows], kind=table)["label"]
+            classify(h, comments.get(table, {}).get(h, ""), [r[i] for r in rows], kind=table)[
+                "label"
+            ]
             for i, h in enumerate(headers)
         }
         if OPTIONAL_INPUT[table] not in labels:
@@ -171,8 +185,11 @@ def _prepare_service(config, files):
         "purpose": "restart_reproduction",
         "internal": {"orders_only": empty, "omit": sorted(excluded)},
         "comments": comments,
-        "note_profile": "cn_extended",
+        "note_profile": "cn_context",
     }
+    if strategy:
+        protection.validate(strategy, excluded)
+        job["internal"]["strategy"] = strategy
     return job, tables, profile
 
 
@@ -192,12 +209,15 @@ def inspect_fields(config: dict, files: list[Upload]) -> dict:
             job["comments"],
             layout_for(job),
             orders_only=job["internal"]["orders_only"],
+            strategy=job["internal"].get("strategy"),
         )
         if not profile:
             profile = {"columns": data.columns, "counts": counts}
         profile["issues"] = issues
         if not issues:
             profile["linked"] = len(set(data.order_vehicles.values()))
+            if data.strategy:
+                profile["strategy_effects"] = protection.effects(data)
     return _field_summary(profile)
 
 
@@ -333,10 +353,26 @@ def preflight(path, progress=None):
             "linked": report["linked_vehicles"],
             "columns": report["columns"],
             "outputs": layout,
+            **(
+                {
+                    "strategy": job["internal"]["strategy"],
+                    "strategy_effects": report.get("strategy_effects", []),
+                }
+                if job.get("internal", {}).get("strategy")
+                else {}
+            ),
             "necessity": {k: NECESSITY[k][1] for fields in layout.values() for k in fields},
             "issues": report["issues"][:30],
             "note_rows": preview.get("review_rows", [])[:100],
             "note_matches": len(preview.get("matches", [])),
+            "unsupported_notes": sorted(
+                {
+                    kind
+                    for entry in preview.get("review_signals", ())
+                    for kind in entry["classes"]
+                    if kind in ("other_document", "payment_account")
+                }
+            ),
             "rules": "rule_facts" in job,
         }
     from ..media.pipeline import _frames

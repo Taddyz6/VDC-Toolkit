@@ -22,7 +22,7 @@ module.exports = async function run({ entry, applicant, business, compliance, lo
   for (const [page, expected] of [
     [applicant, ["home", "new", "grade"]],
     [business, ["home", "grade"]],
-    [compliance, ["home", "grade", "alerts", "audit"]],
+    [compliance, ["home", "grade", "evaluate", "alerts", "audit"]],
   ]) {
     await page.locator("#desk[data-ready]").waitFor();
     const visible = () =>

@@ -1,5 +1,7 @@
 """Render and validate OPA's per-condition trace. No second policy evaluator."""
 
+from decimal import Decimal
+
 from .dictionary import (
     BOOK,
     FIELDS,
@@ -40,6 +42,24 @@ def actual(key, value):
     return field["label"] + " " + text
 
 
+def _context(mode, targets, facts):
+    """Describe the numerical comparison. The only decision is the OPA trace."""
+    details = []
+    for key, target in targets.items():
+        observed = facts.get(key)
+        if observed is None or target is True:
+            continue
+        delta = Decimal(str(observed)) - Decimal(str(target))
+        change = "恰好达到" if delta == 0 else "超过" if delta > 0 else "距"
+        text = FIELDS[key]["label"] + change + "触发值"
+        if delta:
+            text += ("还差 " if delta < 0 else " ") + f"{abs(delta):,f} " + FIELDS[key]["unit"]
+        details.append(text)
+    if len(targets) > 1:
+        details.append("任一项成立即可" if mode == "any" else "各项须同时成立")
+    return "，".join(details)
+
+
 def _row(code, name, group, facts, trace):
     title, mode, targets = BOOK["tests"][name]
     fields = list(targets)
@@ -69,6 +89,9 @@ def _row(code, name, group, facts, trace):
     elif any(facts.get(k) is None for k in fields):
         explanation = "已有一项成立" if value else "必要条件未满足"
         explanation += "，本条其余缺项不影响结果"
+    if not (gate and facts.get(gate) is False):
+        context = _context(mode, targets, facts)
+        explanation = "。".join(filter(None, (explanation, context)))
     return {
         "id": code,
         "title": title,

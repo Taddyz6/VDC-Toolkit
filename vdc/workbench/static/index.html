@@ -8,6 +8,7 @@
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/static/style.css" />
     <link rel="stylesheet" href="/static/shell.css" />
+    <link rel="stylesheet" href="/static/evaluation.css" />
     <script type="module" src="/static/app.js"></script>
   </head>
   <body>
@@ -89,6 +90,7 @@
               <button id="home" disabled>我的工作台</button>
               <button id="new" disabled hidden>新建任务</button>
               <button id="grade" disabled>数据分级</button>
+              <button id="evaluate" disabled hidden>效果评测</button>
               <button id="alerts" hidden>
                 规模预警 <span id="alert-count" role="status" aria-live="polite">…</span>
               </button>
@@ -137,6 +139,10 @@
       </form>
     </section>
     <main id="workspace" class="wrap" hidden>
+      <section class="ev-hero" aria-label="效果评测">
+        <h1>效果评测中心</h1>
+        <p>本机离线评测 · 标准样本、失败回查与版本对比</p>
+      </section>
       <section class="hero" aria-label="任务检索">
         <div class="hero-title">
           <h1>数据处理与复核</h1>

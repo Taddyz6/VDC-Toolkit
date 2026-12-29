@@ -41,6 +41,9 @@ export const names = {
   remove: "删除",
   redact: "敏感片段替换",
   retain: "原样保留",
+  generalize: "泛化至次版本",
+  suppress_rare: "按车辆数抑制低频车型",
+  suppress: "低频车型置空",
   review: "人工确认",
   no_match: "未命中",
   exclude: "不纳入",
@@ -332,8 +335,11 @@ export async function request(path, body, binary = false) {
   const opts = { headers: headers(), cache: "no-store", credentials: "omit", redirect: "error" };
   if (body) {
     opts.method = "POST";
-    opts.body = JSON.stringify(body);
-    opts.headers["Content-Type"] = "application/json";
+    if (body instanceof FormData) opts.body = body;
+    else {
+      opts.body = JSON.stringify(body);
+      opts.headers["Content-Type"] = "application/json";
+    }
   }
   const res = await fetch("/api/" + path, opts);
   if (!res.ok) {

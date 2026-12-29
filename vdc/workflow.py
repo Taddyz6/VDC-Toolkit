@@ -134,6 +134,8 @@ def _process(db, folder, job, sources, sums, opa, data, model, previous, initial
         if progress:
             progress("transform", 0)
         plan["note_profile"] = job.get("note_profile", "standard")
+        if data.strategy:
+            plan["strategy"] = data.strategy
         document(
             folder,
             "plan",

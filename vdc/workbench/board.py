@@ -62,6 +62,7 @@ class Board:
         self.closed = False
         self.lock = RLock()
         self.worker = Worker(models, opa, self._changes)
+        self.evaluations = None
         self.cards = {}
         self.history = history.History()
         self.alert_totals = monitor.Totals()
@@ -78,6 +79,16 @@ class Board:
             self.close()
             raise
 
+    def evaluation_center(self, fixtures):
+        from .evaluations import EvaluationCenter
+
+        with self.lock:
+            if self.closed:
+                raise Conflict("本机服务已停止。")
+            if self.evaluations is None:
+                self.evaluations = EvaluationCenter(self.root, self.worker, fixtures)
+            return self.evaluations
+
     def close(self):
         with self.lock:
             if self.closed:
@@ -85,7 +96,11 @@ class Board:
             self.closed = True
             for card in self.cards.values():
                 card.stop.set()
+        if self.evaluations:
+            self.evaluations.stop()
         self.worker.pool.shutdown(wait=True)
+        if self.evaluations:
+            self.evaluations.close()
         if self.reviews:
             self.reviews.close()
         self.owner.close()

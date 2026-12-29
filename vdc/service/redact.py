@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Iterator
 from itertools import pairwise
 
+from . import context as chinese_context
 from . import patterns
 
 _TOKENS = {
@@ -104,7 +105,10 @@ def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
 def _spans(view: str, known: dict[str, str], profile):
     for start, end, label in _known_spans(view, known):
         yield start, end, label, "known"
-    yield from patterns.matches(view, profile)
+    signals = list(patterns.matches(view, profile))
+    yield from signals
+    if profile == "cn_context":
+        yield from chinese_context.matches(view, signals)
     for field in _FIELDS.finditer(view):
         start = field.end()
         if view.startswith("■", start):
@@ -221,7 +225,20 @@ def redact(
     if _unsafe(text):
         raise ValueError(_REVIEW)
     view = folded_view(text)
+    if profile == "cn_context" and chinese_context.outside_scope(view):
+        raise ValueError("备注包含当前工单规则不支持的证件或支付账号，请移除该列或核对来源。")
     methods = _automatic_spans(view, known, profile)
+    contextual = [span for span, rule in methods.items() if rule.startswith("context.")]
+    if contextual:
+        # Context may add protection to a releasable note, but must never
+        # silently unlock a note the established recognizers would stop.
+        # Reuse the original decision on the unmodified input. An explicit
+        # reviewer correction for a suggested span still takes precedence.
+        redact(text, known, manual=manual, profile="cn_extended")
+        if manual:
+            for span in contextual:
+                if span in manual:
+                    del methods[span]
     spans = list(methods)
     if manual:
         # Additions may not disguise a malformed or unrecognized entity.
@@ -248,7 +265,9 @@ def redact(
             raise ValueError(_REVIEW)
     counts = Counter(label for _, _, label in spans)
     text = _replace(text, spans)
-    if residuals(text, known):
+    if residuals(text, known) or (
+        profile == "cn_context" and chinese_context.needs_review(folded_view(text))
+    ):
         raise ValueError(_REVIEW)
     if rules is not None:
         rules.extend(methods.get(span, "manual") for span in spans)

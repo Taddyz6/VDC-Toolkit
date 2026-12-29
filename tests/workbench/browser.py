@@ -18,9 +18,11 @@ from vdc.workbench.server import ALLOWED, QuietHandler, Web
 
 
 def main():
-    options = {"--navigation", "--impact", "--enterprise"}
+    options = {"--evaluation", "--navigation", "--impact", "--enterprise"}
     if sys.argv[1:] and (len(sys.argv) != 2 or sys.argv[1] not in options):
-        raise SystemExit("Expected --navigation, --impact, --enterprise, or no option")
+        raise SystemExit(
+            "Expected --evaluation, --navigation, --impact, --enterprise, or no option"
+        )
     scenario = sys.argv[1][2:] if sys.argv[1:] else "personal"
     fixtures = Path(os.environ.get("VDC_FIXTURES", ".tools/fixtures"))
     models = Path(os.environ.get("VDC_MODEL_DIR", DEFAULT_DIR))

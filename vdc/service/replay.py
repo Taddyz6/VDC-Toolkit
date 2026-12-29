@@ -4,6 +4,7 @@ import re
 from collections import Counter, defaultdict
 
 from ..files import TABLES, csv_rows, read_file
+from . import protection
 from .preflight import note_corrections, private_values
 from .redact import redact
 from .schema import OUTPUT
@@ -60,6 +61,10 @@ def _expected(db, data, notes):
                 elif key == "fault_alias":
                     event = source.get("fault_id")
                     row[key] = lookup.get(("fault_id", event)) if event else ""
+                elif key == "version":
+                    row[key] = protection.version(source[key], data.strategy)
+                elif key == "model" and source.get(key) in data.suppressed:
+                    row[key] = ""
                 elif key not in row:
                     row[key] = source.get(key, "")
             yield name, row

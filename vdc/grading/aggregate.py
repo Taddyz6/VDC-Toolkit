@@ -23,6 +23,19 @@ KINDS = {
     "days": "periods",
 }
 MAX_BATCHES = 100
+# Plausible, but non-equivalent, measures. The submitted number must not be
+# silently reinterpreted as a population, a vehicle union or original media.
+OTHER_MEASURES = {
+    "domestic_vehicles": {
+        "qualified": "获测试资质的车辆数",
+        "permits": "测试牌照数",
+        "rows": "业务记录条数",
+    },
+    "domestic_people": {"visits": "服务人次", "orders": "工单数"},
+    "outbound_ytd_people": {"visits": "服务人次", "orders": "工单数", "cars": "车辆数"},
+    "source_real_hours": {"distance": "测试里程（公里）", "clip": "剪辑后时长（小时）"},
+    "source_images": {"frames": "视频抽帧数", "copies": "副本图片张数"},
+}
 
 
 def _shape(data, allowed):
@@ -108,10 +121,18 @@ def _fusion(rows, complete):
 
 
 def _link(rows, complete):
-    positive = unknown = 0
+    positive = unknown = counted = 0
     for row in rows:
-        _shape(row, {"associated", "result"})
+        _shape(row, {"associated", "result", "confirmed_results", "fully_checked"})
         associated, result = _flag(row.get("associated")), _flag(row.get("result"))
+        # Count independently confirmed outcomes only, not common join keys.
+        # This evidence can establish a relationship, never a cumulative population.
+        count, checked = _number(row.get("confirmed_results")), _flag(row.get("fully_checked"))
+        if count is not None or checked is not None:
+            if result is not None or count is None or associated is not True:
+                raise ValueError("按结果数推导时需确认关联并填写核实数，勿同时指定判断结果。")
+            counted += 1
+            result = True if count > 0 else False if checked else None
         if result is True and associated is not True:
             raise ValueError("肯定推断须有已确认的关联范围，不能仅靠推测。")
         if associated is True and result is True:
@@ -120,6 +141,8 @@ def _link(rows, complete):
             unknown += 1
     value = True if positive else None if unknown or not complete else False
     reason = f"核对 {len(rows)} 组关联，已证实 {positive} 组，未核实 {unknown} 组。"
+    if counted:
+        reason += f"其中 {counted} 组按已核实结果数推导，零结果须逐组查全。各组数量不计入累计规模。"
     if not complete:
         reason += "关联范围尚不完整，不能据此排除风险。"
     return value, reason
@@ -182,6 +205,8 @@ def derive(key, data):
     if key == "over_one_month":
         return _months(data)
     allowed = {"batches", "complete"}
+    if key in OTHER_MEASURES:
+        allowed.add("measure")
     if key in MEDIA:
         allowed.add("traced")
     if key == "outbound_ytd_people":
@@ -198,5 +223,16 @@ def derive(key, data):
     if key in LINKS:
         return _link(rows, complete)
     if key in MEDIA:
-        return _source(key, rows, complete, data.get("traced"))
-    return _distinct(key, rows, complete, data.get("as_of"))
+        result = _source(key, rows, complete, data.get("traced"))
+    else:
+        result = _distinct(key, rows, complete, data.get("as_of"))
+    if "measure" in data:
+        code = data["measure"]
+        if not isinstance(code, str) or code not in OTHER_MEASURES[key]:
+            raise ValueError("台账来源口径不受支持。")
+        label = OTHER_MEASURES[key][code]
+        return (
+            None,
+            f"本批提供的是{label}，不能换算为{FIELDS[key]['label']}。请按所需口径补充原始台账。",
+        )
+    return result

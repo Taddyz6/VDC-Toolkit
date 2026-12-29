@@ -1,11 +1,13 @@
 """Shared read-only preflight for the inspect and run commands."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 from itertools import pairwise
 from pathlib import Path
 
 from ..files import TABLES, csv_rows, read_job, sha
+from . import context, protection
 from .classify import classify
 from .patterns import whole_value
 from .redact import Span, folded_view, redact, residuals
@@ -24,6 +26,18 @@ class Inputs:
     internal: dict[str, str]
     order_vehicles: dict[str, str]
     layout: dict[str, list[str]]
+
+    strategy: dict = field(default_factory=dict)
+
+    @cached_property
+    def suppressed(self):
+        return protection.suppressed(self.master, self.order_vehicles.values(), self.strategy)
+
+    def action(self, table, label, row=None):
+        rule = protection.action(label, action_for(table, label, self.layout), self.strategy)
+        if row is not None and rule == "suppress_rare":
+            return "suppress" if row[label] in self.suppressed else "retain"
+        return rule
 
     def vehicle(self, row: dict, where: str) -> str:
         vin, key = row.get("vin", ""), row.get("vehicle_id", "")
@@ -137,9 +151,7 @@ def _columns(name, headers, rows, notes, data):
             result["label"] = None
         yield {
             "column": i,
-            "action": action_for(name, result["label"], data.layout)
-            if result["label"]
-            else "review",
+            "action": data.action(name, result["label"]) if result["label"] else "review",
             "format_hits": formats,
             "master_hits": links,
             **result,
@@ -147,10 +159,11 @@ def _columns(name, headers, rows, notes, data):
 
 
 def analyze_tables(
-    files: dict[str, bytes], comments: dict, layout: dict, *, orders_only=False
+    files: dict[str, bytes], comments: dict, layout: dict, *, orders_only=False, strategy=None
 ) -> tuple[Inputs, list[str], dict[str, int]]:
     """Inspect every header. Don't use an invalid master to resolve foreign keys."""
-    data = Inputs({}, {}, {}, {}, {}, layout)
+    data = Inputs({}, {}, {}, {}, {}, layout, {} if strategy is None else strategy)
+    protection.validate(data.strategy)
     issues = []
     counts = {}
     for name in TABLES:
@@ -205,6 +218,9 @@ def analyze_tables(
     if not issues:
         try:
             data.resolve_orders()
+            if data.strategy:
+                for row in data.tables["orders"]:
+                    protection.version(row["version"], data.strategy)
         except ValueError as error:
             issues.append(str(error))
     return data, issues, counts
@@ -241,7 +257,11 @@ def _inspect_notes(data, job):
             )
         except ValueError:
             review.append(i)
-            signals.append({"row": i, "classes": sorted(residuals(row.get("note", ""), {}))})
+            raw = row.get("note", "")
+            classes = residuals(raw, {})
+            if profile == "cn_context":
+                classes.update(context.outside_scope(folded_view(raw)))
+            signals.append({"row": i, "classes": sorted(classes)})
             continue
         methods.update(rules)
         locations.extend(
@@ -266,12 +286,15 @@ def inspect_job(job_path: Path, *, notes=False, classify_batch=False) -> dict:
         job.get("comments", {}),
         layout_for(job),
         orders_only=job.get("internal", {}).get("orders_only", False),
+        strategy=job.get("internal", {}).get("strategy"),
     )
     details = {}
     linked = len(set(data.order_vehicles.values())) if not issues else None
     assessment = assess(job, sources.get(RECORD), data if not issues else None)
     details["scope"] = assessment
     issues.extend(assessment["issues"])
+    if not issues and data.strategy:
+        details["strategy_effects"] = protection.effects(data)
     if not issues and (notes or classify_batch):
         keep_notes = "note" in data.layout["orders"]
         preview = _inspect_notes(data, job) if classify_batch or keep_notes else None
@@ -317,14 +340,19 @@ def load_job_tables(sources: dict, job: dict) -> Inputs:
         job.get("comments", {}),
         layout=layout_for(job),
         orders_only=job.get("internal", {}).get("orders_only", False),
+        strategy=job.get("internal", {}).get("strategy"),
     )
 
 
 def load_tables(
-    files: dict[str, bytes], comments: dict, *, layout=None, orders_only=False
+    files: dict[str, bytes], comments: dict, *, layout=None, orders_only=False, strategy=None
 ) -> Inputs:
     data, issues, _ = analyze_tables(
-        files, comments, OUTPUT if layout is None else layout, orders_only=orders_only
+        files,
+        comments,
+        OUTPUT if layout is None else layout,
+        orders_only=orders_only,
+        strategy=strategy,
     )
     if issues:
         raise ValueError(issues[0])

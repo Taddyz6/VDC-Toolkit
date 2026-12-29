@@ -114,6 +114,14 @@ def _history(meta):
 
 
 def _service(plan, evidence):
+    from ..service.protection import describe
+
+    if plan.get("strategy"):
+        yield describe(plan["strategy"]) + "。策略仅适用于结构化列，备注另按文本规则检查。"
+        for line in plan.get("strategy_effects", []):
+            yield ""
+            yield "预检影响估算　" + line
+        yield ""
     tables = evidence["tables"]
     yield "| 标准表 | 确认列数 | 实际列数 | 实际行数 | 输出字段 |"
     yield "| --- | ---: | ---: | ---: | --- |"
@@ -134,6 +142,14 @@ def _service(plan, evidence):
     yield "## 字段分类与处理依据"
     yield ""
     for file in plan.get("receipt", []):
+        if annotations := file.get("annotations"):
+            name = TABLE_NAMES.get(file["key"], "合并工单")
+            yield (
+                f"{name}第 "
+                + "、".join(map(str, annotations["columns"]))
+                + " 列使用了来源字段注释。"
+            )
+            yield ""
         if definition := file.get("vin_definition"):
             yield (
                 f"合并工单第 {definition['column']:d} 列的车辆键原有歧义。"

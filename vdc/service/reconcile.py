@@ -6,10 +6,10 @@ from pathlib import Path
 
 from ..files import FILENAMES, TABLES, as_json, parse_json, read_file
 from .replay import inspect_values, notes_for
-from .schema import ACTIONS, action_for
+from .schema import ACTIONS
 from .scope import assess
 
-_KNOWN_ACTIONS = {*ACTIONS.values(), "exclude", "no_match"}
+_KNOWN_ACTIONS = {*ACTIONS.values(), "exclude", "no_match", "generalize", "suppress"}
 
 
 def _planned(job, sums, data):
@@ -21,6 +21,7 @@ def _planned(job, sums, data):
         "columns": data.columns,
         "outputs": FILENAMES,
         "layout": data.layout,
+        **({"strategy": data.strategy} if data.strategy else {}),
     }
 
 
@@ -44,7 +45,7 @@ def _verify_files(folder, job, sums, data, tables, issues):
 
 def _entry(data, table, index, field, used, notes):
     row = data.tables[table][index - 1]
-    action = action_for(table, field, data.layout)
+    action = data.action(table, field, row)
     counts, spans, rules = {}, [], []
     if table == "vehicles" and row["vin"] not in used:
         action = "exclude"

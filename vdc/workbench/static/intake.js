@@ -79,6 +79,33 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     grading.reset();
     population.reset(sample);
   });
+  const dictionary = el("textarea", "annotation-input");
+  dictionary.rows = 3;
+  dictionary.maxLength = 32768;
+  dictionary.setAttribute("aria-label", "来源字段注释");
+  dictionary.spellcheck = false;
+  const annotationFile = input("", "", "file");
+  annotationFile.accept = ".json,.csv";
+  annotationFile.hidden = true;
+  annotationFile.setAttribute("aria-label", "读取来源数据字典");
+  let noteRevision = 0;
+  annotationFile.onchange = async () => {
+    const file = annotationFile.files[0];
+    if (!file || submitting) return;
+    annotationFile.value = "";
+    const revision = ++noteRevision;
+    if (!/\.(?:json|csv)$/i.test(file.name) || !file.size || file.size > 32768)
+      return toast("请选择非空、32 KiB 以内的 CSV 或 JSON 字段字典。", true);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      if (revision !== noteRevision || submitting || !form.isConnected) return;
+      dictionary.value = text;
+      dictionary.dispatchEvent(new Event("input"));
+      toast("已读取字典，请核对字段定义后检查。");
+    } catch {
+      if (revision === noteRevision) toast("字典应为 UTF-8 编码，请检查后重试。", true);
+    }
+  };
   const contact = tick("确认 contact_col 字段表示回访电话");
   const opts = {
     model: tick("车型", true),
@@ -240,6 +267,11 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     if (resetPopulation) population.reset(sample);
     contact.i.checked = false;
     const multi = isTable && schema.value === "tables";
+    noteRevision++;
+    if (resetPopulation) dictionary.value = "";
+    dictionary.placeholder = multi
+      ? '{"orders":{"contact_col":"回访电话"},"vehicles":{"car_type":"车型"}}'
+      : '{"sheet":{"vehicle_id":"车辆识别代号","c01":"回访电话"}}';
     example.hidden = Boolean(org) || multi || (!isTable && !state.examples);
     template.hidden = !isTable || multi;
     drop.classList.toggle("multi", multi);
@@ -271,6 +303,21 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
     drop,
     hint,
     contact.box,
+    isTable
+      ? el(
+          "details",
+          "reductions",
+          el("summary", "", "来源字段注释 · 可选"),
+          el(
+            "p",
+            "muted",
+            "支持 JSON 或 UTF-8 CSV（表,字段名,字段注释）。合并表用 sheet，标准三表用 vehicles、orders、faults。仅填原始表头与定义，勿填样例值。冲突时转复核。",
+          ),
+          annotationFile,
+          button("读取本机数据字典", () => annotationFile.click(), "link", "file"),
+          dictionary,
+        )
+      : null,
   );
   const purpose = isTable ? "复现车机重启" : "复核变道过程";
   const scope = el(
@@ -286,9 +333,25 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
             (kind === "video" ? "保留画面和相对时间，排除音频及其他流。" : "输出无附加原始元数据的 PNG。"),
     ),
   );
+  const minor = tick("软件版本泛化至次版本（如 3.2.7 → 3.2.x）");
+  const minimum = select(
+    { 0: "保留全部车型", 2: "少于 2 辆置空", 3: "少于 3 辆置空", 5: "少于 5 辆置空" },
+    "0",
+  );
   if (isTable)
     scope.append(
       el("div", "row opts", el("span", "muted", "按需保留"), ...Object.values(opts).map((x) => x.box)),
+      el(
+        "details",
+        "reductions",
+        el("summary", "", "结构化脱敏策略 · 可选"),
+        el("div", "row opts", minor.box, field("低频车型", minimum)),
+        el(
+          "p",
+          "muted",
+          "按本批关联工单的不同车辆数统计。泛化后无法分析补丁版本，仅支持三段数字版本和规范后缀。策略只作用于对应列，备注需另行核对。",
+        ),
+      ),
     );
   const rules = el(
     "div",
@@ -331,6 +394,11 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
       config.scene = scene.value;
     } else {
       config.omit = Object.keys(opts).filter((k) => !opts[k].i.checked);
+      const strategy = {};
+      if (minor.i.checked) strategy.version = "minor";
+      if (opts.model.i.checked && minimum.value !== "0") strategy.model_min = Number(minimum.value);
+      if (Object.keys(strategy).length) config.strategy = strategy;
+      if (dictionary.value.trim()) config.annotations = dictionary.value.trim();
       config.contact = contact.i.checked;
       config.vin_definition = profile.definition();
     }
@@ -374,7 +442,17 @@ export async function intake(ctx, kind = "service", useSample = false, parent = 
   const inspect = isTable ? button("检查字段", () => send(true), "outline", "search") : null;
   if (isTable) {
     inspect.title = "仅检查字段和车辆关联，不创建任务";
-    for (const item of [contact, permitted, ...Object.values(opts)]) item.i.onchange = profile.clear;
+    for (const item of [contact, permitted, minor, ...Object.values(opts)]) item.i.onchange = profile.clear;
+    minimum.onchange = profile.clear;
+    dictionary.oninput = () => {
+      noteRevision++;
+      profile.clear();
+    };
+    opts.model.i.onchange = () => {
+      minimum.disabled = !opts.model.i.checked;
+      if (minimum.disabled) minimum.value = "0";
+      profile.clear();
+    };
   }
   form.append(
     top,

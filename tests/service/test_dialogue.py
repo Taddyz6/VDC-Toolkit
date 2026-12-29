@@ -142,6 +142,8 @@ class DialogueTests(unittest.TestCase):
             "请联系高德，明早再试。",
             "行驶途中发现车身抖动。我的朋友们说发动机声音异常。",
             "高中同学聚会后，车辆无法启动。",
+            "请联系申请人。申请人：我在门口。",
+            "张紧力：正常。项目组：等待反馈。",
             "刚才测试包裹已放入后备箱。",
             "康复的过程比较慢，暂不驾驶。",
             "常州去南京，沈阳去大连。",
@@ -227,6 +229,109 @@ class DialogueTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(dialogue(text), (text, {}))
 
+    def test_strong_evidence_for_unusual_name_formats(self):
+        for before, name, after in (
+            ("请联系", "李小阿甲", "，电话" + PHONE),
+            ("请联系", "司马小阿甲", "，电话" + PHONE),
+            ("抄送一下", "芦小丁", " 邮箱是" + EMAIL),
+            ("", "张小甲一", "在长河村18号 电话" + PHONE),
+            ("", "朱小甲乙丙", "的contact info: " + PHONE),
+            ("参保人", "初李", "，预留联系电话" + PHONE),
+            ("签收人：", "文 王", "，工单号已核对。"),
+            ("申请人为", "安宁 赵", "，手机号待核。"),
+            ("请问", "司马小乙丙", "先生，现在方便回电吗？"),
+            ("同乘的", "周小乙", "女士说可以。"),
+            ("尊敬的", "小乙 赵", "，请查收。"),
+            ("车队负责人", "林小甲乙", "说，请明天上门。"),
+            ("李小甲工程师通知", "徐小丙", "女士，到店后再确认。"),
+        ):
+            with self.subTest(before=before, name=name):
+                note = before + name + after
+                evidence = []
+                masked = dialogue(note, evidence=evidence)[0]
+                self.assertNotIn(name, masked)
+                self.assertIn(
+                    (len(before), len(before) + len(name), "owner_name"),
+                    [(e["start"], e["end"], e["label"]) for e in evidence],
+                )
+                self.assertEqual(dialogue(masked)[0], masked)
+        for after in (
+            "已确认",
+            "待核实",
+            "已到店",
+            "已回复",
+            "暂时不详",
+            "未填写",
+            "暂无",
+            "未知",
+            "李先生",
+            "仅限本人",
+        ):
+            note = "申请人" + after + "，联系电话待核。"
+            with self.subTest(after=after):
+                self.assertEqual(dialogue(note)[0], note.replace("李先生", "[姓名]先生"))
+        for value in (
+            "高德地图",
+            "安全系统",
+            "客户服务部",
+            "项目经理",
+            "售后服务部",
+            "张紧轮组",
+            "高级技师",
+            "高压电池组",
+        ):
+            note = "cc一下" + value + " 邮箱是" + EMAIL
+            with self.subTest(value=value):
+                self.assertEqual(dialogue(note)[0], note.replace(EMAIL, "[邮箱]"))
+        self.check("我在演示村7号，手机" + PHONE, "我在[地址]，手机[电话]", "演示村7号", PHONE)
+
+    def test_a_location_cannot_swallow_the_name_or_the_field_label(self):
+        self.check(
+            "王小甲的户籍地址为示例市临江区模拟路15号，电话" + PHONE,
+            "[姓名]的户籍地址为[地址]，电话[电话]",
+            "王小甲",
+            "示例市临江区模拟路15号",
+            PHONE,
+        )
+        for left in ("地址", "地點", "地址是不是", "麻煩到", "新地址", "地址寫"):
+            with self.subTest(left=left):
+                self.check(
+                    left + "示例市北區中山路一段3號4樓。",
+                    left + "[地址]。",
+                    "示例市北區中山路一段3號4樓",
+                )
+        for text in (
+            "金属异响说的是噪音。",
+            "安全气囊说的是故障码。",
+            "房东说今天没空。",
+            "高架那边据说在修路。",
+        ):
+            self.assertEqual(dialogue(text)[0], text)
+
+    def test_written_variants_and_gate_codes(self):
+        self.check("請通知陳小甲，電話" + PHONE, "請通知[姓名]，電話[电话]", "陳小甲", PHONE)
+        self.check("發到" + EMAIL + " 是吳小乙的。", "發到[邮箱] 是[姓名]的。", EMAIL, "吳小乙")
+        self.check(
+            "取車地點：示例市北區光明路一段23巷5號6樓之2。",
+            "取車地點：[地址]。",
+            "示例市北區光明路一段23巷5號6樓之2",
+        )
+        self.check(
+            "地址給你 演示市新區松林路38號5樓 明天再去。",
+            "地址給你 [地址] 明天再去。",
+            "演示市新區松林路38號5樓",
+        )
+        self.check("小王：早安。阿林：我到了。", "[姓名]：早安。[姓名]：我到了。", "小王", "阿林")
+        self.check("鄺小乙說車已送到示例村2號。", "[姓名]說車已送到[地址]。", "鄺小乙", "示例村2號")
+        for text in (
+            "項目：安全氣囊。",
+            "房東說現在不方便。",
+            "小米：新車發佈。",
+            "大樓門口見。",
+            "車況：正常。",
+        ):
+            self.assertEqual(dialogue(text)[0], text)
+
     def test_delivery_and_joint_evidence(self):
         for prefix in ("快递寄到", "外卖送到", "地址", "请送至", "收货地址：", "送车点："):
             with self.subTest(prefix=prefix):
@@ -265,6 +370,10 @@ class DialogueTests(unittest.TestCase):
             "吉利",
             "江淮",
             "安全",
+            "金属异响",
+            "安全气囊",
+            "安全检查",
+            "迟到",
             "林肯",
             "金龙",
             "高频",
@@ -329,6 +438,7 @@ class DialogueTests(unittest.TestCase):
         for note in (
             "客服：你好。车主：车机黑屏。司机：重启了。",
             "收件人名字是罗小乙，请核对。",
+            "地址是不是[地址]未核实部分",
             "请回访车主许小甲先生。",
             "收件人魏乙，住在北村9号。",
             "请送到示例小区3号楼2单元201室。",

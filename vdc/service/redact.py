@@ -112,10 +112,23 @@ def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
             yield start, end, label
 
 
-def _tagged(view: str):
+def _masked_question(text, view, field):
+    # Don't turn a question into a statement, or treat its remaining 不是 as
+    # an unmasked address. Only accept our exact token at a field boundary.
+    start = field.end() - 1
+    phrase = "是不是[地址]"
+    end = start + len(phrase)
+    return (
+        field.lastgroup == "address"
+        and text.startswith(phrase, start)
+        and (end == len(view) or _BREAK.match(view, end))
+    )
+
+
+def _tagged(view: str, text: str, conversational: bool):
     for field in _FIELDS.finditer(view):
         start = field.end()
-        if view.startswith("■", start):
+        if view.startswith("■", start) or (conversational and _masked_question(text, view, field)):
             continue
         end = _BREAK.search(view, start)
         value = view[start : end.start() if end else None].rstrip()
@@ -190,7 +203,12 @@ def _residuals(text, view, known):
         hits.add("owner_name")
     for m in _FIELDS.finditer(view):
         rest = view[m.end() :].lstrip()
-        if rest and rest[0] != "■" and not _BREAK.match(rest):
+        if (
+            rest
+            and rest[0] != "■"
+            and not _BREAK.match(rest)
+            and not _masked_question(text, view, m)
+        ):
             hits.add(m.lastgroup)
     hits.update(label for label, pattern in _REVIEW_HINTS.items() if pattern.search(view))
     return hits
@@ -284,7 +302,7 @@ def redact(
     direct = (
         [(*span, "known") for span in _known_spans(view, known)] + signals if known else signals
     )
-    tagged = list(_tagged(view))
+    tagged = list(_tagged(view, text, profile == "cn_dialogue"))
     hints = list(chinese_context.matches(view, signals)) if contextual else []
     candidates = direct + hints + tagged
     methods = _winners(candidates)

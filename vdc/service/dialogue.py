@@ -8,7 +8,22 @@ import re
 from bisect import bisect_left
 
 from . import speakers
-from .context import NAME_PATTERN
+
+# Only the *matching* view of these cues is normalized. Every replacement
+# is 1:1, and all output and audit offsets still use the untouched source.
+_VARIANTS = str.maketrans(
+    "陳張劉黃趙吳孫楊鄭鄧謝馮蘇許馬葉簡盧羅蕭鍾賴顏莊邊鄺藍譚賈龍呂賀"
+    "喬請車駛電話機聯絡郵遞發轉來達顧負責問簽師經維員戶說給寫這個與領"
+    "內後無號樓棟區鎮縣鄉單層處鄰園門點東廣場項氣遲統計購約務廠幫見為"
+    "時稱雲確認應還準備過續險業關塊訂棗蔣劍藝錢萬陸韓龔華溫優寧聞魯齊"
+    "湯積",
+    "陈张刘黄赵吴孙杨郑邓谢冯苏许马叶简卢罗萧钟赖颜庄边邝蓝谭贾龙吕贺"
+    "乔请车驶电话机联络邮递发转来达顾负责问签师经维员户说给写这个与领"
+    "内后无号楼栋区镇县乡单层处邻园门点东广场项气迟统计购约务厂帮见为"
+    "时称云确认应还准备过续险业关块订枣蒋剑艺钱万陆韩龚华温优宁闻鲁齐"
+    "汤积",
+)
+_HAS_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _VARIANTS) + "]")
 
 _ASCII = re.ASCII | re.IGNORECASE
 _HAN = r"[\u3400-\u9fff]"
@@ -18,7 +33,7 @@ _SEPARATOR = r"[ \t,:=，、\-]{0,5}"
 _REQUEST = re.compile(
     rf"(?:(?<![a-z0-9_])(?:contact|reach|call|notify|text|ping|e-?mail|cc|bcc)(?![a-z0-9_])"
     rf"|抄送|转发给|发给|请通知|请联系|请致电|寄给|收件人|收货人|联系人|回访人)"
-    rf"{_SPACE}(?:一下|给|至|to\b)?{_SEPARATOR}(?P<name>{NAME_PATTERN}?)"
+    rf"{_SPACE}(?:一下|给|至|to\b)?{_SEPARATOR}(?P<name>{speakers.CONTACT_NAME})"
     rf"(?=$|[^\u3400-\u9fff]|的|手机|电话|邮箱|邮件|联系|电子邮箱)",
     _ASCII,
 )
@@ -29,12 +44,12 @@ _CONTACT = (
 )
 _BRIDGE = re.compile(rf"{_SEPARATOR}(?:的?{_SPACE}(?:at|via|{_CONTACT})){_SEPARATOR}", _ASCII)
 _POSSESSIVE = re.compile(
-    rf"(?:{_BOUNDARY}|这是|请确认|请核对|报修人|咨询人)(?P<name>{NAME_PATTERN}){_SPACE}的{_SPACE}{_CONTACT}{_SEPARATOR}",
+    rf"(?:{_BOUNDARY}|这是|请确认|请核对|报修人|咨询人)(?P<name>{speakers.CONTACT_NAME}){_SPACE}的{_SPACE}{_CONTACT}{_SEPARATOR}",
     _ASCII,
 )
 _OWNED_BY = re.compile(
-    rf"{_SEPARATOR}(?:(?:是|就是){_SPACE}(?P<owner>{NAME_PATTERN})的"
-    rf"|(?:属于|归属人是|机主是){_SPACE}(?P<holder>{NAME_PATTERN}))"
+    rf"{_SEPARATOR}(?:(?:是|就是){_SPACE}(?P<owner>{speakers.CONTACT_NAME})的"
+    rf"|(?:属于|归属人是|机主是){_SPACE}(?P<holder>{speakers.CONTACT_NAME}))"
     r"(?=$|[ \t,\r\n。!?;、~…]|手机|电话|邮箱|号码|联系方式)"
 )
 # Explicit delivery/location wording + a numbered destination. Don't consume
@@ -47,11 +62,11 @@ _PLACE = (
     r"(?=$|[ \t,;。!?\r\n、~…]|收件|电话|联系|手机)"
 )
 _DESTINATION = re.compile(
-    rf"(?:地址|交车点|取车点|送车点|住址|住在|家住|住处|家在|寄到|寄至|送到|送至|发往|发到|投递至|上门地点)"
+    rf"(?:地址|交车点|取车点|送车点|取车地点|送车地点|住址|我在|约在|住在|停在|家住|住处|家在|寄到|寄至|送到|送至|发往|发到|投递至|上门地点)"
     rf"[ \t:=是为在]{{0,4}}{_PLACE}"
 )
 _LOCATED = re.compile(
-    rf"{_BOUNDARY}(?P<name>{NAME_PATTERN}){_SPACE}(?:在|住在|家在){_SPACE}{_PLACE}"
+    rf"{_BOUNDARY}(?P<name>{_HAN}{{1,5}}){_SPACE}(?:在|住在|家在){_SPACE}{_PLACE}"
 )
 # 路三段12号 / 街北段8号. A section plus civic number and a
 # district/street are jointly required outside a labelled address.
@@ -59,14 +74,15 @@ _STREET = r"(?:大道|大街|街道|路|街|巷|弄)"
 _ROAD = rf"{_HAN}{{1,14}}{_STREET}"
 _SECTION = rf"(?:[东南西北中上下]|{_NUMBER})段"
 _COURT = rf"(?:{_HAN}{{1,10}}(?:小区|花园|家园|公寓|大厦|园|苑|广场))?"
-_TOWER = rf"(?:[甲乙丙丁]?{_UNIT}){{0,5}}(?:[东西南北中]户)?"
-_PLACE_END = r"(?=$|[ \t,;。!?\r\n、~…]|收件|电话|联系|手机|门口|附近|对面|等你|对吧)"
+_TOWER = rf"(?:[甲乙丙丁]?{_UNIT}){{0,5}}(?:[东西南北中]户|之{_NUMBER})?"
+_PLACE_END = r"(?=$|[ \t,;。!?\r\n、~…]|收件|电话|联系|手机|门口|附近|对面|等你|对吧|这间)"
 _LOCATION_LINK = (
-    r"(?:住在|家住|地址在|地址是|在|送到|送至|寄到|寄至|发到|位于|前往|到达|走到|刚到|去往)"
+    r"(?:(?:地址|住址|地点|定位|住处|位置|居住地(?!址)|户籍地(?!址))(?:是不是|写的是|写|是|为|在|位于)?"
+    r"|住在|家住|在|送到|送至|寄到|寄至|发到|位于|前往|到达|到|去往|面交)"
 )
 _CIVIC = re.compile(
-    rf"(?:{_LOCATION_LINK}|{_BOUNDARY}(?!{_HAN}{{0,10}}{_LOCATION_LINK}))"
-    rf"(?P<place>{_HAN}{{1,12}}(?:区|县|市|镇){_ROAD}{_SECTION}{_NUMBER}号(?:院)?"
+    rf"(?:{_LOCATION_LINK}|{_BOUNDARY}(?!{_HAN}{{0,12}}{_LOCATION_LINK}))"
+    rf"(?P<place>{_HAN}{{1,12}}(?:区|县|市|镇){_ROAD}(?:{_SECTION})?(?:{_NUMBER}巷)?(?:{_NUMBER}弄)?{_NUMBER}号(?:院)?"
     rf"{_COURT}{_TOWER}){_PLACE_END}"
 )
 # A road name without a number is also an ordinary traffic reference.
@@ -78,6 +94,7 @@ _SPECIFIC = re.compile(
     rf"(?P<place>(?!高速公路|道路|电路|线路){_ROAD}(?:[A-Za-z]座{_TOWER})?)"
     rf"{_PLACE_END}"
 )
+_CONTACT_NAME = re.compile(speakers.CONTACT_NAME)
 _DIRECT = re.compile(_SEPARATOR)
 _AFTER_PLACE = re.compile(r"[ \t]{1,4}(?:手机|电话|联系电话|邮箱)")
 
@@ -90,7 +107,7 @@ _CONFIRM = re.compile(
     r"|[ \t]{1,3}(?:今[天晚]|明[天早晚]|周[一二三四五六日末])(?:再)?"
     r"(?:去|来|过去|过来|到店|上门)(?:取车|提车|交车|看车|送车|送货|取件|接车))$"
 )
-_NAMED_TITLE = re.compile(rf"(?P<name>{NAME_PATTERN})(?:先生|女士|师傅|老师)")
+_NAMED_TITLE = re.compile(rf"(?P<name>{speakers.CONTACT_NAME})(?:先生|女士|师傅|老师)")
 
 
 def _refine_fields(view, tagged, extra, signals):
@@ -102,6 +119,13 @@ def _refine_fields(view, tagged, extra, signals):
     addresses = {i: j for i, j, kind, _ in extra if kind == "address"}
     contacts = {(i, j) for i, j, kind, _ in signals if kind in {"phone", "email"}}
     for i, j, label, rule in tagged:
+        # The base field scanner reads the first 是 as the separator.
+        if (
+            label == "address"
+            and addresses.get(i + 2) == j
+            and view[max(0, i - 1) : i + 2] == "是不是"
+        ):
+            continue
         if label == "address" and i in addresses and addresses[i] < j:
             match = _AFTER_PLACE.match(view, addresses[i], j)
             if match and (match.end(), j) in contacts:
@@ -121,6 +145,8 @@ def _refine_fields(view, tagged, extra, signals):
 
 def additions(view, signals, tagged, hints):
     """Refine only contextual suggestions after the previous policy has passed."""
+    if _HAS_VARIANT.search(view):
+        view = view.translate(_VARIANTS)
     extra = list(matches(view, signals))
     fields = list(_refine_fields(view, tagged, extra, signals)) if tagged else tagged
     filtered = speakers.filter_context(view, hints) if hints else hints
@@ -156,7 +182,8 @@ def matches(view, signals):
             for m in _LOCATED.finditer(view):
                 if followed_by_contact(m.end(), direct=True):
                     yield *m.span("place"), "address", "dialogue.address"
-                    yield from _person(m)
+                    if _CONTACT_NAME.fullmatch(m["name"]):
+                        yield from _person(m)
 
     if any(ch in view for ch in ("路", "街", "道", "巷", "弄")):
         for pattern in (_CIVIC, _SPECIFIC):

@@ -2,11 +2,50 @@
 
 import unittest
 
-from vdc.service import patterns
+from vdc.service import context, patterns, speakers
 from vdc.service.redact import redact, residuals
 
 
 class ScanTests(unittest.TestCase):
+    def test_role_and_document_filters_match_the_full_scanners(self):
+        for label in (
+            "CUSTOMER",
+            "owner",
+            "technician",
+            "CC",
+            "to",
+            "Mr.",
+            "Ms",
+            "Mrs.",
+            "DR.",
+            "attn",
+        ):
+            for name in ("青溪 王", "李\t小甲", "许  宁"):
+                view = label + ": " + name + "。"
+                with self.subTest(text=view):
+                    self.assertIsNotNone(speakers._ENGLISH.search(view))
+                    self.assertIsNotNone(speakers._ENGLISH_CUE.search(view))
+                    self.assertIn("owner_name", {m[2] for m in speakers.matches(view)})
+        for label in (
+            "驾驶证",
+            "通行证",
+            "护照",
+            "pAsSport",
+            "DRIVER'S LICENSE",
+            "储蓄卡",
+            "开户账号",
+            "银行账户",
+            "信用卡",
+            "Credit Card",
+            "bAnK_aCcOuNt",
+        ):
+            value = label + ": A00000000"
+            with self.subTest(text=value):
+                self.assertTrue(context._PAYMENT.search(value) or context._DOCUMENT.search(value))
+                self.assertTrue(context.outside_scope(value))
+        for unit in "号栋幢楼室":
+            self.assertIn("address", residuals("青石街88" + unit, {}))
+
     def test_all_declared_formats_still_reach_their_scanners(self):
         probes = (
             "A@a.cn",

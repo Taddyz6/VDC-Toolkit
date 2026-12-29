@@ -197,6 +197,8 @@ _PAYMENT = re.compile(
 
 
 _ACCOUNT_CHAR = re.compile("[0-9a-zA-Z]")
+# Every legacy document/payment label contains one of these substrings.
+_SCOPE_CUE = re.compile(r"[证照卡账]|[Pp][Aa][Ss]|[Dd][Rr][Ii]|[Cc][Rr][Ee]|[Bb][Aa][Nn]")
 
 
 # Only the new dialogue profile can extend an unsupported-document hold.
@@ -246,11 +248,12 @@ def _payment_cues(view):
 def outside_scope(view, *, profile=None):
     if not _ACCOUNT_CHAR.search(view):
         return set()
-    hits = {
-        kind
-        for kind, pattern in (("other_document", _DOCUMENT), ("payment_account", _PAYMENT))
-        if pattern.search(view)
-    }
+    hits = set()
+    if _SCOPE_CUE.search(view):
+        if _DOCUMENT.search(view):
+            hits.add("other_document")
+        if _PAYMENT.search(view):
+            hits.add("payment_account")
     if profile == CURRENT_DIALOGUE:
         if "照" in view and _SENT_DOCUMENT.search(view):
             hits.add("other_document")

@@ -249,7 +249,7 @@ def _addressee(pattern, name):
 
 
 def references(view):
-    if " " in view or "\t" in view:
+    if " " in view or "\t" in view or "嗨" in view or "欸" in view:
         yield from short_names.mentions(view)
     for pattern in _patterns(view):
         for m in pattern.finditer(view):

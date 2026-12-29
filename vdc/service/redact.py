@@ -54,6 +54,7 @@ _NARRATIVE = re.compile(r"车机|重启|故障|升级|回访|复查|断电|导�
 _NAME_HINT = re.compile(
     rf"{_NAME}(?!{_SEP})(?P<value>[\u3400-\u9fff·]{{2,6}}?)(?=$|[^\u3400-\u9fff·]|{_NARRATIVE.pattern})"
 )
+_UNIT_END = re.compile(r"[号栋幢楼室]")
 _ADDRESS_HINT = re.compile(
     r"(?:街道|小区|大道|[路街巷弄])\s*[0-9一二三四五六七八九十]+\s*[号栋幢楼室]"
 )
@@ -131,12 +132,32 @@ def _masked_question(text, view, field):
     )
 
 
-def _tagged(view: str, text: str, conversational: bool):
+# A complete interrogative supplies no place value. Never exempt a prefix
+# of a place ("哪里路12号") or a literal supplied in an explicit address field.
+_PLACE_QUERY = re.compile(
+    r"(?:在?哪(?:里|裡|儿|兒)?|什么|什麼|啥|多少)[呀啊吗嗎呢]?[ \t]{0,3}(?=$|[?,。!;\n\r])"
+)
+
+
+def _asks_for_place(view, field, profile):
+    return (
+        profile == patterns.CURRENT_DIALOGUE
+        and field.lastgroup == "address"
+        and view[field.start() : field.end()].rstrip(" \t").endswith("是")
+        and _PLACE_QUERY.match(view, field.end()) is not None
+    )
+
+
+def _tagged(view: str, text: str, profile: str):
     if not _FIELD_CUE.search(view):
         return
     for field in _FIELDS.finditer(view):
         start = field.end()
-        if view.startswith("■", start) or (conversational and _masked_question(text, view, field)):
+        if (
+            view.startswith("■", start)
+            or (profile in patterns.DIALOGUES and _masked_question(text, view, field))
+            or _asks_for_place(view, field, profile)
+        ):
             continue
         end = _BREAK.search(view, start)
         value = view[start : end.start() if end else None].rstrip()
@@ -230,7 +251,7 @@ def _residuals(text, view, known, profile):
         _format_residuals(
             text, view, hits, "standard" if known and "plate" in known.values() else profile
         )
-    if _ADDRESS_HINT.search(view):
+    if _UNIT_END.search(view) and _ADDRESS_HINT.search(view):
         hits.add("address")
     if not _FIELD_CUE.search(view):
         return hits
@@ -246,6 +267,7 @@ def _residuals(text, view, known, profile):
             and rest[0] != "■"
             and not _BREAK.match(rest)
             and not _masked_question(text, view, m)
+            and not _asks_for_place(view, m, profile)
         ):
             hits.add(m.lastgroup)
     return hits
@@ -344,7 +366,7 @@ def redact(
     direct = (
         [(*span, "known") for span in _known_spans(view, known)] + signals if known else signals
     )
-    tagged = list(_tagged(view, text, profile in patterns.DIALOGUES))
+    tagged = list(_tagged(view, text, profile))
     hints = list(chinese_context.matches(view, signals)) if contextual else []
     candidates = direct + hints + tagged
     methods = _winners(candidates) if candidates else {}

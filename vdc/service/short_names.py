@@ -101,7 +101,57 @@ def _in_context(left, right):
     return left.endswith(("加", "请", "选")) and _APPROVER.match(right)
 
 
+# Chinese teams may use a Latin given name. Never infer it from case
+# alone, an account handle, a filename, or a bare "Key: value" pair.
+_LATIN_WORD = r"[A-Z][a-zà-öø-ÿ]{1,15}"
+_LATIN_NAME = re.compile(
+    rf"(?P<name>{_LATIN_WORD}(?: {_LATIN_WORD})?)"
+    r"(?=$|[ \t,;!?:。\n])"
+)
+_SOFTWARE_WORDS = """
+    Admin App Application Assistant Audio Chat Client Cloud Customer Data Default Deploy
+    Device Driver Engine Error Firmware Help Info Input Log Mail Message Name Network
+    Office Order Output Platform Product Project Release Request Server Service Status
+    Support System Test User Version Warning Web Worker Team Desk Manager Bot Ticket
+    Amazon Alexa Android Apple Auto Baidu Bluetooth Chrome Docker Edge Excel Firefox
+    Git Google Huawei Java Jira Linux Mac Microsoft Nginx Oracle Outlook Python Redis
+    Siri Slack Tesla Toyota Ubuntu WeChat Windows Word Teams Maps Sentry Snowflake
+"""
+_NON_PERSON = frozenset(_SOFTWARE_WORDS.split())
+_CONVERSATION = re.compile(
+    r"(?:刚刚?|上次|昨天|之前|刚才)?(?:说(?!明|话|法)|告诉我|来电|表示|建议|提过|要求|"
+    r"补充说|回复了?客户|反馈说)|(?:已经|正在)(?:回[复覆]客户|联系车主|安排取车)|"
+    r"收到通知|也帮忙|也加进|已经回报过"
+)
+_PERSON_REQUEST = re.compile(r"(?:请|麻烦|在等|交给|转给|交接给|委托|请找|派给)$")
+_PERSON_TASK = re.compile(r"接手|帮忙|跟进|处理|协助|核实|留意|接下来|补测|看一下")
+_REPORT = re.compile(r"(?:回报给|汇报给|交接给|通知给)$")
+
+
+def _latin_context(left, right):
+    if _CONVERSATION.match(right):
+        return True
+    if left.endswith(("嗨", "欸")) and right.startswith((",你", ",您", ",上次你")):
+        return True
+    if _PERSON_REQUEST.search(left) and _PERSON_TASK.match(right):
+        return True
+    if _PARTNER.search(left) and right.startswith(("讨论", "沟通", "商量", "开会", "核对")):
+        return True
+    if left.endswith(("问一下", "确认一下")) and right.startswith(("那个", "那边", "昨天", "之前")):
+        return True
+    return _REPORT.search(left) and (not right or right[0] in "了,。;!?")
+
+
 def mentions(view):
+    if not view.isascii():
+        for m in _LATIN_NAME.finditer(view):
+            a, b = m.span("name")
+            if a and view[a - 1] not in " \t,;!?:。\n嗨欸":
+                continue
+            left = view[max(0, a - 12) : a].rstrip(" \t")
+            right = view[b : b + 16].lstrip(" \t")
+            if _latin_context(left, right) and _NON_PERSON.isdisjoint(m["name"].split()):
+                yield a, b, "owner_name", "dialogue.short_name"
     for match in _WORD.finditer(" " + view):
         a, b = original_span(match, "name")
         if not ((a and view[a - 1] in " \t") or (b < len(view) and view[b] in " \t")):

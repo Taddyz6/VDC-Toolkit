@@ -502,6 +502,46 @@ class ConversationTests(unittest.TestCase):
                 self.assertIn("[号牌]", current(text)[0])
         self.check("大家好，跟 晓舟 核对过了。", "大家好，跟 [姓名] 核对过了。", "晓舟")
 
+    def test_latin_names_require_personal_cues_in_chinese_service_notes(self):
+        for head, name, tail in (
+            ("麻烦 ", "Casey", " 帮忙核实交车时间。"),
+            ("我已经请 ", "Morgan", " 接手回访。"),
+            ("跟 ", "Carmen", " 讨论过车机问题。"),
+            ("", "Riley", " 说今天会到店。"),
+            ("同事 ", "Nolan", " 负责这单，稍后回电。"),
+            ("已经交给 ", "Tina", " 跟进。"),
+            ("回访后，", "Nora", " 表示会重新提交。"),
+            ("夜班技师 ", "Robin", " 来电，已确认故障。"),
+            ("帮我问一下 ", "Alex", " 那个取车时间。"),
+            ("", "Julian Park", " 已经回复客户了。"),
+            ("嗨", "Elena", "，你昨天说几点交车？"),
+            ("", "Tracy", " 上次说她要开回门店。"),
+            ("我已经汇报给 ", "Abel", " 了。"),
+        ):
+            with self.subTest(name=name, tail=tail):
+                self.check(head + name + tail, head + "[姓名]" + tail, name)
+        for phrase in (
+            "请 Windows 帮忙诊断。",
+            "请 Siri 帮忙打开车窗。",
+            "跟 Android 一起测试。",
+            "请 Alexa 播放音乐。",
+            "请 Alice.exe 帮忙检查。",
+            "问一下 CarPlay 那个版本号。",
+            "跟 Google Maps 一起测试。",
+            "请 Google Assistant 帮忙打开车灯。",
+            "车机 Tesla 系统有更新。",
+            "请转交给 Service Desk 确认。",
+            "Engine: 正常，Status: ready。",
+            "Jira 昨天回报故障，系统已处理。",
+            "请把工单交给 Support 跟进。",
+            "跟 Riley_dev 讨论过。",
+            "跟 Riley-qa 讨论过。",
+            "跟 MyPlugin 讨论过。",
+        ):
+            with self.subTest(phrase=phrase):
+                self.check(phrase, phrase)
+        self.check("联系 Casey@example.invalid", "联系 [邮箱]", "Casey@example.invalid")
+
     def test_separated_words_need_a_person_context_and_must_not_mask_car_terms(self):
         for text in (
             "跟 系统 确认过，版本一致。",
@@ -588,6 +628,37 @@ class ConversationTests(unittest.TestCase):
         ):
             with self.subTest(head=head):
                 self.check(head + place + tail, head + "[地址]" + tail, place)
+
+    def test_an_address_question_is_not_itself_a_destination(self):
+        for text in (
+            "请问维修点的地址是哪里？",
+            "取车点是在哪儿呀，能再发一下吗？",
+            "请问地址是在哪里啊？",
+            "酒店的地址是什么，能说具体点吗？",
+            "那上门地址是多少呢？",
+            "地址是在哪裡？",
+            "地址是啥啊？",
+            "地址是哪里",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+                self.assertFalse(residuals(text, {}, profile="cn_dialogue_v2"))
+        self.check(
+            "服务点地址是哪里？地址是清河路8号，送到前请联系。",
+            "服务点地址是哪里？地址是[地址]，送到前请联系。",
+            "清河路8号",
+        )
+        for value in ("哪吒路8号", "哪里路12号", "什么街10号", "在哪里小区A座"):
+            self.check("地址是" + value + "？", "地址是[地址]？", value)
+        self.assertEqual(
+            redact("地址是哪里？", {"哪里": "address"}, profile="cn_dialogue_v2")[0],
+            "地址是[地址]？",
+        )
+        self.assertEqual(
+            redact("地址是哪里？", {}, profile="cn_dialogue")[0],
+            "地址是[地址]？",
+        )
+        self.assertIn("address", residuals("地址是哪里路12号？", {}, profile="cn_dialogue_v2"))
 
     def test_explicit_destination_requires_physical_address_structure(self):
         for head, place, tail in (

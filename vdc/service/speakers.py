@@ -254,7 +254,9 @@ def _turns(view):
 _FORM_CUE = re.compile(r"人|户主|名字")
 _ROLE_CUE = re.compile(r"人|驾驶员|患者|户主|户[:=]")
 _HANDOFF_CUE = re.compile(r"[住收车]")
-_ENGLISH_CUE = re.compile(r"[A-Za-z]{2}")
+# A Latin field title only qualifies here with two separated Chinese
+# name parts. Checking this shape avoids a full role scan on bilingual logs.
+_ENGLISH_CUE = re.compile(rf"[A-Za-z][A-Za-z.][ :=\t]{{1,4}}{_HAN}{{1,2}}[ \t]{{1,2}}{_HAN}")
 _SPACED_CUE = re.compile(rf"{_HAN}[ \t]{{1,2}}{_HAN}")
 _SPEECH_CUE = re.compile(r"说|来电|表示|通知我|发来|转达|告诉|打电话|打来|帮忙")
 

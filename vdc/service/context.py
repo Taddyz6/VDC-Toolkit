@@ -2,6 +2,8 @@
 
 import re
 
+from .patterns import CURRENT_DIALOGUE
+
 # A surname is only a plausibility check, not a standalone name recognizer.
 _SURNAME = (
     "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻"
@@ -197,11 +199,61 @@ _PAYMENT = re.compile(
 _ACCOUNT_CHAR = re.compile("[0-9a-zA-Z]")
 
 
-def outside_scope(view):
+# Only the new dialogue profile can extend an unsupported-document hold.
+# These are review signals, not assertions that a number is authentic.
+_SENT_DOCUMENT = re.compile(
+    r"[护護]照(?:[号號][码碼]?)?[ ,:]{0,3}(?:我)?(?:已[经經]?|[刚剛]才?)?"
+    r"(?:[发發]送?|[传傳])(?:[给給])?[你您](?:了)?[ ,:]{0,3}[A-Za-z]{1,2}[0-9]{7,8}(?![0-9])"
+)
+_ACCOUNT_NUMBER = r"(?<![0-9])(?:[0-9]{15,19}|(?:[0-9]{4}[ -]){3}[0-9]{3,7})(?![0-9])"
+_REMITTANCE = re.compile(
+    r"(?:[转轉](?:[账帳帐]|到|[给給])|[汇匯](?:款|到|[给給])|打[钱錢])"
+    r"[\u3400-\u9fff ]{0,10}(?<!存储|存儲|内存|記憶|门禁|門禁|流量)卡(?:[号號][码碼]?)?[ :=]{0,3}"
+    + _ACCOUNT_NUMBER
+)
+_ACCOUNT_HOLDER = re.compile(
+    _ACCOUNT_NUMBER
+    + r"[ ,:]{0,3}(?:[户戶]名|[\u3400-\u9fff]{1,5}的(?:[银銀]行|信用|[储儲]蓄|借[记記])卡)"
+)
+# Some forwarded summaries replace field names with separators. Require
+# all three adjacent formats so a long order or serial number alone is safe.
+_IDENTITY_ROW = re.compile(
+    r"(?<![0-9])1[3-9][0-9][ -]?[0-9]{4}[ -]?[0-9]{4}"
+    r"[ /,;|\t]{1,3}[0-9]{6}(?:19|20)[0-9]{9}[0-9Xx]"
+    r"[ /,;|\t]{1,3}" + _ACCOUNT_NUMBER
+)
+
+_SERIAL_PREFIX = re.compile(
+    r"(?:工[单單]|[设設][备備]|车架|車架|VIN|内存卡|存[储儲]卡|[门門]禁卡)(?:[编編]?[号號][码碼]?)?[ :=-]{0,3}$",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _payment_cues(view):
+    if len(view) >= 46 and "1" in view and _IDENTITY_ROW.search(view):
+        return True
+    if "卡" in view:
+        if _REMITTANCE.search(view):
+            return True
+    elif "户名" not in view and "戶名" not in view:
+        return False
+    for m in _ACCOUNT_HOLDER.finditer(view):
+        if not _SERIAL_PREFIX.search(view, max(0, m.start() - 14), m.start()):
+            return True
+    return False
+
+
+def outside_scope(view, *, profile=None):
     if not _ACCOUNT_CHAR.search(view):
         return set()
-    return {
+    hits = {
         kind
         for kind, pattern in (("other_document", _DOCUMENT), ("payment_account", _PAYMENT))
         if pattern.search(view)
     }
+    if profile == CURRENT_DIALOGUE:
+        if "照" in view and _SENT_DOCUMENT.search(view):
+            hits.add("other_document")
+        if len(view) >= 15 and _payment_cues(view):
+            hits.add("payment_account")
+    return hits

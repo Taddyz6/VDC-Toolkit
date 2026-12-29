@@ -277,6 +277,14 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("overmasked", result["failures"][1])
         self.assertEqual(result["metrics"]["uncovered"]["count"], 0)
 
+    def test_out_of_scope_hold_is_not_scored_as_a_successful_replacement(self):
+        item = row(text="王甲的护照发你了 E00000000", spans=[[0, 2, "owner_name"]])
+        result = score({"notes": [item]})
+        self.assertEqual(result["metrics"]["redaction"]["count"], 0)
+        self.assertEqual(result["groups"]["owner_name"]["held"], 1)
+        self.assertEqual(result["failures"][0]["reason"], "证件或支付信息待核")
+        self.assertNotIn("E00000000", str(result))
+
     def test_dialogue_strategy_compares_current_and_prior_policy(self):
         item = row(
             text="陈小甲的contact info: 19900000001",

@@ -365,6 +365,8 @@ def matches(view, *, extended=False):
                 a, b = original_span(match, "name")
                 yield a, b - 2, "owner_name", "dialogue.speaker"
                 continue
+            if extended and pattern in (_SPEECH, _SUBJECT) and name == "方便的话":
+                continue
             if extended and pattern is _INTENT and name in _TECHNICAL_TOPICS:
                 continue
             if pattern is _RECORD and record_status(name):

@@ -333,7 +333,7 @@ def redact(
         raise ValueError(_REVIEW)
     view = folded_view(text)
     contextual = profile in patterns.CONTEXTUAL
-    if contextual and chinese_context.outside_scope(view):
+    if contextual and chinese_context.outside_scope(view, profile=profile):
         raise ValueError("备注包含当前工单规则不支持的证件或支付账号，请移除该列或核对来源。")
     if profile == "standard" and any(pattern.search(view) for pattern in _REVIEW_HINTS.values()):
         raise ValueError(_REVIEW)

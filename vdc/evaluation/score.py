@@ -139,7 +139,7 @@ def _held_reason(profile, text):
     if profile in CONTEXTUAL:
         from ..service import context
 
-        if context.outside_scope(folded_view(text)):
+        if context.outside_scope(folded_view(text), profile=profile):
             return "证件或支付信息待核"
     return "人工拦截"
 

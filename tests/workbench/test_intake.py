@@ -74,6 +74,23 @@ class IntakeTests(unittest.TestCase):
             self.assertNotIn(value, (folder / "findings.jsonl").read_text())
         self.assertEqual((src / "orders.csv").read_bytes(), origin)
 
+    def test_out_of_scope_notes_are_flagged_without_disclosing_the_value(self):
+        body = (
+            "车架号,工单号,软件版本,备注\n"
+            "ZZZ90000000000001,O1,2.0,李甲的护照发你了 E00000000\n"
+            "ZZZ90000000000001,O2,2.0,转账到李甲的卡 0000000000000000\n"
+        )
+        job = create(self.source, self.id, service(), sheet(body.encode()))
+        preview = inspect_job(job, notes=True)
+        self.assertEqual(preview["state"], "NEEDS_REVIEW")
+        self.assertEqual(preview["notes"]["review_rows"], [1, 2])
+        plan = preflight(job)
+        self.assertEqual(plan["unsupported_notes"], ["other_document", "payment_account"])
+        self.assertEqual(plan["note_rows"], [1, 2])
+        for value in ("李甲", "E00000000", "0000000000000000"):
+            self.assertNotIn(value, str(plan))
+            self.assertNotIn(value, str(preview))
+
     def test_flattened_order_with_multiple_events_and_empty_fault(self):
         header = "车架号,工单号,软件版本,故障码,相对秒数\n"
         one = "ZZZ90000000000001,O1,2.0,U01,0\n"

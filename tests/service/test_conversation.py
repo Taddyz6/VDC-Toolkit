@@ -78,6 +78,54 @@ class ConversationTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.check(phrase, phrase)
 
+    def test_conversation_out_of_scope_cues_pause_without_returning_identifiers(self):
+        number = "0000000000000000"
+        for text in (
+            "转账到李甲的卡 " + number,
+            "请汇到这张卡：" + number,
+            "打钱到这个卡" + number,
+            "卡号" + number + " 户名李甲",
+            "转到王小甲 卡号" + number,
+            number + " 李甲的银行卡",
+            "護照我發給你了 Ｇ００００００００",
+            "护照发你了 E00000000。",
+            "护照号码已经传给你了，G00000000",
+            "信息核对：王甲/19900000001/000000199001010001/" + number,
+            "王甲 19900000001 00000019900101000X " + number,
+            "王甲 199 0000 0001 00000019900101000X " + number,
+            "王甲/199-0000-0001/00000019900101000X/" + number,
+            "王甲/199 00000001/00000019900101000X/" + number,
+            "开户行：示例银行，账号-" + number + "，户名王甲",
+            "信用卡 0000 0000 0000 0000，户名王甲",
+        ):
+            evidence, rules = [], []
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "不支持的证件或支付"):
+                current(text, evidence=evidence, rules=rules)
+            self.assertEqual((evidence, rules), ([], []))
+        for t in (
+            "车机工单号 " + number,
+            "门禁卡号" + number,
+            "诊断设备卡号" + number,
+            "存储卡" + number,
+            "请转到存储卡" + number,
+            "转到这台测试设备的内存卡" + number,
+            "工单号" + number + "，户名未填写",
+            "证件号未填，户名未填写。",
+            "护照已寄出，不含证件号码。",
+            "升级包版本为 E00000000。",
+            "打钱到这个卡，工单将在下周确认。",
+            "支付失败，错误代码 000000。",
+        ):
+            with self.subTest(text=t):
+                self.check(t, t)
+        # No retroactive change to old inspection and audit replays.
+        self.assertEqual(
+            redact("护照发你了 E00000000", {}, profile="cn_dialogue"),
+            ("护照发你了 E00000000", {}),
+        )
+        with self.assertRaises(ValueError):
+            current("护照发你了 E00000000", manual=[(6, 15, "id_card")])
+
     def test_command_cannot_override_same_name_in_source_or_manual_annotation(self):
         text = "欧丽请说话"
         self.assertEqual(
@@ -436,6 +484,23 @@ class ConversationTests(unittest.TestCase):
             "晴禾",
             "晓舟",
         )
+
+    def test_greetings_and_software_vocabulary_do_not_create_people_or_plates(self):
+        for text in (
+            "大家好 下周会有临时会议，留意安排。",
+            "各位好 这周负责售后工作的是新同事。",
+            "早上好 帮忙看一下工单进度。",
+            "同事们 已经处理好的工单再核实一次。",
+            "请问，方便的话帮忙验证一下吗？",
+            "工单已回复，方便的話幫忙確認一下。",
+            "这次需要更新 schema，稍后核对日志。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+        for text in ("更新 SCHEMA。", "牌照更新 schema。", "新 schema。"):
+            with self.subTest(text=text):
+                self.assertIn("[号牌]", current(text)[0])
+        self.check("大家好，跟 晓舟 核对过了。", "大家好，跟 [姓名] 核对过了。", "晓舟")
 
     def test_separated_words_need_a_person_context_and_must_not_mask_car_terms(self):
         for text in (

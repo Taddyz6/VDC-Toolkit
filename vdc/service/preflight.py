@@ -260,7 +260,7 @@ def _inspect_notes(data, job):
             raw = row.get("note", "")
             classes = residuals(raw, {}, profile=profile)
             if profile in CONTEXTUAL:
-                classes.update(context.outside_scope(folded_view(raw)))
+                classes.update(context.outside_scope(folded_view(raw), profile=profile))
             signals.append({"row": i, "classes": sorted(classes)})
             continue
         methods.update(rules)

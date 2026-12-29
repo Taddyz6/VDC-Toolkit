@@ -352,6 +352,19 @@ def matches(view, *, extended=False):
     for pattern in _patterns(view):
         for match in pattern.finditer(padded):
             name = match["name"]
+            # In “技师某某给我说话”, a longer speech candidate must
+            # not absorb the request marker or beat the role boundary.
+            if (
+                extended
+                and pattern is _SPEECH
+                and len(name) >= 4
+                and name.endswith("给我")
+                and padded.startswith("说话", match.end("name"))
+                and possible(name[:-2])
+            ):
+                a, b = original_span(match, "name")
+                yield a, b - 2, "owner_name", "dialogue.speaker"
+                continue
             if extended and pattern is _INTENT and name in _TECHNICAL_TOPICS:
                 continue
             if pattern is _RECORD and record_status(name):

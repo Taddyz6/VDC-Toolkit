@@ -7,8 +7,9 @@ from . import short_names, speakers
 # Recurrent Chinese renderings of English wake words in independently aligned
 # MASSIVE 1.1 domains (not audio or IoT). See docs/service.md for provenance.
 # This is not a name exemption. A whole, bounded device operation is required.
-_DEVICE_COMMAND = re.compile(
-    r"[ \t]{0,3}(?:(?:嘿|喂|嗨|你好)[ ,]{0,2})?(?P<wake>奥利|小度|欧丽)"
+_WAKE_WORDS = ("奥利", "小度", "欧丽")
+_DEVICE_TERMS = frozenset(("开关", "华为", "路虎", "文心", "语音", "智能", "全车", "前排", "后排"))
+_COMMAND_TAIL = (
     r"[ ,]{0,2}(?:请(?:帮忙|帮我|给我)?|给我)[ ]?"
     r"(?:(?:煮|做|冲|泡|制作|再来)(?:一?杯)?咖啡|说话|"
     r"(?:调高|调低|调大|调小|降低|提高)(?:一下)?音量|静音|取消静音|"
@@ -16,6 +17,10 @@ _DEVICE_COMMAND = re.compile(
     r"(?:打开|关闭|调暗|调亮|开|关)(?:一下)?(?:前排|后排|车内)?"
     r"(?:车灯|灯光|灯|阅读灯|空调|天窗|车窗)|"
     r"(?:播放|暂停)音乐|上一首|下一首)[!。?]{0,2}[ \t]{0,3}"
+)
+_DEVICE_COMMAND = re.compile(
+    r"[ \t]{0,3}(?:(?:嘿|喂|嗨|你好)[ ,]{0,2})?"
+    rf"(?P<wake>{'|'.join(_WAKE_WORDS)}){_COMMAND_TAIL}"
 )
 
 
@@ -118,8 +123,9 @@ _GREETING = re.compile(
     rf"(?P<name>{_HAN}{{2,4}})(?=您好|同学[:!,]|[0-9]{{4}}届)"
 )
 _OPERATOR = re.compile(
-    rf"(?:[早晚夜白]班|技师|接车人|值班员|司机|同事|随车人员)(?P<name>{_HAN}{{2,4}}?)"
-    r"(?=给我|请给|请帮忙|请说话)"
+    rf"(?:[早晚夜白]班|技师|接车人|值班员|司机|同事|随车人员|驾驶员|客户|车主|乘客)"
+    rf"[ :\t]{{0,2}}(?P<name>{_HAN}{{2,4}}?)"
+    rf"(?=给我|请给|请帮忙|请说话|{_COMMAND_TAIL}(?:$|[。!,?;\n]))"
 )
 _TITLED = re.compile(
     rf"(?:岗位的|负责您|应聘的|来访的|前来取车的|等候的|联系的|预约的|签收的|请问是是?|尊敬的的?|亲爱的的?|承租人)"
@@ -229,14 +235,25 @@ def _candidate(name):
     )
 
 
+def _addressee(pattern, name):
+    if pattern is _APPLICATION and _TOPIC.search(name):
+        return False
+    if pattern is _OPERATOR:
+        # An explicit role changes who is addressed, even when the name
+        # sounds like a wake word. Guard against vehicle and device terms.
+        if name in _WAKE_WORDS:
+            return True
+        if not _FAMILY.match(name) or _TOPIC.search(name) or name in _DEVICE_TERMS:
+            return False
+    return _candidate(name)
+
+
 def references(view):
     if " " in view or "\t" in view:
         yield from short_names.mentions(view)
     for pattern in _patterns(view):
         for m in pattern.finditer(view):
-            if pattern is _APPLICATION and _TOPIC.search(m["name"]):
-                continue
-            if _candidate(m["name"]):
+            if _addressee(pattern, m["name"]):
                 yield *m.span("name"), "owner_name", "dialogue.addressee"
     if _RECORD_CUE.search(view) and (
         "," in view or ";" in view or "的" in view or "\n" in view or "、" in view or "|" in view

@@ -44,6 +44,40 @@ class ConversationTests(unittest.TestCase):
             with self.subTest(left=left, right=right):
                 self.check(left + "欧丽" + right, left + "[姓名]" + right, "欧丽")
 
+    def test_operator_names_are_not_wake_words_when_a_person_is_addressed(self):
+        for role, name, spoken in (
+            ("技师", "欧丽", "请打开车窗"),
+            ("技师", "奥利", "请给我关闭车灯"),
+            ("同事", "小度", "请播放音乐。"),
+            ("驾驶员", "奥利", "给我把音量调小一点。"),
+            ("接车人：", "欧丽", "，请调高音量。"),
+            ("早班", "奧利", "請給我說話"),
+            ("同事 ", "许青", " 请打开车窗。"),
+            ("客户", "奥利", "请关一下空调。"),
+            ("值班员", "白芷", "请帮我把空调调到26度。"),
+            ("技师", "欧丽", "给我说话"),
+            ("技师", "许青", "给我说话"),
+        ):
+            with self.subTest(role=role, name=name, spoken=spoken):
+                self.check(role + name + spoken, role + "[姓名]" + spoken, name)
+        for phrase in (
+            "技师开启车机，欧丽请打开车窗。",
+            "技师通知请播放音乐。",
+            "驾驶员座椅请打开车窗。",
+            "客户反馈请关闭空调。",
+            "技师候选人请打开车窗。",
+            "技师开关请打开车窗。",
+            "客户华为请播放音乐。",
+            "同事路虎请打开车窗。",
+            "车机请播放音乐。",
+            "高德请打开车窗。",
+            "小爱请打开阅读灯。",
+            "华为请打开空调。",
+            "蔚来请打开车窗。",
+        ):
+            with self.subTest(phrase=phrase):
+                self.check(phrase, phrase)
+
     def test_command_cannot_override_same_name_in_source_or_manual_annotation(self):
         text = "欧丽请说话"
         self.assertEqual(

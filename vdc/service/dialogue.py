@@ -25,7 +25,10 @@ _VARIANTS = str.maketrans(
     "汤积学报险证编亲长"
     "系纪录记会议开队辆预参刚让载货检协询办于讯访间别销费验账银当轮驾连紧启码组志们对带随实调丽毕庞聂严钮阎骆显变台传动态档护结状周总团赶条听钟系板",
 )
-_SERVICE_VARIANTS = _VARIANTS | str.maketrans("奧歐愛診課繳兩帳審讓給", "奥欧爱诊课缴两账审让给")
+_SERVICE_VARIANTS = _VARIANTS | str.maketrans(
+    "奧歐愛診課繳兩帳審討論裡進導煩從擔禮測設題現資誤類擬沒燈讀樂壓遷產級強貼",
+    "奥欧爱诊课缴两账审讨论里进导烦从担礼测设题现资误类拟没灯读乐压迁产级强贴",
+)
 _HAS_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _VARIANTS) + "]")
 _HAS_SERVICE_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _SERVICE_VARIANTS) + "]")
 
@@ -132,18 +135,35 @@ _BLOCK = re.compile(
 _RECORDED_PLACE = (
     rf"(?:{_POSTAL_CUE}|地点|场所|住所|房屋|住宅|公寓|宿舍|交车点|取车点|接车点|送车点|"
     rf"登记地|参保地|所在地|户籍地|送往|搬到|我在|停在|约在|前往|到达|抵达|去|"
-    rf"址地|[住地][是为]址|地(?=[是为]{_HAN}{{1,6}}[市县区]))"
+    rf"址地|点地|屋房|配地送址|[住地]址址|[住地][是为]址|地(?=[是为]{_HAN}{{1,6}}[市县区]))"
 )
 # A common 0/O transcription error in a six-position postal suffix.
 _POSTAL_DIGITS = r"(?![0-9]{0,4}[Oo][0-9]{0,4}[Oo])[0-9Oo]{6}"
 _RECORDED_BLOCK = re.compile(
     rf"{_RECORDED_PLACE}(?!址)(?:[ ,]{{0,2}}{_HAN}{{0,6}}(?:写|填|记)(?:了|的是))?"
     rf"[ \t:=]{{0,3}}(?:均为|位于|[是为在]{{1,2}})?{_SPACE}"
-    rf"(?P<place>(?:{_LETTERED}号楼)?{_NOT_COMPONENT}{_HAN}{{1,16}}{_LANDMARK}"
-    rf"[ \t]{{0,2}}{_LETTERED}(?:[ \t]{{0,2}}{_LETTERED})?号?"
+    rf"(?P<place>(?:{_LETTERED}号号?楼)?{_NOT_COMPONENT}"
+    rf"(?:{_HAN}{{1,8}}[省市县区镇]{_HAN}{{0,3}}[ \t]{_NOT_COMPONENT})?"
+    rf"{_HAN}{{1,16}}[ \t]?{_LANDMARK}"
+    rf"[ \t]{{0,2}}{_LETTERED}座?(?:[ \t]{{0,2}}(?:{_LETTERED}|[0-9]{{1,3}}座))?"
+    rf"(?:号楼?|[ \t]?室|座|单元[ \t]{{0,2}}(?i:apt)\.?[ \t]{{0,2}}[0-9]{{1,5}}室?)?"
     rf"(?:(?!所属|所在){_HAN}{{1,6}}[市县区省]){{0,2}}(?:{_POSTAL_DIGITS})?)"
     rf"(?={_PLACE_END}|所属|吗(?:$|[?,。!])|送(?:材料|资料|配件|车|件|传票|货|餐)|单元?(?:$|[。;]))"
 )
+
+# An explicit destination plus a physical address. A district alone, a
+# route mention or a technical address is not enough for this rule.
+_DESTINATION_CUE = re.compile(r"地址|住|家在|寄[到往至]|送[到至]|[取送交接]车地?点|上门地点")
+_DETAIL_DESTINATION = re.compile(
+    rf"(?:{_RESIDENT}|地址|寄到|寄往|寄至|送到|送至|[取送交接]车地?点|上门地点)"
+    rf"[ \t:=]{{0,3}}(?:位于|就在|是|为|在)?{_SPACE}"
+    rf"(?P<place>{_NOT_COMPONENT}(?!{_HAN}{{0,20}}(?:系统|设备|内存|虚拟|页面|数据|程序|模块|更新))"
+    rf"(?:{_HAN}{{1,22}}(?:乡|镇|区|县){_HAN}{{1,10}}(?:村|屯|庄|小区|社区)"
+    rf"|{_HAN}{{2,16}}(?:村|屯)(?:{_NUMBER}组)?"
+    rf"|{_HAN}{{1,24}}(?:胡同|街道|大街|路|街|巷|弄|大道)[甲乙丙丁]?{_HOUSE}"
+    rf"(?:{_BUILDING}){{0,4}}(?:[东西南北]门)?)){_PLACE_END}"
+)
+
 
 # Some forms put the house number first or separate each unit with a comma.
 # Extend only a recognized destination, never arbitrary text after a comma.
@@ -297,14 +317,14 @@ def _residence_hints(view, hints, fields, extra):
         yield span
 
 
-def additions(view, signals, tagged, hints, *, extended=False):
+def additions(view, signals, tagged, hints, *, extended=False, known=None):
     """Refine only contextual suggestions after the previous policy has passed."""
     if extended:
         if _HAS_SERVICE_VARIANT.search(view):
             view = view.translate(_SERVICE_VARIANTS)
     elif _HAS_VARIANT.search(view):
         view = view.translate(_VARIANTS)
-    extra = list(matches(view, signals, extended=extended))
+    extra = list(matches(view, signals, extended=extended, known=known))
     fields = list(_refine_fields(view, tagged, extra, signals, extended)) if tagged else tagged
     filtered = speakers.filter_context(view, hints) if hints else hints
     if filtered and "居住地址" in view:
@@ -320,9 +340,13 @@ def _person(m, key="name"):
         yield *m.span(key), "owner_name", "dialogue.owner_name"
 
 
-def matches(view, signals, *, extended=False):
+def matches(view, signals, *, extended=False, known=None):
     """Yield extra candidates only. The caller separately verifies prior holds."""
-    contacts = sorted({(i, j) for i, j, kind, _ in signals if kind in {"phone", "email"}})
+    contacts = (
+        sorted({(i, j) for i, j, kind, _ in signals if kind in {"phone", "email"}})
+        if signals
+        else []
+    )
 
     def followed_by_contact(end, *, direct=False):
         pos = bisect_left(contacts, (end,))
@@ -334,7 +358,8 @@ def matches(view, signals, *, extended=False):
         gap = view[end:start]
         return _BRIDGE.fullmatch(gap) or (direct and _DIRECT.fullmatch(gap))
 
-    if _HAS_BUILDING.search(view) and _HAS_COMMUNITY.search(view):
+    community = _HAS_COMMUNITY.search(view)
+    if community and _HAS_BUILDING.search(view):
         for m in _DESTINATION.finditer(view):
             yield from _address(view, m)
         if contacts:
@@ -347,14 +372,26 @@ def matches(view, signals, *, extended=False):
     if ("座" in view or "栋" in view or "幢" in view) and _HAS_BLOCK.search(view):
         for m in _blocks(view, contacts, extended):
             yield from _address(view, m)
+    if extended and ("号" in view or community) and _DESTINATION_CUE.search(view):
+        for m in _DETAIL_DESTINATION.finditer(view):
+            yield from _address(view, m)
     if _HAS_STREET.search(view):
         for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
             if (pattern is _CIVIC or pattern is _POSTCODE_FIRST) and "号" not in view:
                 continue
             for m in pattern.finditer(view):
                 yield from _address(view, m)
-    if not extended or not utterance.device_command(view):
-        yield from speakers.matches(view)
+    wake = utterance.command_addressee(view) if extended else None
+    if wake is not None:
+        # The surface spelling can differ between the contact column
+        # and a traditional/simplified note. A known person takes priority.
+        if known and any(
+            kind == "owner_name" and raw.strip().translate(_SERVICE_VARIANTS) == view[slice(*wake)]
+            for raw, kind in known.items()
+        ):
+            yield *wake, "owner_name", "known"
+    else:
+        yield from speakers.matches(view, extended=extended)
         if extended:
             yield from utterance.references(view)
     if not contacts:

@@ -37,6 +37,25 @@ _PLATE = re.compile(
     + r"(?:[A-Z0-9]{4}[警学港澳挂领使]|[A-Z0-9]{5,6})(?![A-Z0-9警学港澳挂领使]|[·-][A-Z0-9])",
     re.ASCII | re.IGNORECASE,
 )
+# “新” is also a province abbreviation. Only disambiguate a lowercase,
+# space-separated engineering compound after an adjective/quantifier.
+# The same view is used to check the note again after replacement.
+_PLATE_CONTEXT = re.compile(PLATE_LABEL + r"|车号|車牌|車號|號牌|牌號")
+_SOFTWARE_TERM = re.compile(
+    r"(?:(?<=最)|(?<=[一这這那][个個]))新"
+    r"(?=[ \t]{1,3}(?:feature[ \t]{1,3}(?:flag|branch|toggle|request)"
+    r"|commit[ \t]{1,3}(?:message|hash|rebase|diff|log|id))(?![a-zA-Z0-9_-]))"
+)
+
+
+def plate_view(view: str, profile: str) -> str:
+    if profile != CURRENT_DIALOGUE or "新" not in view or _PLATE_CONTEXT.search(view):
+        return view
+    # Replace one character only for the plate recognizer. All other
+    # recognizers and the original-value scan continue to see the full note.
+    return _SOFTWARE_TERM.sub(" ", view)
+
+
 _ID = re.compile(r"(?<!\d)[0-9]{6}[ -]?(?:19|20)[0-9]{6}[ -]?[0-9]{3}[0-9Xx](?![0-9a-zA-Z])")
 # Keep the whole address. A phone-looking substring inside an email may not be
 # removed independently and leave the remainder of the address unflagged.
@@ -107,7 +126,7 @@ def whole_value(view: str) -> set[str]:
 _LETTER = re.compile("[a-zA-Z]")
 MOBILE_PREFIX = re.compile(r"1[3-9]")
 _WIDE_SEPARATOR = re.compile(r"·|[ .-]{2}")
-_VIN_CHARS = re.compile(r"[A-Za-z0-9]{17}")
+_VIN_CHARS = re.compile(r"[A-Za-z0-9][A-Za-z0-9]{16}")
 
 
 def possible_vin(view: str) -> bool:
@@ -119,7 +138,9 @@ def possible_vin_label(view: str) -> bool:
     return "车架号" in view or "车辆识别" in view or "v" in view or "V" in view
 
 
-def matches(view: str, profile: str) -> Iterator[tuple[int, int, str, str]]:
+def matches(
+    view: str, profile: str, *, known_plate: bool = False
+) -> Iterator[tuple[int, int, str, str]]:
     if profile not in PROFILES:
         raise ValueError("未知备注处理规则。")
     # Guard only by characters required by the actual pattern. The independent
@@ -156,7 +177,8 @@ def matches(view: str, profile: str) -> Iterator[tuple[int, int, str, str]]:
         start_at = 0
         if (pattern is PHONE or pattern is _MOBILE) and view.find("86", 0, mobile.start()) < 0:
             start_at = mobile.start()
-        for match in pattern.finditer(view, start_at):
+        scan = plate_view(view, profile) if pattern is _PLATE and not known_plate else view
+        for match in pattern.finditer(scan, start_at):
             if label in ("vin", "phone") and VERSION.search(
                 view[max(0, match.start() - 40) : match.start()]
             ):

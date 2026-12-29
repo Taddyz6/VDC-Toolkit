@@ -111,7 +111,7 @@ def _read_output(path, data, tables, issues):
     return records
 
 
-def inspect_values(db, path, data, notes, tables, issues):
+def inspect_values(db, path, data, notes, tables, issues, *, profile="standard"):
     """Compare each projected record, preserving the specified post-filter order."""
     records = _read_output(path, data, tables, issues)
     rows = Counter()
@@ -143,7 +143,7 @@ def inspect_values(db, path, data, notes, tables, issues):
     # after their exact contents have been reconciled with the task's mapping.
     aliases_ok = not any(field.endswith("_alias") for _, field in mismatches)
     try:
-        check_originals(data, records)
+        check_originals(data, records, profile=profile)
         residuals = "passed" if covered and aliases_ok else "incomplete"
     except ValueError as exc:
         issues.append(str(exc))

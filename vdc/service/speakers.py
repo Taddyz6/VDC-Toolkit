@@ -338,7 +338,12 @@ def _patterns(view):
             yield _ENGLISH
 
 
-def matches(view):
+_TECHNICAL_TOPICS = frozenset(
+    ("文档", "工单", "版本", "系统", "日志", "车机", "文件", "软件", "设备")
+)
+
+
+def matches(view, *, extended=False):
     if _HAS_JOIN.search(view):
         yield from _lists(view)
     if ":" in view:
@@ -347,6 +352,8 @@ def matches(view):
     for pattern in _patterns(view):
         for match in pattern.finditer(padded):
             name = match["name"]
+            if extended and pattern is _INTENT and name in _TECHNICAL_TOPICS:
+                continue
             if pattern is _RECORD and record_status(name):
                 continue
             if possible(name) or (

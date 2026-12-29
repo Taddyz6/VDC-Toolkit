@@ -2,7 +2,7 @@
 
 import unittest
 
-from vdc.service.redact import redact
+from vdc.service.redact import redact, residuals
 
 
 def current(text, **kwargs):
@@ -122,6 +122,9 @@ class ConversationTests(unittest.TestCase):
             "住址所在区未填，电源回路C座断电。",
             "我刚去维修厂，检查线路S座送电状态。",
             "办公地点位于服务区，座椅A座连接器坏了。",
+            "去维修 现场线路B座，接插件松了。",
+            "去工单 青森路B座。",
+            "去开发区 车机电路B座，线束异常。",
         ):
             with self.subTest(message=message):
                 self.check(message, message)
@@ -155,6 +158,7 @@ class ConversationTests(unittest.TestCase):
     def test_an_existing_hold_is_not_overridden_by_a_role_or_noisy_label(self):
         for text in (
             "经办人培训，联系方式另附。",
+            "车主信息已核对。",
             "查验记录，经办人：周明远，分机号为527。",
             "驾驶员更换，联系电话需补充。",
             "工单经办人清泉顾，联系电话已核实。",
@@ -193,6 +197,9 @@ class ConversationTests(unittest.TestCase):
             ("亲爱的获奖同学", "芷晴许", "：恭喜您获得本期奖励。"),
             ("同学", "秋叶张", "您好！请查收。"),
             ("亲爱的转学同学学", "文歌陈", "：您好。"),
+            ("亲爱的转学同学", "青柳", "：您好！"),
+            ("亲爱的转学同学学", "青柳", "：您好！"),
+            ("尊敬的的", "亦文朱", "同学：您好！"),
             ("咨询记录：亲爱的校园卡户用", "晨顾", "：您好。"),
             ("各位2026级新生", "小雨梁", "：您好！"),
             ("各位A7级新生", "青溪许", "：您好！"),
@@ -343,3 +350,262 @@ class ConversationTests(unittest.TestCase):
         ):
             with self.subTest(head=head):
                 self.check(head + name + tail, head + "[姓名]" + tail, name)
+
+    def test_standalone_short_names_in_handover_and_quoted_speech(self):
+        for head, name, tail in (
+            ("跟 ", "晴禾", " 讨论过，这次先检查线束。"),
+            ("已經跟 ", "芷安", " 確認過，請安排交車。"),
+            ("联系一下 ", "晨羽", "，跟他说车辆已到。"),
+            ("我再找 ", "清竹", " 一起核对工单。"),
+            ("麻烦 ", "晓舟", " 帮忙回访。"),
+            ("请让 ", "青溪", " 跟进这张工单。"),
+            ("交给 ", "清竹", " 核实一下记录。"),
+            ("麻煩 ", "晨羽", " 跟進進度。"),
+            ("请 ", "小溪", " 跟进维修。"),
+            ("客户回复：", "晴禾", " 说她明天来取车。"),
+            ("", "安晴", " 问一下那台车的维修记录。"),
+            ("", "晴禾", " 刚刚在工作群说要过来。"),
+            ("疑似接触不良。", "青溪", " 帮忙复查了接口。"),
+            ("這個是 ", "芷晴", " 上次值班時發現的。"),
+            ("试车方案是 ", "清竹", " 负责的。"),
+            ("这部分是 ", "春和", " 整理的，请核对。"),
+            ("帮我问一下 ", "小溪", " 那个零件什么时候到。"),
+            ("我确认一下 ", "晨羽", " 昨天开的那张维修单。"),
+            ("昨天 ", "秋月", " 說他在檢修車機。"),
+            ("值班同事 ", "清竹", " 这周负责回访。"),
+            ("", "小乔", " 传讯息说车机再次重启。"),
+            ("请联系　", "芷晴", "　处理工单。"),
+        ):
+            with self.subTest(head=head, name=name):
+                self.check(head + name + tail, head + "[姓名]" + tail, name)
+        self.check(
+            "先跟 晴禾 核对，再请 晓舟 帮忙。",
+            "先跟 [姓名] 核对，再请 [姓名] 帮忙。",
+            "晴禾",
+            "晓舟",
+        )
+
+    def test_separated_words_need_a_person_context_and_must_not_mask_car_terms(self):
+        for text in (
+            "跟 系统 确认过，版本一致。",
+            "请让 客服 跟进这张工单。",
+            "交给 售后 跟进吧。",
+            "交给 业务组 核实一下。",
+            "让 他们 跟进进度。",
+            "请让 车机 播放音乐。",
+            "跟 设备 一起测试。",
+            "我确认一下 车辆 的型号。",
+            "帮我看一下 电池 那个告警。",
+            "车机 提示无法联网。",
+            "软件 说明文档在这里。",
+            "车机 说话声音太小。",
+            "车灯 问题又出现了。",
+            "通讯 已经重新连接。",
+            "早上 刚刚换了电池。",
+            "消息 是从客服那里发来的。",
+            "今天 下午 请安排取车。",
+            "明天 会接手这项任务。",
+            "用户 说她明天来取车。",
+            "维修 进度 正在处理。",
+            "电话 那个分机没人接。",
+            "新车 上次检查过了。",
+            "显示 这周 正在处理。",
+            "昨天 客服 说电话坏了。",
+            "这是 测试 负责的模块。",
+            "确认一下 上周 那张工单。",
+            "跟 之前 对过的数据一致。",
+            "跟 供应商 讨论过了。",
+            "请 技师 帮忙取件。",
+            "请 检修 帮助系统。",
+            "小度 请给我打开车灯。",
+            "路试 模式 记录开始。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+
+    def test_staff_assignments_need_an_explicit_role_or_action(self):
+        for head, name, tail in (
+            ("工单 assignee 是 ", "宁舟", "，状态已更新。"),
+            ("车机复测，owner 填 ", "晓舟", "。"),
+            ("值班名单里，owner 設成 ", "芷安", "，已通知。"),
+            ("", "晓舟", " 给我的那个记录要复查。"),
+            ("跟上次 ", "芷安", " 修的那台车一样。"),
+            ("任务里 ", "晓舟", " 已经在跟进了。"),
+            ("幫我確認一下 ", "思禾", " 有沒有拿到資料。"),
+            ("把车机故障单给 ", "青溪", " 跟进一下。"),
+        ):
+            with self.subTest(head=head):
+                self.check(head + name + tail, head + "[姓名]" + tail, name)
+        for text in (
+            "您好，我是 负责您这次接车的同事。",
+            "应聘者 回复后续问题。",
+            "工单 owner 是 后台，暂未分配。",
+            "任务 assignee 是 待定。",
+            "车机 问题处理记录。",
+            "确认一下 故障 那个截图。",
+            "工单 反馈时间不对。",
+            "空调 反馈异常。",
+            "产品 文档 回复格式说明。",
+            "车辆 这周要做保养。",
+            "先把工单给 一线 处理。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+
+    def test_tower_suffixes_keep_apartment_numbers_but_not_delivery_actions(self):
+        for head, place, tail in (
+            ("我刚去", "青石 街B座", "送配件。"),
+            ("配送地址", "云岭县青 石街石桥路C座D座", "，请签收。"),
+            ("配送地址", "春明路B座 D 室", "，请签收。"),
+            ("住地址址", "晴川街A座B座号", "，请送车。"),
+            ("配送地址", "晴川街A座单元Apt 204", "，车钥匙已寄出。"),
+            ("配送地址", "晴川街A座单元APT. 204室", "，车钥匙已寄出。"),
+            ("住址为", "晴川街A座B座室", "，请确认。"),
+            ("办公地点位于", "模拟市青石路Ａ座2座", "，次日上门。"),
+            ("收货地址在", "青石路A座座B座", "，请先联系。"),
+            ("售后点地位于", "青石路A座", "，请告知客户。"),
+            ("地点为", "演示县青石街A座B座号", "，明天送货。"),
+        ):
+            with self.subTest(head=head):
+                self.check(head + place + tail, head + "[地址]" + tail, place)
+
+    def test_explicit_destination_requires_physical_address_structure(self):
+        for head, place, tail in (
+            ("收货地址在", "模拟镇示例村", "。"),
+            ("上门地址在", "模拟区青石胡同甲8号", "，客户会签收。"),
+            ("取车地点在", "演示市模拟县样例乡青石村", "，安排回访。"),
+            ("详细地址在", "示例区秋叶街乙31号院东门", "。"),
+            ("请寄到", "演示市模拟县青石路甲12号楼3层", "，请先联系。"),
+            ("我住在", "青石胡同8号", "。"),
+        ):
+            with self.subTest(head=head):
+                self.check(head + place + tail, head + "[地址]" + tail, place)
+        for text in (
+            "我们路过翠谷村，拍摄了路况。",
+            "在青石路右转，后视镜有异响。",
+            "目的地址在内存区。",
+            "交车地点在市区吗？",
+            "送到车间。",
+            "车辆的地址在数据库里。",
+            "请把送货地址在系统中更新。",
+            "设备地址在虚拟通道3号。",
+            "高速公路A座椅调节失灵。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+
+    def test_technical_compounds_do_not_make_a_plate_from_the_modifier_new(self):
+        for text in (
+            "版本新增一个新 feature flag，重启后生效。",
+            "这个新 feature branch 需要复查。",
+            "请核对最新 commit hash 后再检修。",
+            "請把最新 commit rebase 到主分支。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+                self.assertFalse(residuals(text, {}, profile="cn_dialogue_v2"))
+                self.assertIn("plate", residuals(text, {}))
+                self.assertIn("[号牌]", redact(text, {}, profile="cn_dialogue")[0])
+        self.check(
+            "查看最新 commit message，现场是京A12345。",
+            "查看最新 commit message，现场是[号牌]。",
+            "京A12345",
+        )
+
+    def test_lowercase_spacing_never_exempts_an_actual_or_labelled_plate(self):
+        for text in (
+            "最新 新A12345",
+            "最新 A12345",
+            "最新 a12345",
+            "最新 abcdef",
+            "最新 COMMIT hash",
+            "最新 feature",
+            "一个新 feature flag99",
+            "车牌号是最新 commit hash",
+            "最新 commit hash，号牌请核对。",
+            "这辆车是新 commit",
+        ):
+            with self.subTest(text=text):
+                self.assertIn("[号牌]", current(text)[0])
+                self.assertIn("plate", residuals(text, {}, profile="cn_dialogue_v2"))
+        with self.assertRaises(ValueError):
+            current("最新 feature2 flag")
+        text = "最新 commit hash"
+        for plate in ("新 commit", "新COMMIT"):
+            with self.subTest(plate=plate):
+                self.assertIn("[号牌]", redact(text, {plate: "plate"}, profile="cn_dialogue_v2")[0])
+                self.assertIn("plate", residuals(text, {plate: "plate"}, profile="cn_dialogue_v2"))
+        self.assertIn("[号牌]", current(text, manual=[(1, 9, "plate")])[0])
+        self.assertIn("[号牌]", current("更新一个新 feature flag，实车新A12345。")[0])
+
+    def test_label_noise_and_sign_off_are_local_to_the_field(self):
+        for head, name, tail in (
+            ("参保 人", "青禾杜", "，预留联系电话待补。"),
+            ("取货货人", "宁溪方", "，绑定手机号已更新。"),
+            ("接车人", "青禾林", "，联系 电话另附。"),
+            ("申请人人", "晴禾沈", "，员工工 号另附。"),
+            ("巡检人员", "晴禾林", "，工工号为WX-09。"),
+            ("资料已核对。询咨人", "青山许", "，号账另附。"),
+            ("记录：委托人", "亦文唐", "，身份证复印件已收。"),
+            ("承租人", "静顾", "，定绑手机号已更新。"),
+            ("服务公司员工", "晓舟杨", "，您的年检材料已收到。"),
+            ("接车通知：乘客 ", "清禾徐", "预定了明天的试车。"),
+            ("预约的顾客", "静云季", "的试驾订预已经确认。"),
+            ("技师签名： ", "晓禾林", "。"),
+            ("检验员 签名：", "秋月王", ""),
+            ("您好，我是负责您", "青山周", "女士车辆保养的技师。"),
+            ("回访通知：亲爱的员 工", "清禾徐", "，您好！"),
+        ):
+            with self.subTest(head=head):
+                self.check(head + name + tail, head + "[姓名]" + tail, name)
+        for text in (
+            "签名：校验成功。",
+            "软件签名：更新完毕。",
+            "数字签名：东方系统",
+            "检验员 签名：待核对。",
+            "技师签名：服务部。",
+            "申请人培训，工工号已发放。",
+            "取货人到店，联系 电话已核实。",
+            "参保 人更换，预留联系电话变更。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+
+    def test_voice_commands_normalize_spacing_and_vehicle_controls_only_when_complete(self):
+        for text in (
+            "　欧丽请说话。  ",
+            "你好，欧丽请给我做杯咖啡。",
+            "喂，欧丽给我打开车窗。",
+            "欧丽给我把音量调低一点。",
+            "欧丽请帮忙把空调调到23度。",
+            "欧丽给我打开前排阅读灯",
+            "欧丽给我关一下车窗",
+            "歐麗請給我打開車燈！",
+            "奧利請幫忙關閉空調。",
+            "小度 请把音量调大一点。",
+            "欧丽给我再来杯咖啡。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text)
+        for text in (
+            "欧丽给我关一下车窗，记得回电。",
+            "客户欧丽请帮忙把空调调到23度。",
+            "早班欧丽给我打开前排阅读灯。",
+            "欧丽给我开车。",
+            "欧丽给我打开客户信息。",
+            "欧丽给我打开工单。",
+            "欧丽给我把打印件放到车里。",
+            "欧丽请给我做杯咖啡，然后等我来取车。",
+        ):
+            with self.subTest(text=text):
+                self.check(text, text.replace("欧丽", "[姓名]"), "欧丽")
+
+    def test_script_variants_cannot_override_a_known_wake_word_name(self):
+        for alias, known in (("歐麗", "欧丽"), ("欧丽", "歐麗"), ("奧利", "奥利")):
+            text = "你好，" + alias + "请给我做杯咖啡。"
+            evidence = []
+            result = redact(
+                text, {known: "owner_name"}, profile="cn_dialogue_v2", evidence=evidence
+            )
+            self.assertEqual(result[0], "你好，[姓名]请给我做杯咖啡。")
+            self.assertEqual([(e["start"], e["end"]) for e in evidence], [(3, 5)])

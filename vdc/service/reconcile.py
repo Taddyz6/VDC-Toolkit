@@ -155,7 +155,9 @@ def compare(db, folder: Path, job, sums, data, raw, *, release: Path | None = No
         issues.append(f"发现 {len(names - expected)} 个额外文件或目录")
     if expected - names:
         issues.append(f"缺少 {len(expected - names)} 个应有文件")
-    utility = inspect_values(db, path, data, notes, tables, issues)
+    utility = inspect_values(
+        db, path, data, notes, tables, issues, profile=job.get("note_profile", "standard")
+    )
     return {
         "scope": result,
         "tables": tables,

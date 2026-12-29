@@ -7,7 +7,7 @@ from vdc.files import csv_rows, read_job
 from vdc.service.preflight import inspect_job
 from vdc.workbench.intake import Upload, create, preflight
 from vdc.workbench.samples import EXAMPLE
-from vdc.workflow import run
+from vdc.workflow import reconcile, run
 
 
 def sheet(body=EXAMPLE, name="uploads.csv"):
@@ -44,6 +44,7 @@ class IntakeTests(unittest.TestCase):
             "ZZZ90000000000001,O1,2.0,巡检人员青溪王，工号已核实。\n"
             "ZZZ90000000000001,O2,2.0,欧丽请给我煮一杯咖啡。\n"
             "ZZZ90000000000002,O3,2.0,办公地点位于星光路Ａ座Ｂ座，车机重启。\n"
+            "ZZZ90000000000002,O4,2.0,跟 晴禾 确认过最新 commit hash，实车新A03456。\n"
         )
         src = self.source / "input"
         src.mkdir()
@@ -60,7 +61,14 @@ class IntakeTests(unittest.TestCase):
         self.assertIn("巡检人员[姓名]，工号已核实。", result)
         self.assertIn("欧丽请给我煮一杯咖啡。", result)
         self.assertIn("办公地点位于[地址]，车机重启。", result)
-        for value in ("青溪王", "星光路"):
+        self.assertIn("跟 [姓名] 确认过最新 commit hash，实车[号牌]。", result)
+        check = reconcile(engine / self.id)
+        self.assertEqual(check["state"], "NEEDS_REVIEW")
+        self.assertEqual(check["issues"], ["未提供独立批准范围，仅限内审"])
+        self.assertEqual(check["utility"]["projection"], "passed")
+        self.assertEqual(check["utility"]["known_residuals"], "passed")
+        for value in ("青溪王", "星光路", "晴禾", "新A03456"):
+            self.assertNotIn(value, str(check))
             self.assertNotIn(value, result)
             self.assertNotIn(value, str(preview))
             self.assertNotIn(value, (folder / "findings.jsonl").read_text())

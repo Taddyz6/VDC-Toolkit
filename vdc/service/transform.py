@@ -49,7 +49,9 @@ def _check_cell(value: str, field: str, where: str) -> None:
         raise ValueError(f"{where} 的 {field} 需要版本或故障代码，不能填写描述。")
 
 
-def check_originals(data: Inputs, outputs: dict[str, list[dict]]) -> None:
+def check_originals(
+    data: Inputs, outputs: dict[str, list[dict]], *, profile: str = "standard"
+) -> None:
     """Backstop for copied values from other records, separate from row-local masking."""
     protected = {k: set() for k in KEYS | PRIVATE | {"order_id", "fault_id"}}
     for rows in data.tables.values():
@@ -90,11 +92,17 @@ def check_originals(data: Inputs, outputs: dict[str, list[dict]]) -> None:
                         normalized[j : j + size] in terms for j in range(len(normalized) - size + 1)
                     ):
                         raise ValueError(f"{name} 数据行 {i} 的 {field} 仍有疑似原值，需复核。")
-                if residuals(text, {}):
+                if residuals(text, {}, profile=profile if field == "note" else "standard"):
                     raise ValueError(f"{name} 数据行 {i} 的 {field} 仍有疑似敏感片段。")
 
 
-def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data: Inputs) -> None:
+def check_output(
+    files: dict[str, bytes],
+    expected: dict[str, list[dict]],
+    data: Inputs,
+    *,
+    profile: str = "standard",
+) -> None:
     output = {}
     for name in TABLES:
         fields, rows = csv_rows(
@@ -121,7 +129,7 @@ def check_output(files: dict[str, bytes], expected: dict[str, list[dict]], data:
     for orig, new in zip(data.tables["orders"], output["orders"], strict=True):
         if before[orig["order_id"]] != after[new["order_alias"]]:
             raise ValueError("每单故障条数发生变化。")
-    check_originals(data, output)
+    check_originals(data, output, profile=profile)
 
 
 def _cell_evidence(data: Inputs, used: set[str], notes: dict[int, tuple[dict, list, list]]):
@@ -204,7 +212,7 @@ def transform(
                     profile=profile,
                     rules=rules,
                 )
-                if residuals(note, known):
+                if residuals(note, known, profile=profile):
                     raise ValueError
             except ValueError:
                 raise ValueError(f"{where} 备注有疑似残留或歧义，需人工复核。") from None
@@ -230,7 +238,7 @@ def transform(
             event["fault_alias"] = alias(db, "fault_id", fault_key) if fault_key else ""
         output["faults"].append(event)
     result = {name + ".csv": csv_bytes(data.layout[name], output[name]) for name in TABLES}
-    check_output(result, output, data)
+    check_output(result, output, data, profile=profile)
     if evidence is not None:
         evidence.extend(_cell_evidence(data, used, notes))
     return result, {

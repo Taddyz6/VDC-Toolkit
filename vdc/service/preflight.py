@@ -258,7 +258,7 @@ def _inspect_notes(data, job):
         except ValueError:
             review.append(i)
             raw = row.get("note", "")
-            classes = residuals(raw, {})
+            classes = residuals(raw, {}, profile=profile)
             if profile in CONTEXTUAL:
                 classes.update(context.outside_scope(folded_view(raw)))
             signals.append({"row": i, "classes": sorted(classes)})

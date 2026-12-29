@@ -2,37 +2,45 @@
 
 import re
 
-from . import speakers
+from . import short_names, speakers
 
 # Recurrent Chinese renderings of English wake words in independently aligned
 # MASSIVE 1.1 domains (not audio or IoT). See docs/service.md for provenance.
 # This is not a name exemption. A whole, bounded device operation is required.
-_WAKE_WORDS = frozenset(("奥利", "小度", "欧丽"))
 _DEVICE_COMMAND = re.compile(
-    r"[ ,]{0,2}(?:请(?:帮忙|帮我|给我)?|给我)"
-    r"(?:(?:煮|做|冲|泡|制作)(?:一?杯)?咖啡|"
-    r"说话|(?:调高|调低|调大|调小|降低|提高)(?:一下)?音量|静音|取消静音|"
-    r"(?:打开|关闭|调暗|调亮)(?:车灯|灯光|灯|阅读灯|空调|天窗|车窗)|"
-    r"(?:播放|暂停)音乐|上一首|下一首)[!。? ]{0,2}"
+    r"[ \t]{0,3}(?:(?:嘿|喂|嗨|你好)[ ,]{0,2})?(?P<wake>奥利|小度|欧丽)"
+    r"[ ,]{0,2}(?:请(?:帮忙|帮我|给我)?|给我)[ ]?"
+    r"(?:(?:煮|做|冲|泡|制作|再来)(?:一?杯)?咖啡|说话|"
+    r"(?:调高|调低|调大|调小|降低|提高)(?:一下)?音量|静音|取消静音|"
+    r"把音量调[大小高低](?:一点|一些)?|把空调调到(?:1[6-9]|2[0-9]|30)度|"
+    r"(?:打开|关闭|调暗|调亮|开|关)(?:一下)?(?:前排|后排|车内)?"
+    r"(?:车灯|灯光|灯|阅读灯|空调|天窗|车窗)|"
+    r"(?:播放|暂停)音乐|上一首|下一首)[!。?]{0,2}[ \t]{0,3}"
 )
 
 
-def device_command(view):
-    """Only disambiguate a weak speaker cue. Known values and manual matches stand."""
-    if len(view) > 24 or not view.startswith(("奥", "小", "欧")):
-        return False
-    return view[:2] in _WAKE_WORDS and _DEVICE_COMMAND.fullmatch(view, 2) is not None
+def command_addressee(view):
+    """Disambiguate only a whole, bounded command. Retain the source span."""
+    if len(view) > 36 or ("请" not in view and "给我" not in view):
+        return None
+    match = _DEVICE_COMMAND.fullmatch(view)
+    return match.span("wake") if match else None
 
 
 _HAN = r"[\u3400-\u9fff]"
 
 
-def _labels(words, *, omitted=False):
-    """One adjacent transposition in a field label, never in the value."""
+def _labels(words, *, omitted=False, transcribed=False):
+    """Generate one edit per label at import time, never edit the value."""
     labels = set(words.split())
     for key in tuple(labels):
         for i in range(len(key) - 1):
             labels.add(key[:i] + key[i + 1] + key[i] + key[i + 2 :])
+            if transcribed:
+                labels.add(key[: i + 1] + " " + key[i + 1 :])
+                labels.add(key[: i + 1] + key[i:])
+        if transcribed and key.endswith(("人", "者", "员")):
+            labels.add(key + key[-1])
         if omitted and len(key) >= 4:
             for i in range(len(key)):
                 labels.add(key[:i] + key[i + 1 :])
@@ -42,16 +50,20 @@ def _labels(words, *, omitted=False):
 # A field label may be noisy. Require the next personal attribute on the
 # same record and never treat a plausible surname by itself as sufficient.
 _PERSON_LABEL = _labels(
-    "缴款人 签收人 付款人 查询人 咨询人 申请人 委托人 抵押权人 联系人 负责人姓名 经办人姓名 车主姓名"
+    "缴款人 签收人 付款人 查询人 咨询人 申请人 委托人 抵押权人 联系人 负责人姓名 经办人姓名 车主姓名 "
+    "参保人 投保人 取货人 收款人 报修人 接车人 驾驶人 受托人 授权人 承租人 乘客 租客 客人 患者 入住人",
+    transcribed=True,
 )
 _DETAIL_LABEL = _labels(
-    "身份证号 护照号 证件号 住院号 性别 出生日期 员工编号 联系电话 手机号码",
+    "身份证号 身份证复印件 护照号 护照号码 证件号 住院号 性别 出生日期 员工编号 联系电话 手机号码 "
+    "手机 电话 工号 员工号 员工工号 账号 绑定手机 预留联系电话 车架号 车牌号 纳税人识别号 登记住址",
     omitted=True,
+    transcribed=True,
 )
 _ATTRIBUTES = re.compile(
     rf"(?:[ \t]{{0,3}}[,;、|][ \t]{{0,3}}|\r?\n[ \t-]{{0,5}}(?:负责人|本人)?|的)"
-    rf"(?:工作|个人|预留|紧急|绑定)?(?:{_DETAIL_LABEL}|年龄|手机|电话|邮箱|工号|员工号|"
-    r"配药员|开方机构|账 ?号|车架号|车牌号|登记住址|联系(?:方式|邮箱)|纳税人识别号|医保个人编号|"
+    rf"(?:工作|个人|预留|紧急|绑定)?(?:{_DETAIL_LABEL}|年龄|邮箱|"
+    r"配药员|开方机构|收款银行|联系(?:方式|邮箱)|医保个人编号|"
     r"[MF][ ,;]{1,3}(?:年龄|出生日期))"
 )
 # Allow a single repeated syllable on common form labels (e.g. 患者者).
@@ -61,14 +73,18 @@ _STAFF_NUMBER = "|".join(
     k + r"[ :=为]{0,3}[A-Za-z0-9-]{3,22}的的?" for k in ("员工号", "工号", "员工编号")
 )
 _CASE_NUMBER = "|".join(
-    k + r"[ :=为]{0,3}[A-Za-z0-9-]{3,22}, ?[者人]" for k in ("病案号", "订单号", "就诊号", "登记号")
+    k + r"[ :=为]{0,3}[A-Za-z0-9-]{3,22}, ?(?:者患|[者人])"
+    for k in ("病案号", "订单号", "就诊号", "登记号")
 )
 _RECORD = re.compile(
     rf"(?:{_PERSON_LABEL}|巡检人员|检查人员|检修人员|维修人员|随车人员|同行人员|验收人员|"
-    r"投保人|驾驶人|乘客|租客|承租人|客户|顾客|客人人?|员工|车主|联系人|接车人|"
-    r"申请人|本人|患者者?|患儿|孕妇|医师|医生|护士|医护人员|处方人|入住人|用户|账户名|"
+    r"客户|顾客|员工|车主|本人|患儿|孕妇|医师|医生|护士|医护人员|处方人|用户|账户名|"
     rf"{_STAFF_NUMBER}|{_CASE_NUMBER})"
     rf"(?:全称|姓名|名姓|名字)?[ \t:=为是叫]{{0,4}}(?P<name>{_HAN}{{2,4}})(?=[ \t,;、|\r\n的])"
+)
+_SIGN_OFF = re.compile(
+    rf"(?:员|技师|工程师|检查人|检验人|交车人|负责人|复核人|经办人)[ ]{{0,2}}签名"
+    rf"[ ]?:[ \t]{{0,3}}(?P<name>{_HAN}{{2,4}})(?=$|[ \t;。!?,\n])"
 )
 _PHOTO_LIST = re.compile(
     rf"(?:照片|证件|档案|资料|名片)[^。!?\n]{{0,12}}[他她我]的(?P<name>{_HAN}{{2,4}})"
@@ -93,16 +109,20 @@ _RECORD_CUE = re.compile(r"[人号医者儿妇客工员主士师户]")
 _FAMILY = re.compile(speakers.STRONG_SURNAME + "|[阚闵邢禚荀鄞覃解公冉眭应谯嵇湛封汲宣甄宓蔺乐佴]")
 _SALUTATION = re.compile(
     rf"(?:尊敬的?|亲爱的|各位)[\u3400-\u9fff0-9A-Za-z]{{0,23}}?"
-    rf"(?:员工|人员|同事|同学学?|新生生?|学员|会员|车友|客户|乘客|驾驶员|"
-    rf"{_labels('患者 用户 顾客 业主')})"
+    rf"(?:人员|同事|新生生?|学员|会员|车友|客户|乘客|驾驶员|"
+    rf"同 ?学学?|{_labels('员工 患者 用户 顾客 业主', transcribed=True)})"
     rf"(?P<name>{_HAN}{{2,4}})(?=[:,!][ \t\r\n]{{0,4}}(?:您|你|恭喜|祝贺|感谢|欢迎))"
 )
 _GREETING = re.compile(
-    rf"(?:同学|员工|学员|同事|亲爱的|尊敬的|客户|会员|乘客)"
+    rf"(?:同学|员工|学员|同事|亲爱的的?|尊敬的的?|客户|会员|乘客)[ ]?"
     rf"(?P<name>{_HAN}{{2,4}})(?=您好|同学[:!,]|[0-9]{{4}}届)"
 )
+_OPERATOR = re.compile(
+    rf"(?:[早晚夜白]班|技师|接车人|值班员|司机|同事|随车人员)(?P<name>{_HAN}{{2,4}}?)"
+    r"(?=给我|请给|请帮忙|请说话)"
+)
 _TITLED = re.compile(
-    rf"(?:岗位的|应聘的|来访的|前来取车的|等候的|联系的|预约的|签收的|请问是是?|尊敬的的?|亲爱的的?|承租人)"
+    rf"(?:岗位的|负责您|应聘的|来访的|前来取车的|等候的|联系的|预约的|签收的|请问是是?|尊敬的的?|亲爱的的?|承租人)"
     rf"(?P<name>{_HAN}{{2,4}})(?=先生(?!效|产|成|活)|女士|老师|师傅)"
 )
 _SELF = re.compile(
@@ -120,16 +140,16 @@ _SCHEDULE = re.compile(
     rf"(?=[0-9:一二两三四五六七八九十点时分半上下午夜晚 ]{{0,12}}(?:开庭|接车|取车|提车|试驾|交车|面试|预约))"
 )
 _SERVICE = re.compile(
-    rf"(?:租客|乘客|客户|顾客|客人|员工|试驾员|随车人员|同事|学员|会员)"
-    rf"(?P<name>{_HAN}{{2,4}}?)(?=(?:额外|已经|已)?(?:租赁|预约了|预[订定]了|"
-    rf"的{_HAN}{{0,4}}预[订定]|(?:将于|于将)(?:[今明后]天|[0-9])|"
+    rf"(?:租客|乘客|客户|顾客|客人|员工|试驾员|随车人员|同事|学员|会员)[ ]?"
+    rf"(?P<name>{_HAN}{{2,4}}?)(?=(?:额 ?外|已经|已)?(?:租赁|预约了|预预?[订定]了|"
+    rf",您的(?:年|本|岗|工)|的{_HAN}{{0,4}}(?:预[订定]|订预)|(?:将于|于将)(?:[今明后]天|[0-9])|"
     r"提交了?(?:自己的|本人的)?(?:员工编号|工号|身份证|驾驶证)))"
 )
 _BOOKING = re.compile(
     rf"[0-9A-Za-z]下的(?P<name>{_HAN}{{2,4}}?)"
     r"(?=(?:的?预预?[订定]|预的[订定])(?:已|待|将|信息))"
 )
-_EVENT_CUE = re.compile(r"预[订定约]|租赁|将于|于将|提交")
+_EVENT_CUE = re.compile(r"预[订定约]|订预|租赁|将于|于将|提交|,您的")
 _ACTIVITY = re.compile(r"您|先生|女士|老师|师傅|届|同学")
 _COURTESY = re.compile(rf"(?:^|[ \t:;。!?,\n]|尊敬的|亲爱的)(?P<name>{_HAN}{{2,4}})(?=君[, ]?您好)")
 # Staff notices. Require a second field, cause or action. A department
@@ -165,6 +185,8 @@ _NOTICE = re.compile(r"分机|请假|诊|课|缴费|入住|等|[他她]")
 
 
 def _patterns(view):
+    if "给我" in view or "请" in view:
+        yield _OPERATOR
     if _ACTIVITY.search(view):
         if "尊敬" in view or "亲" in view or "各位" in view:
             yield _SALUTATION
@@ -208,6 +230,8 @@ def _candidate(name):
 
 
 def references(view):
+    if " " in view or "\t" in view:
+        yield from short_names.mentions(view)
     for pattern in _patterns(view):
         for m in pattern.finditer(view):
             if pattern is _APPLICATION and _TOPIC.search(m["name"]):
@@ -219,6 +243,10 @@ def references(view):
     ):
         for m in _RECORD.finditer(view):
             if _ATTRIBUTES.match(view, m.end()) and _candidate(m["name"]):
+                yield *m.span("name"), "owner_name", "dialogue.record"
+    if "签名" in view:
+        for m in _SIGN_OFF.finditer(view):
+            if _candidate(m["name"]):
                 yield *m.span("name"), "owner_name", "dialogue.record"
     if ":" in view and "出席" in view:
         yield from speakers.listed_names(view, _ATTENDEES, _candidate)

@@ -93,6 +93,8 @@ def plausible_name(value):
 
 def _spoken(view, padded, found):
     for pattern in (_HUMAN, _INTRO) if _HAS_TITLE.search(view) else (_INTRO,):
+        if pattern is _INTRO and "叫" not in view and "名" not in view:
+            continue
         for m in pattern.finditer(padded):
             if plausible_name(m["value"]):
                 yield *original_span(m, "value"), "owner_name", "context.owner_name"
@@ -143,6 +145,8 @@ _UNRESOLVED = re.compile(
 
 def needs_review(view):
     """After substitution, stop rather than release a possible unhandled name."""
+    if "人" not in view and "名" not in view and "叫" not in view and "驾驶员" not in view:
+        return False
     return any(not _NO_NAME.search(m["value"]) for m in _UNRESOLVED.finditer(view))
 
 

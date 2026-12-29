@@ -185,7 +185,7 @@ def _prepare_service(config, files):
         "purpose": "restart_reproduction",
         "internal": {"orders_only": empty, "omit": sorted(excluded)},
         "comments": comments,
-        "note_profile": "cn_context",
+        "note_profile": "cn_dialogue",
     }
     if strategy:
         protection.validate(strategy, excluded)

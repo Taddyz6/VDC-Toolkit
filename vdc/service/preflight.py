@@ -9,7 +9,7 @@ from pathlib import Path
 from ..files import TABLES, csv_rows, read_job, sha
 from . import context, protection
 from .classify import classify
-from .patterns import whole_value
+from .patterns import CONTEXTUAL, whole_value
 from .redact import Span, folded_view, redact, residuals
 from .schema import ACTIONS, ALLOW, KEYS, OUTPUT, PRIVATE, REQUIRED, action_for
 from .scope import RECORD, assess, layout_for
@@ -259,7 +259,7 @@ def _inspect_notes(data, job):
             review.append(i)
             raw = row.get("note", "")
             classes = residuals(raw, {})
-            if profile == "cn_context":
+            if profile in CONTEXTUAL:
                 classes.update(context.outside_scope(folded_view(raw)))
             signals.append({"row": i, "classes": sorted(classes)})
             continue

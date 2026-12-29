@@ -52,7 +52,7 @@ def score_tables(sample, current, root, progress):
         "recipient": "internal-review",
         "processing_authorized": True,
         "authorization_ref": "local-evaluation",
-        "note_profile": "cn_context" if current else "standard",
+        "note_profile": "cn_dialogue" if current else "standard",
         "internal": {"orders_only": False, "omit": [], "strategy": strategy},
     }
     path = root / "job.json"

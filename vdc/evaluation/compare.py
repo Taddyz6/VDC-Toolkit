@@ -35,7 +35,7 @@ def compare(left, right):
     changed = any(identity(k) for k in ("source", "toolkit", "policy")) or left["details"].get(
         "models"
     ) != right["details"].get("models")
-    options = identity("profile")
+    options = identity("profile") or identity("profile_name")
     mode = (
         ("版本与策略变化" if options else "版本变化")
         if changed

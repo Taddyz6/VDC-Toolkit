@@ -9,6 +9,7 @@ from ..policy import evaluate
 from ..service.benchmark import EXACT
 from ..service.catalog import LABELS
 from ..service.classify import classify
+from ..service.patterns import CONTEXTUAL
 from ..service.preflight import column_issue, value_signals
 from ..service.redact import folded_view, redact
 from .datasets import PROTECTED
@@ -135,7 +136,7 @@ def _spans(values):
 
 
 def _held_reason(profile, text):
-    if profile == "cn_context":
+    if profile in CONTEXTUAL:
         from ..service import context
 
         if context.outside_scope(folded_view(text)):
@@ -213,9 +214,12 @@ def _note(score, key, row, profile):
 
 
 def text_score(records, profile, progress):
-    note_profile = {"reference": "standard", "extended": "cn_extended", "current": "cn_context"}[
-        profile
-    ]
+    note_profile = {
+        "reference": "standard",
+        "extended": "cn_extended",
+        "context": "cn_context",
+        "current": "cn_dialogue",
+    }[profile]
     score = Score()
     fields = records["fields"]
     if fields:

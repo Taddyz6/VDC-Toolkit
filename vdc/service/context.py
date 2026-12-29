@@ -1,4 +1,4 @@
-"""Bounded Chinese service-note cues. Only used by the cn_context profile."""
+"""Bounded Chinese service-note cues shared by the Chinese context profiles."""
 
 import re
 
@@ -46,15 +46,22 @@ _EXCLUDE = re.compile(
 )
 
 
+NAME_PATTERN = _NAME
+
+
+def plausible_name(value):
+    return not (_NO_NAME.search(value) or _EXCLUDE.fullmatch(value))
+
+
 def _spoken(view, found):
     for pattern in (_HUMAN, _INTRO):
         for m in pattern.finditer(view):
-            if not (_NO_NAME.search(m["value"]) or _EXCLUDE.fullmatch(m["value"])):
+            if plausible_name(m["value"]):
                 yield *m.span("value"), "owner_name", "context.owner_name"
     if not found:
         return
     for m in _SPOKEN.finditer(view):
-        if _NO_NAME.search(m["value"]) or _EXCLUDE.fullmatch(m["value"]):
+        if not plausible_name(m["value"]):
             continue
         a, b = m.span("value")
         left, right = view[max(0, a - 10) : a], view[b : b + 13]
@@ -113,7 +120,7 @@ def matches(view, anchors):
         return
     for match in _PERSON.finditer(view):
         start, end = match.span("value")
-        if _NO_NAME.search(match["value"]) or _EXCLUDE.fullmatch(match["value"]):
+        if not plausible_name(match["value"]):
             continue
         left = view[max(0, start - 10) : start]
         right = view[end : end + 14]

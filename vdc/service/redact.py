@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from itertools import pairwise
 
 from . import context as chinese_context
-from . import patterns
+from . import dialogue, patterns
 
 _TOKENS = {
     "email": "[邮箱]",
@@ -32,6 +32,7 @@ _TAG = re.compile("|".join(map(re.escape, _TOKENS.values())))
 # Translate a single character at a time so that indexing remains valid.
 _FOLD = {x: x - 0xFEE0 for x in range(0xFF01, 0xFF5F)}
 _FOLD.update(str.maketrans({"　": " ", "–": "-", "‑": "-", "—": "-"}))
+_FOLDABLE = re.compile(r"[\uff01-\uff5e　–‑—]")
 _VIN_CASE = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _VERSION, _VIN, _PHONE, _LANDLINE = (
     patterns.VERSION,
@@ -66,7 +67,15 @@ Span = tuple[int, int, str]
 
 def folded_view(text: str) -> str:
     # Keep a barrier between adjacent fragments, also on a second redaction pass.
-    return _TAG.sub(lambda m: "■" * len(m[0]), text.translate(_FOLD))
+    return _barriers(_fold(text))
+
+
+def _fold(text):
+    return text.translate(_FOLD) if _FOLDABLE.search(text) else text
+
+
+def _barriers(view):
+    return _TAG.sub(lambda m: "■" * len(m[0]), view) if "[" in view else view
 
 
 def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
@@ -102,13 +111,7 @@ def _known_spans(view: str, known: dict[str, str]) -> Iterator[Span]:
             yield start, end, label
 
 
-def _spans(view: str, known: dict[str, str], profile):
-    for start, end, label in _known_spans(view, known):
-        yield start, end, label, "known"
-    signals = list(patterns.matches(view, profile))
-    yield from signals
-    if profile == "cn_context":
-        yield from chinese_context.matches(view, signals)
+def _tagged(view: str):
     for field in _FIELDS.finditer(view):
         start = field.end()
         if view.startswith("■", start):
@@ -126,7 +129,9 @@ def _spans(view: str, known: dict[str, str], profile):
 
 
 def _unsafe(text: str) -> bool:
-    return any(c not in "\t\r\n" and unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in text)
+    return not text.isprintable() and any(
+        c not in "\t\r\n" and unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in text
+    )
 
 
 def _phone_matches(compact: str) -> Iterator[re.Match]:
@@ -155,13 +160,19 @@ def _review_ranges(view: str) -> Iterator[tuple[int, int, int, str]]:
 
 def residuals(text: str, known: dict[str, str]) -> set[str]:
     """Report suspect classes without returning the evidence itself."""
-    view = folded_view(text)
-    hits = {"control"} if _unsafe(text) else set()
-    hits.update(label for _, _, label in _known_spans(view, known))
+    plain = _fold(text)
+    hits = _residuals(plain, _barriers(plain), known)
+    if _unsafe(text):
+        hits.add("control")
+    return hits
+
+
+def _residuals(text, view, known):
+    hits = {label for _, _, label in _known_spans(view, known)}
     # Wider separators than the writer, including numbers broken across lines.
     if (
         _TEL_HINT.search(view)
-        or patterns.PARTIAL_PHONE.search(text.translate(_FOLD))
+        or patterns.PARTIAL_PHONE.search(text)
         or any(_phone_matches(_PHONE_GAPS.sub("", view)))
     ):
         hits.add("phone")
@@ -184,15 +195,11 @@ def residuals(text: str, known: dict[str, str]) -> set[str]:
     return hits
 
 
-def _automatic_spans(view, known, profile):
-    if profile == "standard" and any(pattern.search(view) for pattern in _REVIEW_HINTS.values()):
-        raise ValueError(_REVIEW)
+def _winners(candidates):
     # Preserve the longest outer entity when it contains a shorter match.
     winners = {}
     last_end = 0
-    for start, end, label, rule in sorted(
-        _spans(view, known, profile), key=lambda s: (s[0], -s[1])
-    ):
+    for start, end, label, rule in sorted(candidates, key=lambda s: (s[0], -s[1])):
         if start < last_end:
             if end > last_end:
                 raise ValueError(_REVIEW)
@@ -212,33 +219,12 @@ def _replace(text, spans):
     return "".join(parts)
 
 
-def redact(
-    text: str,
-    known: dict[str, str],
-    *,
-    manual: list[Span] | None = None,
-    profile: str = "standard",
-    rules: list[str] | None = None,
-    evidence: list[dict] | None = None,
-) -> tuple[str, dict[str, int]]:
-    """Apply additions bound to this note by preflight, without changing automatic matches."""
-    if _unsafe(text):
-        raise ValueError(_REVIEW)
-    view = folded_view(text)
-    if profile == "cn_context" and chinese_context.outside_scope(view):
-        raise ValueError("备注包含当前工单规则不支持的证件或支付账号，请移除该列或核对来源。")
-    methods = _automatic_spans(view, known, profile)
-    contextual = [span for span, rule in methods.items() if rule.startswith("context.")]
-    if contextual:
-        # Context may add protection to a releasable note, but must never
-        # silently unlock a note the established recognizers would stop.
-        # Reuse the original decision on the unmodified input. An explicit
-        # reviewer correction for a suggested span still takes precedence.
-        redact(text, known, manual=manual, profile="cn_extended")
-        if manual:
-            for span in contextual:
-                if span in manual:
-                    del methods[span]
+def _render(text, view, known, methods, manual, contextual):
+    if manual:
+        # An exact reviewer annotation of a contextual match keeps its provenance.
+        for span, rule in list(methods.items()):
+            if rule.startswith(("context.", "dialogue.")) and span in manual:
+                del methods[span]
     spans = list(methods)
     if manual:
         # Additions may not disguise a malformed or unrecognized entity.
@@ -263,12 +249,54 @@ def redact(
         spans.sort()
         if any(right[0] < left[1] for left, right in pairwise(spans)):
             raise ValueError(_REVIEW)
-    counts = Counter(label for _, _, label in spans)
-    text = _replace(text, spans)
-    if residuals(text, known) or (
-        profile == "cn_context" and chinese_context.needs_review(folded_view(text))
-    ):
+    output = _replace(text, spans) if spans else text
+    plain = _fold(output)
+    result = _barriers(plain) if spans else view
+    # The input was already checked for control characters. Our replacements
+    # contain only printable characters, so a second control scan is redundant.
+    if _residuals(plain, result, known) or (contextual and chinese_context.needs_review(result)):
         raise ValueError(_REVIEW)
+    return output, spans
+
+
+def redact(
+    text: str,
+    known: dict[str, str],
+    *,
+    manual: list[Span] | None = None,
+    profile: str = "standard",
+    rules: list[str] | None = None,
+    evidence: list[dict] | None = None,
+) -> tuple[str, dict[str, int]]:
+    """Apply additions bound to this note by preflight, without changing automatic matches."""
+    if _unsafe(text):
+        raise ValueError(_REVIEW)
+    view = folded_view(text)
+    contextual = profile in patterns.CONTEXTUAL
+    if contextual and chinese_context.outside_scope(view):
+        raise ValueError("备注包含当前工单规则不支持的证件或支付账号，请移除该列或核对来源。")
+    if profile == "standard" and any(pattern.search(view) for pattern in _REVIEW_HINTS.values()):
+        raise ValueError(_REVIEW)
+    # Recognize each format once. Reuse these offsets across successive
+    # policies, but preserve all earlier refusal and manual-correction checks.
+    signals = list(patterns.matches(view, profile))
+    direct = [(*span, "known") for span in _known_spans(view, known)] + signals
+    tagged = list(_tagged(view))
+    hints = list(chinese_context.matches(view, signals)) if contextual else []
+    candidates = direct + hints + tagged
+    methods = _winners(candidates)
+    if hints and any(rule.startswith("context.") for rule in methods.values()):
+        _render(text, view, known, _winners(direct + tagged), manual, False)
+    output, spans = _render(text, view, known, methods, manual, contextual)
+    if profile == "cn_dialogue":
+        extra = list(dialogue.matches(view, signals))
+        if extra:
+            if tagged:
+                fields = list(dialogue.refine_fields(view, tagged, extra, signals))
+                candidates = direct + hints + fields
+            methods = _winners(candidates + extra)
+            output, spans = _render(text, view, known, methods, manual, True)
+    counts = Counter(label for _, _, label in spans)
     if rules is not None:
         rules.extend(methods.get(span, "manual") for span in spans)
     if evidence is not None:
@@ -282,4 +310,4 @@ def redact(
             }
             for start, end, label in spans
         )
-    return text, dict(counts)
+    return output, dict(counts)

@@ -18,7 +18,8 @@ PROFILES = {
     "text": {
         "reference": "固定列名 · 基础文本",
         "extended": "多证据分类 · 扩展文本",
-        "current": "多证据分类 · 上下文识别",
+        "context": "多证据分类 · 上下文识别",
+        "current": "多证据分类 · 对话增强",
     },
     "structured": {"reference": "代号映射 · 原粒度", "current": "代号映射 · 泛化及低频抑制"},
     "grading": {"current": "本机 OPA · 逐条件核对"},

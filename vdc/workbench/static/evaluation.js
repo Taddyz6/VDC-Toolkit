@@ -566,8 +566,12 @@ export function evaluationPage(status, home) {
         return;
       }
       if (!other.some((r) => r.id === prior)) {
-        // Prefer a version comparison with the strategy held fixed. If only
-        // one release is available, show a different strategy before a rerun.
+        // A dialogue comparison needs scores recorded with the same annotation
+        // diagnostics. Prefer that pair, and keep all historical runs selectable.
+        const contextRun =
+          s.counts.notes && run.profile === "current" && run.strategy === data.profiles.text.current
+            ? other.find((r) => r.profile === "context" && r.version.source === run.version.source)
+            : null;
         const changed = other.filter(
           (r) =>
             r.version.source !== run.version.source ||
@@ -575,7 +579,8 @@ export function evaluationPage(status, home) {
             r.version.policy !== run.version.policy,
         );
         prior = (
-          changed.find((r) => r.profile === run.profile) ||
+          contextRun ||
+          changed.find((r) => r.profile === run.profile && r.strategy === run.strategy) ||
           changed[0] ||
           other.find((r) => r.profile !== run.profile) ||
           other[0]

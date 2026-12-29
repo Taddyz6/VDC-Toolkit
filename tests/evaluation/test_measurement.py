@@ -12,7 +12,7 @@ from vdc.evaluation.datasets import FORMAT, builtin, media_set, template, text_s
 from vdc.evaluation.engine import execute
 from vdc.evaluation.media import frame_result
 from vdc.evaluation.public import independent, measures, pii
-from vdc.evaluation.score import Score, text_score
+from vdc.evaluation.score import Score, _difference, text_score
 from vdc.evaluation.structured import score_tables
 from vdc.files import as_json, sha
 
@@ -203,6 +203,92 @@ class Metrics(unittest.TestCase):
         self.assertEqual(result["metrics"]["keep"]["count"], 0)
         self.assertEqual(result["failed"], 2)
 
+    def test_excess_counts_only_unlabelled_characters_on_complete_outputs(self):
+        data = {
+            "notes": [
+                row(),
+                row(spans=[[2, 11, "phone"]]),
+                row(expect="keep", spans=[]),
+                row(text="普通故障", expect="keep", spans=[]),
+                row(expect="observe", spans=[[2, 11, "phone"]]),
+                row(text="联系 user @ example.invalid", spans=[[3, 25, "email"]]),
+                row(expect="review", spans=[]),
+            ]
+        }
+        result = score(data)
+        self.assertEqual(
+            result["details"]["overmask"],
+            {
+                "rows": 4,
+                "affected": 2,
+                "characters": 13,
+                "background": 23,
+                "whole": 1,
+                "edge": 1,
+            },
+        )
+        found = failures(result, reason="含误遮字符")
+        self.assertEqual(found["overmask_count"], 2)
+        self.assertEqual(sum(found["reasons"].values()), result["failed"])
+        self.assertEqual([item["key"] for item in found["items"]], ["T0002", "T0003"])
+        self.assertIn("[11,13)", found["items"][0]["overmasked"])
+        self.assertNotIn("19900000001", str(result))
+        self.assertNotIn("example.invalid", str(result))
+
+    def test_interval_difference_matches_independent_character_masks(self):
+        # All pairs of binary masks over six positions, including adjacent
+        # spans, disjoint gaps, complete overlap and empty ranges.
+        def expand(spans):
+            return [i for a, b, _ in spans for i in range(a, b)]
+
+        def segments(bits, limit):
+            spans = []
+            for i in range(6):
+                if bits & (1 << i):
+                    if spans and spans[-1][1] == i and i % limit:
+                        spans[-1] = (spans[-1][0], i + 1, "phone")
+                    else:
+                        spans.append((i, i + 1, "phone"))
+            return spans
+
+        for a in range(64):
+            gold = segments(a, 4)
+            for b in range(64):
+                actual = segments(b, 3)
+                gaps = list(_difference(gold, actual))
+                result = [piece for _, parts in gaps for piece in parts]
+                self.assertEqual(expand(result), sorted(set(expand(gold)) - set(expand(actual))))
+                self.assertEqual(
+                    [s for s, _ in gaps],
+                    [s for s in gold if set(expand([s])) - set(expand(actual))],
+                )
+
+    def test_boundary_spanning_multiple_targets_and_wrong_class(self):
+        item = row(
+            text="电话19900000001", spans=[[2, 4, "phone"], [6, 10, "phone"], [11, 13, "phone"]]
+        )
+        result = score({"notes": [item, row(spans=[[2, 13, "address"]])]})
+        mask = result["details"]["overmask"]
+        self.assertEqual(
+            (mask["affected"], mask["characters"], mask["edge"], mask["whole"]), (1, 3, 1, 0)
+        )
+        self.assertIn("[4,6)", result["failures"][0]["overmasked"])
+        self.assertIn("[10,11)", result["failures"][0]["overmasked"])
+        self.assertNotIn("overmasked", result["failures"][1])
+        self.assertEqual(result["metrics"]["uncovered"]["count"], 0)
+
+    def test_dialogue_strategy_compares_current_and_prior_policy(self):
+        item = row(
+            text="陈小甲的contact info: 19900000001",
+            spans=[[0, 3, "owner_name"], [18, 29, "phone"]],
+        )
+        for profile, expected in (("context", 1), ("current", 0)):
+            result = score({"notes": [item]}, profile)
+            self.assertEqual(result["metrics"]["uncovered"]["count"], expected)
+            self.assertEqual(result["details"]["overmask"]["affected"], 0)
+        observed = score({"notes": [row(expect="observe")]})
+        self.assertEqual(observed["details"]["overmask"]["rows"], 0)
+
     def test_real_structured_runs_have_same_input_and_fresh_aliases(self):
         inputs = []
         for current in (False, True):
@@ -259,6 +345,17 @@ class Comparison(unittest.TestCase):
         changed["version"]["source"] = "e" * 64
         self.assertEqual(compare(b, changed)["mode"], "版本变化")
         self.assertEqual(compare(a, changed)["mode"], "版本与策略变化")
+
+    def test_old_results_remain_comparable_without_synthetic_zeroes(self):
+        newer = self.result("current")
+        older = copy.deepcopy(newer)
+        del older["details"]["overmask"]
+        older["version"]["profile_name"] = "多证据分类 · 上下文识别"
+        delta = compare(older, newer)
+        self.assertEqual(delta["mode"], "策略变化")
+        self.assertIsNone(delta["overmask_points"]["rows"])
+        self.assertEqual(compare(newer, newer)["overmask_points"]["rows"], 0)
+        self.assertIsNone(compare(older, older)["overmask_points"]["characters"])
 
     def test_pagination_search_and_categories(self):
         old, new = self.result("reference"), self.result("current")

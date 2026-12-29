@@ -144,6 +144,43 @@ def _held_reason(profile, text):
     return "人工拦截"
 
 
+def _difference(spans, coverage):
+    """Each non-covered span and its disjoint gaps. Both lists are ordered."""
+    index = 0
+    for span in spans:
+        start, end, label = span
+        cursor = start
+        parts = []
+        while index < len(coverage):
+            left, right, _ = coverage[index]
+            if left >= end:
+                break
+            if left > cursor:
+                parts.append((cursor, left, label))
+            cursor = max(cursor, right)
+            if cursor >= end:
+                break
+            index += 1
+        if cursor < end:
+            parts.append((cursor, end, label))
+        if parts:
+            yield span, parts
+
+
+def _overmask(stats, length, gold, actual):
+    """Only evaluate the background of fully annotated, returned examples."""
+    stats["rows"] += 1
+    stats["background"] += length - sum(b - a for a, b, _ in gold)
+    extra = []
+    if actual != gold:
+        for span, parts in _difference(actual, gold):
+            stats["whole" if parts == [span] else "edge"] += 1
+            extra.extend(parts)
+    stats["affected"] += int(bool(extra))
+    stats["characters"] += sum(b - a for a, b, _ in extra)
+    return extra
+
+
 def _note(score, key, row, profile):
     text, expected = row["text"], row["expect"]
     gold = [tuple(s) for s in row["spans"]]
@@ -156,6 +193,9 @@ def _note(score, key, row, profile):
         # No output, so partial recognition is not credited.
         state, output, actual = "review", None, []
     gaps = []
+    extra = []
+    if state != "review" and expected in ("redact", "keep"):
+        extra = _overmask(score.details["overmask"], len(text), gold, actual)
     missed = Counter(gold) - Counter(actual)
     success = state == expected
     if expected in ("redact", "observe"):
@@ -170,13 +210,8 @@ def _note(score, key, row, profile):
         if state != "review":
             score.count("auto_miss", sum(missed.values()), len(gold))
             # A wider mask is a precision error, not an exposed original span.
-            for start, end, label in gold:
-                cursor = start
-                for left, right, _ in actual:
-                    if left <= cursor < right:
-                        cursor = right
-                if cursor < end:
-                    gaps.append((start, end, label))
+            if missed:
+                gaps = [span for span, _ in _difference(gold, actual)]
             score.count("uncovered", len(gaps), len(gold))
         for span in gold:
             group = score.groups.setdefault(
@@ -208,7 +243,8 @@ def _note(score, key, row, profile):
             reason,
             EXPECTED[expected] + (" · " + _spans(gold) if gold else ""),
             EXPECTED[state] + (" · " + _spans(actual) if actual else ""),
-            labels=sorted({k for _, _, k in (gaps or list(missed) or actual)}),
+            labels=sorted({k for _, _, k in (gaps or list(missed) or actual) + extra}),
+            **({"overmasked": _spans(extra)} if extra else {}),
             **({"uncovered": _spans(gaps)} if gaps else {}),
         )
 
@@ -244,6 +280,9 @@ def text_score(records, profile, progress):
             )
         progress(index)
     if records["notes"]:
+        score.details["overmask"] = dict.fromkeys(
+            ("rows", "affected", "characters", "background", "whole", "edge"), 0
+        )
         for k in ("entity_miss", "auto_miss", "uncovered", "redaction", "held", "keep", "review"):
             score.count(k, 0, 0)
     for index, row in enumerate(records["notes"], 1):

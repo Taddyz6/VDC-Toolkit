@@ -334,6 +334,33 @@ class Evidence(unittest.TestCase):
 
 
 class WorkflowChecks(BoardCase):
+    def test_dialogue_defaults_reach_preview_and_survive_audited_archive(self):
+        sample = (
+            EXAMPLE.decode("utf-8-sig")
+            .replace("回访电话：199.0000.0001", "请联系张小样 phone：199.0000.0001")
+            .replace("交车点：示例市测试路2号", "快递寄到示例新村17号")
+            .encode("utf-8-sig")
+        )
+        plan = self.new(service(), sheet(sample))["plan"]
+        self.assertFalse(plan["issues"])
+        self.run_job()
+        for role in ("biz", "legal"):
+            rows = self.preview()["rows"]
+            self.assertEqual(rows[0][-1], "请联系[姓名] phone：[电话]，行驶中车机重启。")
+            self.assertEqual(rows[1][-1], "快递寄到[地址]，升级后再次重启。")
+            self.assertEqual(rows[2][-1], "冷启动后仪表正常，车机重启。")
+            self.finish_tables(role)
+            self.approve(role)
+        self.action("archive")
+        report = self.action("report")["markdown"]
+        for raw in ("张小样", "示例新村", "199.0000.0001"):
+            self.assertNotIn(raw, str(plan) + report)
+        self.board.close()
+        self.open()
+        self.item = self.board.detail(self.key, "owner01")
+        self.assertEqual(self.item["state"], "ARCHIVED")
+        self.assertEqual(self.action("report")["markdown"], report)
+
     def test_review_archive_and_strategy_replay(self):
         config = service(
             annotations='{"sheet":{"vehicle_id":"车辆识别代号"}}',

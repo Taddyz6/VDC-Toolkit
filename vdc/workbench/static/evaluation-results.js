@@ -21,7 +21,7 @@ const keys = {
   video: ["face_miss", "plate_miss", "false_mask", "empty"],
 };
 const guidance = {
-  text: "分类准确率以有明确类别的字段为分母，转复核也计入未正确分类。应转复核的歧义列另计。敏感字段错分到另一保护类计入错分。实体识别按原文区间和类别严格匹配，转人工的正样本文本全部计入漏识别。自动输出两项指标只统计实际返回的文本，未全遮指至少一个原字符未被覆盖。整条文本的替换、类别及位置都正确才算脱敏成功。",
+  text: "分类准确率以有明确类别的字段为分母，转复核也计入未正确分类。应转复核的歧义列另计。敏感字段错分到另一保护类计入错分。实体识别按原文区间和类别严格匹配，转人工的正样本文本全部计入漏识别。自动输出中的未全遮指至少一个标注字符未被覆盖。误遮只统计完整标注且实际返回的文本，按多遮的文本条数或标注以外的字符数计算。仅核对指定实体和转人工的文本不参与误遮统计。整条文本的替换、类别及位置都正确才算脱敏成功。",
   structured:
     "每辆模拟车对应两张工单和两条故障记录。逐单核对代号唯一性、关联、标识删除、备注、版本和车型，全部符合本次策略才计成功。原粒度与收窄策略按各自预期评分。代号可回查，不能据此认定已匿名化。",
   grading:
@@ -43,6 +43,38 @@ const applicable = (r) => Object.entries(r.metrics).filter(([, v]) => v.total);
 const method = (r) => guidance[r.set.kind] || guidance.media;
 const reading =
   "本机 CPU 时间包含评测子进程、原生线程和已结束的规则子进程。墙钟耗时计入处理、核验和评分，不含排队与上传。吞吐按墙钟计算。";
+const extraLabels = { rows: "文本误遮率", characters: "非敏感字符误遮率" };
+function maskMetrics(r) {
+  const m = r.details.overmask;
+  if (!m) return {};
+  return {
+    rows: { name: extraLabels.rows, count: m.affected, total: m.rows, higher: false },
+    characters: { name: extraLabels.characters, count: m.characters, total: m.background, higher: false },
+  };
+}
+function precisionNote(m) {
+  if (!m.rows) return "没有自动输出且完整标注的文本，无法计算误遮率。";
+  return (
+    "按完整标注核对 " +
+    numeric(m.rows) +
+    " 条自动输出，其中 " +
+    numeric(m.affected) +
+    " 条误遮，共多遮 " +
+    numeric(m.characters) +
+    " 个字符。整段误遮 " +
+    numeric(m.whole) +
+    " 处，边界多遮 " +
+    numeric(m.edge) +
+    " 处。"
+  );
+}
+function groupRates(r) {
+  return Object.fromEntries(
+    Object.entries(r.groups)
+      .filter(([, g]) => g.uncovered != null)
+      .map(([k, g]) => [k, { count: g.uncovered, total: g.total - g.held }]),
+  );
+}
 function speed(r) {
   const s = r.speed;
   return el(
@@ -178,8 +210,12 @@ function extra(r) {
 }
 const tipPair = (title, value) => el("div", "", el("strong", "", title), el("p", "", value));
 export function results(r, backtrace) {
-  const metrics = r.metrics;
-  const main = keys[r.set.kind].filter((k) => metrics[k]?.total);
+  const metrics = { ...r.metrics, ...maskMetrics(r) };
+  const focus =
+    !metrics.classification?.total && metrics.rows?.total
+      ? ["redaction", "uncovered", "rows", "held"]
+      : keys[r.set.kind];
+  const main = focus.filter((k) => metrics[k]?.total);
   for (const [k] of applicable(r)) if (main.length < 4 && !main.includes(k)) main.push(k);
   if (!main.length) main.push(...keys[r.set.kind].filter((k) => metrics[k]).slice(0, 3));
   const cards = el(
@@ -250,6 +286,8 @@ export function results(r, backtrace) {
       ),
     );
   }
+  if (r.details.overmask) panel.append(subtitle(precisionNote(r.details.overmask)));
+  else if (metrics.uncovered) panel.append(subtitle("此历史记录未统计文本误遮。"));
   panel.append(
     head("CPU 处理效率", subtitle(r.speed.units + " " + r.speed.unit)),
     speed(r),
@@ -286,9 +324,37 @@ export function compareResults({ base: a, result: b, comparison: c }, review) {
     rateCell(m),
     diffCell(c.points[k], m.higher),
   ]);
+  const am = maskMetrics(a),
+    bm = maskMetrics(b);
+  const measuredCell = (m) => (m ? rateCell(m) : "未统计");
+  if (a.details.overmask || b.details.overmask) {
+    for (const [k, labelText] of Object.entries(extraLabels))
+      tableRows.push([
+        labelText,
+        measuredCell(am[k]),
+        measuredCell(bm[k]),
+        diffCell(c.overmask_points[k], false),
+      ]);
+  }
+  const ag = groupRates(a),
+    bg = groupRates(b);
+  const byKind = Object.entries(bg)
+    .filter(([k]) => ag[k])
+    .map(([k, g]) => [
+      display(k),
+      rateCell(ag[k]),
+      rateCell(g),
+      diffCell(ag[k].total && g.total ? 100 * (g.count / g.total - ag[k].count / ag[k].total) : null, false),
+    ]);
   nodes.append(
     table(["指标", "基准记录", "对比记录", "变化值"], tableRows, "ev-table"),
     subtitle("分母变化时请同时核对计数。程序摘要发生变化只表明代码不同，不能单独解释效果变化。"),
+    ...(byKind.length
+      ? [
+          head("各类别未全遮情况", subtitle("未全遮实体 / 自动输出实体")),
+          table(["类别", "基准记录", "对比记录", "变化值"], byKind, "ev-table"),
+        ]
+      : []),
     head("运行环境与效率"),
     table(
       ["项目", "基准记录", "对比记录"],
@@ -359,6 +425,7 @@ function inspect(row) {
     tipPair("预期", row.expected),
     tipPair(row.change === "fixed" ? "基准记录" : "实际", row.actual),
   );
+  if (row.overmasked) detail.append(tipPair("误遮的原文区间", row.overmasked));
   if (row.uncovered) detail.append(tipPair("未全遮的标注区间", row.uncovered));
   if (row.previous) detail.append(tipPair("基准记录", row.previous));
   if (row.diagram) detail.append(diagram(row.diagram));
@@ -381,8 +448,10 @@ export function failures(context, group, back) {
         filters: { group, reason: reason.value, label: category.value, query: query.value, page },
       });
       if (current !== stamp || !box.isConnected) return;
-      if (reason.options.length === 1)
+      if (reason.options.length === 1) {
         for (const [k, n] of Object.entries(data.reasons)) reason.add(new Option(k + " · " + n, k));
+        if (data.overmask_count) reason.add(new Option("含误遮字符 · " + data.overmask_count, "含误遮字符"));
+      }
       if (category.options.length === 1) for (const k of data.labels) category.add(new Option(display(k), k));
       const pages = Math.max(1, Math.ceil(data.total / data.size));
       const prev = button("上一页", () => search(page - 1), "outline"),
@@ -469,9 +538,28 @@ export function report({ result: r, base, comparison }) {
       "| 指标 | 计数 / 分母 | 比例 |",
       "| --- | ---: | ---: |",
     );
-    for (const m of Object.values(record.metrics))
+    for (const m of Object.values({ ...record.metrics, ...maskMetrics(record) }))
       lines.push("| " + m.name + " | " + ratio(m) + " | " + rate(m) + " |");
     lines.push("");
+    if (record.details.overmask) lines.push(precisionNote(record.details.overmask), "");
+    else if (record.metrics.uncovered) lines.push("此历史记录未统计文本误遮。", "");
+    const grouped = Object.entries(groupRates(record));
+    if (grouped.length) {
+      lines.push("| 类别 | 未全遮 / 自动输出实体 | 未全遮率 | 转人工实体 |", "| --- | ---: | ---: | ---: |");
+      for (const [k, m] of grouped)
+        lines.push(
+          "| " +
+            display(k) +
+            " | " +
+            ratio(m) +
+            " | " +
+            rate(m) +
+            " | " +
+            numeric(record.groups[k].held) +
+            " |",
+        );
+      lines.push("");
+    }
     if (record.details.observe)
       lines.push("其中 " + record.details.observe + " 条仅核对指定实体，不计入整条脱敏成功率。", "");
     if (record.metrics.held?.total && record.metrics.held.count === record.metrics.held.total)
@@ -492,6 +580,8 @@ export function report({ result: r, base, comparison }) {
     for (const [k, n] of Object.entries(comparison.differences)) lines.push("- " + reasons[k] + " " + n);
     for (const [k, n] of Object.entries(comparison.points))
       if (n != null) lines.push("- " + r.metrics[k].name + " " + calc(n) + " 个百分点");
+    for (const [k, n] of Object.entries(comparison.overmask_points))
+      if (n != null) lines.push("- " + extraLabels[k] + " " + calc(n) + " 个百分点");
   }
   lines.push("", "## 统计口径", "", method(r), "", reading, "", "结果仅反映本批样本，不构成合规结论。");
   downloadMarkdown({ filename: "VDC-效果评测-" + r.id.slice(-8) + ".md", markdown: lines.join("\n") + "\n" });

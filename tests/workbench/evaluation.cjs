@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
 
 module.exports = async function run({ applicant, business, compliance, login, use, capture, media, rules }) {
   for (const p of [applicant, business]) assert(await p.locator("#evaluate").isHidden());
@@ -78,6 +79,16 @@ module.exports = async function run({ applicant, business, compliance, login, us
     notes: [
       { text: "回访电话：19900000001。", expect: "redact", spans: [[5, 16, "phone"]] },
       { text: "示例甲来取车", expect: "redact", spans: [[0, 3, "owner_name"]] },
+      { text: "邮箱qa@example.orghhh", expect: "redact", spans: [[2, 16, "email"]] },
+      { text: "交车点在模拟村36号。", expect: "redact", spans: [[4, 10, "address"]] },
+      {
+        text: "通知王小乙，电话19900000001",
+        expect: "redact",
+        spans: [
+          [2, 5, "owner_name"],
+          [8, 19, "phone"],
+        ],
+      },
     ],
   };
   await find("#modal input[type=file]")
@@ -92,8 +103,24 @@ module.exports = async function run({ applicant, business, compliance, login, us
   await find(".ev-head h2")
     .getByText(/工单校验/)
     .waitFor();
+  await done("context");
   await done();
-  assert(!/19900000001|示例甲/.test(await find(".ev-center").innerText()));
+  const privateText = /19900000001|示例甲|模拟村|王小乙|qa@example/;
+  assert.doesNotMatch(await find(".ev-center").innerText(), privateText);
+  assert.match(await find(".ev-results").innerText(), /共多遮 3 个字符/);
+  await capture("evaluation-dialogue");
+  await tab("compare");
+  await find(".ev-comparison").waitFor();
+  assert.match(await find(".ev-body").innerText(), /各类别未全遮情况/);
+  assert.match(await find(".ev-body").innerText(), /非敏感字符误遮率/);
+  const exported = p.waitForEvent("download");
+  await button("导出指标摘要").click();
+  const summary = await fs.readFile(await (await exported).path(), "utf8");
+  assert.match(summary, /文本误遮率/);
+  assert.match(summary, /未全遮 \/ 自动输出实体/);
+  assert.doesNotMatch(summary, privateText);
+  for (const w of [1000, 600, 390, 320, 1410]) await width(w);
+  await capture("evaluation-dialogue-compare");
   await tab("bad");
   await find(".ev-failures tbody").waitFor();
   await button("回查").first().click();
@@ -101,6 +128,16 @@ module.exports = async function run({ applicant, business, compliance, login, us
   assert.match(await find("#modal").innerText(), /未全遮的标注区间/);
   assert.doesNotMatch(await find("#modal").innerText(), /19900000001|示例甲/);
   await p.keyboard.press("Escape");
+  await find(".ev-filters select").first().selectOption("含误遮字符");
+  await find(".ev-pager").getByText("共 1 个样本", { exact: true }).waitFor();
+  await button("回查").first().click();
+  await find("#modal[open]").waitFor();
+  const detail = await find("#modal").innerText();
+  assert.match(detail, /误遮的原文区间/);
+  assert.match(detail, /\[16,19\)/);
+  assert.doesNotMatch(detail, privateText);
+  await p.keyboard.press("Escape");
+  console.log("PASS dialogue mask boundaries, false positives, comparison and private Markdown");
   await tab("summary");
   await button("归档测试集").click();
   await button("归档", "#modal").click();

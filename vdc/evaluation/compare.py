@@ -25,6 +25,20 @@ def changes(left, right):
     }
 
 
+def _overmask_points(left, right):
+    # Optional diagnostics do not invalidate a previous score. Absence of
+    # the breakdown on an older snapshot is different from zero extra text.
+    a = left["details"].get("overmask", {})
+    b = right["details"].get("overmask", {})
+
+    def points(key, total):
+        if not a.get(total) or not b.get(total):
+            return None
+        return round(100 * (b[key] / b[total] - a[key] / a[total]), 5)
+
+    return {"rows": points("affected", "rows"), "characters": points("characters", "background")}
+
+
 def compare(left, right):
     delta = changes(left, right)
     lv, rv = left["version"], right["version"]
@@ -54,6 +68,7 @@ def compare(left, right):
         "differences": {k: len(v) for k, v in delta.items()},
         "mode": mode,
         "points": rate,
+        "overmask_points": _overmask_points(left, right),
         "environment_changed": any(
             identity(k) for k in ("system", "arch", "logical_cpus", "python")
         )
@@ -79,7 +94,7 @@ def failures(result, *, base=None, group="all", reason="", query="", label="", p
     selected = [
         r
         for r in rows
-        if (not reason or r["reason"] == reason)
+        if (not reason or r["reason"] == reason or (reason == "含误遮字符" and "overmasked" in r))
         and (not label or label in r.get("labels", ()))
         and query.strip().upper() in r["key"]
     ]
@@ -98,5 +113,6 @@ def failures(result, *, base=None, group="all", reason="", query="", label="", p
         "page": page,
         "size": 12,
         "reasons": dict(reasons),
+        "overmask_count": sum("overmasked" in r for r in rows),
         "labels": labels,
     }

@@ -134,7 +134,7 @@ _BLOCK = re.compile(
 # keep compound towers together, and require a recognizable right boundary.
 _RECORDED_PLACE = (
     rf"(?:{_POSTAL_CUE}|地点|场所|住所|房屋|住宅|公寓|宿舍|交车点|取车点|接车点|送车点|"
-    rf"登记地|参保地|所在地|户籍地|送往|搬到|我在|停在|约在|前往|到达|抵达|去|"
+    rf"登记地|参保地|所在地|户籍地|送往|搬到|我在|停在|约在|前往|到达|抵达|去去?|"
     rf"址地|点地|屋房|配地送址|[住地]址址|[住地][是为]址|地(?=[是为]{_HAN}{{1,6}}[市县区]))"
 )
 # A common 0/O transcription error in a six-position postal suffix.
@@ -143,6 +143,7 @@ _RECORDED_BLOCK = re.compile(
     rf"{_RECORDED_PLACE}(?!址)(?:[ ,]{{0,2}}{_HAN}{{0,6}}(?:写|填|记)(?:了|的是))?"
     rf"[ \t:=]{{0,3}}(?:均为|位于|[是为在]{{1,2}})?{_SPACE}"
     rf"(?P<place>(?:{_LETTERED}号号?楼)?{_NOT_COMPONENT}"
+    rf"(?!{_HAN}{{0,16}}(?:地[是为]址|住[是为]址|址地|配地送址))"
     rf"(?:{_HAN}{{1,8}}[省市县区镇]{_HAN}{{0,3}}[ \t]{_NOT_COMPONENT})?"
     rf"{_HAN}{{1,16}}[ \t]?{_LANDMARK}"
     rf"[ \t]{{0,2}}{_LETTERED}座?(?:[ \t]{{0,2}}(?:{_LETTERED}|[0-9]{{1,3}}座))?"
@@ -371,6 +372,13 @@ def matches(view, signals, *, extended=False, known=None):
 
     if ("座" in view or "栋" in view or "幢" in view) and _HAS_BLOCK.search(view):
         for m in _blocks(view, contacts, extended):
+            # The original block rule treats the second syllable of a
+            # repeated motion verb as street text. Only narrow it if the
+            # newer rule finds the same end and a complete second reading.
+            if extended and m.re is _BLOCK and view.startswith("去去", m.start()):
+                spoken = _RECORDED_BLOCK.match(view, m.start(), m.endpos)
+                if spoken and spoken.span("place") == (m.start("place") + 1, m.end("place")):
+                    continue
             yield from _address(view, m)
     if extended and ("号" in view or community) and _DESTINATION_CUE.search(view):
         for m in _DETAIL_DESTINATION.finditer(view):

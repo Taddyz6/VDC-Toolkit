@@ -44,7 +44,7 @@ def _labels(words, *, omitted=False, transcribed=False):
             if transcribed:
                 labels.add(key[: i + 1] + " " + key[i + 1 :])
                 labels.add(key[: i + 1] + key[i:])
-        if transcribed and key.endswith(("人", "者", "员")):
+        if transcribed and key.endswith(("人", "者", "员", "客", "师", "儿")):
             labels.add(key + key[-1])
         if omitted and len(key) >= 4:
             for i in range(len(key)):
@@ -56,7 +56,7 @@ def _labels(words, *, omitted=False, transcribed=False):
 # same record and never treat a plausible surname by itself as sufficient.
 _PERSON_LABEL = _labels(
     "缴款人 签收人 付款人 查询人 咨询人 申请人 委托人 抵押权人 联系人 负责人姓名 经办人姓名 车主姓名 "
-    "参保人 投保人 取货人 收款人 报修人 接车人 驾驶人 受托人 授权人 承租人 乘客 租客 客人 患者 入住人",
+    "参保人 投保人 取货人 收款人 报修人 接车人 驾驶人 受托人 授权人 承租人 乘客 租客 客人 患者 入住人 患儿 医师",
     transcribed=True,
 )
 _DETAIL_LABEL = _labels(
@@ -83,7 +83,7 @@ _CASE_NUMBER = "|".join(
 )
 _RECORD = re.compile(
     rf"(?:{_PERSON_LABEL}|巡检人员|检查人员|检修人员|维修人员|随车人员|同行人员|验收人员|"
-    r"客户|顾客|员工|车主|本人|患儿|孕妇|医师|医生|护士|医护人员|处方人|用户|账户名|"
+    r"客户|顾客|员工|车主|本人|孕妇|医生|护士|医护人员|处方人|用户|账户名|"
     rf"{_STAFF_NUMBER}|{_CASE_NUMBER})"
     rf"(?:全称|姓名|名姓|名字)?[ \t:=为是叫]{{0,4}}(?P<name>{_HAN}{{2,4}})(?=[ \t,;、|\r\n的])"
 )
@@ -260,7 +260,18 @@ def references(view):
     ):
         for m in _RECORD.finditer(view):
             if _ATTRIBUTES.match(view, m.end()) and _candidate(m["name"]):
-                yield *m.span("name"), "owner_name", "dialogue.record"
+                start, end = m.span("name")
+                # A single surname can force a two-character regex to
+                # backtrack into the field verb. Keep a literal separator
+                # in “姓名为王”, but not in an explicit value like “姓名：为陈”.
+                if (
+                    end - start == 2
+                    and view[start] in "为是叫"
+                    and view[start - 2 : start] in ("全称", "姓名", "名姓", "名字")
+                    and _FAMILY.match(view, end - 1)
+                ):
+                    start += 1
+                yield start, end, "owner_name", "dialogue.record"
     if "签名" in view:
         for m in _SIGN_OFF.finditer(view):
             if _candidate(m["name"]):

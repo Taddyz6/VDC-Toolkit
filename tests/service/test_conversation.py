@@ -203,6 +203,24 @@ class ConversationTests(unittest.TestCase):
                 with self.subTest(text=text, profile=profile), self.assertRaises(ValueError):
                     redact(text, {}, profile=profile)
 
+    def test_repeated_role_suffix_and_field_verb_stay_outside_the_value(self):
+        for prefix, value, suffix in (
+            ("乘客客叫", "青溪陈", "，联系电话另附。"),
+            ("诊疗记录：患儿儿", "晴王", "，出生日期另见附件。"),
+            ("随车医师师", "安陈", "，工号已登记。"),
+            ("租客客", "晴李", "，身份证号未填。"),
+            ("员工全称为", "吴", "，工号为D64。"),
+            ("员工全称为", "张燕", "，工号为D64。"),
+            ("员工姓名：", "为陈", "，工号另附。"),
+            ("医师", "师周", "，工号另附。"),
+            ("乘客", "客李", "，联系电话另附。"),
+        ):
+            with self.subTest(text=prefix, value=value):
+                self.check(prefix + value + suffix, prefix + "[姓名]" + suffix, value)
+        for phrase in ("乘客工号未填。", "员工全称为主，工号先不写。", "客户档案，记录为空。"):
+            with self.subTest(text=phrase):
+                self.check(phrase, phrase)
+
     def test_adjacent_fields_do_not_turn_statuses_and_schedule_words_into_people(self):
         for text in (
             "巡检人员未确认，工号为空。",
@@ -489,6 +507,9 @@ class ConversationTests(unittest.TestCase):
     def test_tower_suffixes_keep_apartment_numbers_but_not_delivery_actions(self):
         for head, place, tail in (
             ("我刚去", "青石 街B座", "送配件。"),
+            ("我刚 去去", "青石街C座", "送材料。"),
+            ("我在邮件里写明了件地是址", "青石路A座B座室", "，请查收。"),
+            ("我在邮件里写明了收货地址是", "青石路D座", "，次日取件。"),
             ("配送地址", "云岭县青 石街石桥路C座D座", "，请签收。"),
             ("配送地址", "春明路B座 D 室", "，请签收。"),
             ("住地址址", "晴川街A座B座号", "，请送车。"),

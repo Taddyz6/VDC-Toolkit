@@ -80,8 +80,13 @@ _ROLE = (
     r"助理|顾问|经办人|实习生|负责人|接单人|经理|快递员|收货人|收件人|签收人|取件人|患者|对接人|申请人|签字人|登记人|报修人|驾驶人|送件人|"
     r"家属|爱人|丈夫|妻子|老婆|老公|配偶|搭档|搭子|表哥|表姐|表弟|表妹|侄子|外甥|弟弟|妹妹|我爸|我妈|哥哥|姐姐|叔叔|阿姨|堂[兄弟姐妹]|同学代表"
 )
+# Keep a literal at the start of every alternative. The regex engine can
+# then skip non-role characters before checking names and trailing verbs.
+_ROLE_LINKS = "|".join(
+    role + r"(?:的名字|名字|写的|叫|姓名)?(?:是|为)?" for role in _ROLE.split("|")
+)
 _LINK = (
-    rf"(?:{_ROLE})(?:的名字|名字|写的|叫|姓名)?(?:是|为)?|"
+    rf"{_ROLE_LINKS}|"
     r"我叫|我是|他叫|她叫|本人是|名字叫|名字是|姓名为|叫他|叫她|写着|登记为|刻着|人是|收款人显示|好像叫|叫做|"
     r"请联系|联系了|联系行政|联系(?!方式)|签字人|请通知|请致电|转告|转给|请找|来电人|来电者|帮忙通知|麻烦联系|转交给"
 )
@@ -208,6 +213,7 @@ def _turns(view):
 _FORM_CUE = re.compile(r"人|户主|名字")
 _ROLE_CUE = re.compile(r"人|驾驶员|患者|户主")
 _HANDOFF_CUE = re.compile(r"[住收车]")
+_SPACED_CUE = re.compile(rf"{_HAN}[ \t]{{1,2}}{_HAN}")
 _SPEECH_CUE = re.compile(r"说|来电|表示|通知我|发来|转达|告诉")
 
 
@@ -215,7 +221,8 @@ def _patterns(view):
     """Avoid full name scans when a required role or verb is absent."""
     if _HAS_INTENT.search(view):
         yield _INTENT
-        yield _RECIPIENT
+        if "给" in view:
+            yield _RECIPIENT
     if _HAS_TITLE.search(view):
         yield _TITLED
     yield _MENTION
@@ -233,7 +240,7 @@ def _patterns(view):
         yield _RECORD
     if _SPEECH_CUE.search(view):
         yield _SPEECH
-    if " " in view or "\t" in view:
+    if (" " in view or "\t" in view) and _SPACED_CUE.search(view):
         yield _SALUTATION
         yield _ENGLISH
 

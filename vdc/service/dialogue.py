@@ -56,13 +56,15 @@ _OWNED_BY = re.compile(
 # a stop number, lane, version or a later field. Keep all unit suffixes.
 _NUMBER = r"[0-9一二三四五六七八九十百千零〇两]{1,6}"
 _HAS_BUILDING = re.compile(r"[号楼栋幢室层座]|单元")
+_COMMUNITY = r"(?:村|屯|庄|小区|社区|花园|新村|苑)"
+_HAS_COMMUNITY = re.compile(_COMMUNITY)
 _HAS_STREET = re.compile(r"[路街道巷弄]")
 _UNIT = r"(?:[A-Za-z0-9一二三四五六七八九十零〇两\-]{1,8}[ \t]{0,2}(?:号楼|单元|楼|栋|幢|室|层|座))"
 _RESIDENT = r"(?:(?:居住|现住|常住|暂住)地址|居住于|居住在|现住在?|常住在?|住在|我住|家住|家在|住处|居住地(?!址)|住址)"
 _HOUSE = rf"{_NUMBER}[ \t]{{0,2}}号(?:附{_NUMBER}号)?[院楼]?"
 _BUILDING = rf"[ \t]{{0,2}}{_UNIT}"
 _PLACE = (
-    rf"(?P<place>{_HAN}{{1,24}}(?:村|屯|庄|小区|社区|花园|新村|苑)"
+    rf"(?P<place>{_HAN}{{1,24}}{_COMMUNITY}"
     rf"(?:(?:{_NUMBER}|[东南西北中])(?:组|队))?(?:[ \t]{{0,2}}{_HOUSE}(?:{_BUILDING}){{0,5}}|(?:{_BUILDING}){{1,5}}))"
     r"(?=$|[ \t,;。!?\r\n、~…]|收件|电话|联系|手机)"
 )
@@ -270,7 +272,7 @@ def matches(view, signals):
         gap = view[end:start]
         return _BRIDGE.fullmatch(gap) or (direct and _DIRECT.fullmatch(gap))
 
-    if _HAS_BUILDING.search(view):
+    if _HAS_BUILDING.search(view) and _HAS_COMMUNITY.search(view):
         for m in _DESTINATION.finditer(view):
             yield from _address(view, m)
         if contacts:
@@ -282,6 +284,8 @@ def matches(view, signals):
 
     if _HAS_STREET.search(view):
         for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
+            if (pattern is _CIVIC or pattern is _POSTCODE_FIRST) and "号" not in view:
+                continue
             for m in pattern.finditer(view):
                 yield from _address(view, m)
     yield from speakers.matches(view)

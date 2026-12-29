@@ -289,13 +289,12 @@ def redact(
         _render(text, view, known, _winners(direct + tagged), manual, False)
     output, spans = _render(text, view, known, methods, manual, contextual)
     if profile == "cn_dialogue":
-        extra = list(dialogue.matches(view, signals))
-        if extra:
-            if tagged:
-                fields = list(dialogue.refine_fields(view, tagged, extra, signals))
-                candidates = direct + hints + fields
-            methods = _winners(candidates + extra)
-            output, spans = _render(text, view, known, methods, manual, True)
+        refined = dialogue.additions(view, signals, tagged, hints)
+        if refined is not None:
+            updated = _winners(direct + refined)
+            if updated != methods:
+                methods = updated
+                output, spans = _render(text, view, known, methods, manual, True)
     counts = Counter(label for _, _, label in spans)
     if rules is not None:
         rules.extend(methods.get(span, "manual") for span in spans)

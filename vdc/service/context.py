@@ -46,6 +46,7 @@ _EXCLUDE = re.compile(
 )
 
 
+FAMILY_NAMES = _SURNAME
 NAME_PATTERN = _NAME
 
 

@@ -7,16 +7,11 @@ Match a short grammatical link to a separate contact, role or destination.
 import re
 from bisect import bisect_left
 
-from .context import NAME_PATTERN, plausible_name
+from . import speakers
+from .context import NAME_PATTERN
 
 _ASCII = re.ASCII | re.IGNORECASE
 _HAN = r"[\u3400-\u9fff]"
-# Surnames also start vehicle makes and technical terms.
-_NON_PERSON = re.compile(
-    r"安全|林肯|金龙|宋代|宋朝|长途|长城|福特|江铃|金杯|白色|蓝色|方向|高温|高峰|高效|"
-    r"高速|高速路|高档|冷却|周边|车载|路况|路口|路面|地址|车型|马力|服务站|程序|技术|"
-    r"方案|公司|车队|门店|小组|班组|工位|平台|接口|通知|联系人|系统|售后|客服"
-)
 _BOUNDARY = r"(?<![A-Za-z0-9_\u3400-\u9fff])"
 _SPACE = r"[ \t]{0,4}"
 _SEPARATOR = r"[ \t,:=，、\-]{0,5}"
@@ -42,16 +37,6 @@ _OWNED_BY = re.compile(
     rf"|(?:属于|归属人是|机主是){_SPACE}(?P<holder>{NAME_PATTERN}))"
     r"(?=$|[ \t,\r\n。!?;、~…]|手机|电话|邮箱|号码|联系方式)"
 )
-# Honorifics with explicit role or introduction, without assuming every two
-# characters before a title are a name.
-_INTRODUCTION = re.compile(
-    rf"(?:我是|车主|客户|用户|驾驶员|送修人|接车人|联系人|来电人|维修顾问|拜访了|"
-    rf"租客|出租方|承租方|房东|原告|被告|患者|负责人){_SEPARATOR}(?:为|是)?"
-    rf"(?P<name>{NAME_PATTERN})(?=先生|女士|技师|老师|师傅|工程师|经理|医生)"
-)
-_SELF = re.compile(
-    rf"(?:我是|本人是|我的名字是|我叫){_SPACE}(?P<name>{NAME_PATTERN})(?=$|[ \t,;。!?\r\n、])"
-)
 # Explicit delivery/location wording + a numbered destination. Don't consume
 # a stop number, lane, version or a later field. Keep all unit suffixes.
 _NUMBER = r"[0-9一二三四五六七八九十百千零〇两]{1,6}"
@@ -72,7 +57,18 @@ _DIRECT = re.compile(_SEPARATOR)
 _AFTER_PLACE = re.compile(r"[ \t]{1,4}(?:手机|电话|联系电话|邮箱)")
 
 
-def refine_fields(view, tagged, extra, signals):
+# A field may consume a trailing question or a simple pickup instruction.
+# Never return an arbitrary, previously redacted narrative to the output.
+_CONFIRM = re.compile(
+    rf"(?:{_NUMBER}(?:号|室)|[0-9]{{1,3}}-[0-9]{{1,3}}-[0-9]{{2,5}})"
+    r"(?P<suffix>[ \t]{0,3}(?:对吧|对吗|是吧|是吗|没错吧|没错吗)"
+    r"|[ \t]{1,3}(?:今[天晚]|明[天早晚]|周[一二三四五六日末])(?:再)?"
+    r"(?:去|来|过去|过来|到店|上门)(?:取车|提车|交车|看车|送车|送货|取件|接车))$"
+)
+_NAMED_TITLE = re.compile(rf"(?P<name>{NAME_PATTERN})(?:先生|女士|师傅|老师)")
+
+
+def _refine_fields(view, tagged, extra, signals):
     """Split '地址：…村17号 电话…' only with proof of both complete values.
 
     The field scanner otherwise absorbs the contact label. No known value,
@@ -85,12 +81,32 @@ def refine_fields(view, tagged, extra, signals):
             match = _AFTER_PLACE.match(view, addresses[i], j)
             if match and (match.end(), j) in contacts:
                 continue
+        if label == "address":
+            suffix = _CONFIRM.search(view, i, j)
+            if suffix and suffix.start() > i:
+                j = suffix.start("suffix")
+                rule = "dialogue.address"
+        elif label == "owner_name":
+            match = _NAMED_TITLE.fullmatch(view, i, j)
+            if match and speakers.possible(match["name"]):
+                j = match.end("name")
+                rule = "dialogue.owner_name"
         yield i, j, label, rule
+
+
+def additions(view, signals, tagged, hints):
+    """Refine only contextual suggestions after the previous policy has passed."""
+    extra = list(matches(view, signals))
+    fields = list(_refine_fields(view, tagged, extra, signals)) if tagged else tagged
+    filtered = speakers.filter_context(view, hints) if hints else hints
+    if extra or fields != tagged or filtered != hints:
+        return filtered + fields + extra
+    return None
 
 
 def _person(m, key="name"):
     name = m[key]
-    if plausible_name(name) and not _NON_PERSON.fullmatch(name):
+    if speakers.possible(name):
         yield *m.span(key), "owner_name", "dialogue.owner_name"
 
 
@@ -117,9 +133,7 @@ def matches(view, signals):
                     yield *m.span("place"), "address", "dialogue.address"
                     yield from _person(m)
 
-    for pattern in (_SELF, _INTRODUCTION):
-        for m in pattern.finditer(view):
-            yield from _person(m)
+    yield from speakers.matches(view)
     if not contacts:
         return
     for m in _REQUEST.finditer(view):

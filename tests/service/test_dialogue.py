@@ -92,6 +92,112 @@ class DialogueTests(unittest.TestCase):
             dialogue(text + "，电话" + PHONE)[0], "送车点：[地址] 电话[电话]，电话[电话]"
         )
 
+    def test_speakers_and_handoffs_without_phone_identifiers(self):
+        self.check(
+            "服务顾问：谁能接车？\n小陈：我在路上。\n赵小甲：我去。\n小陈：好的。",
+            "服务顾问：谁能接车？\n[姓名]：我在路上。\n[姓名]：我去。\n[姓名]：好的。",
+            "小陈",
+            "赵小甲",
+            "小陈",
+        )
+        for before, name, after in (
+            ("随车技师", "王小乙", "已经到了。"),
+            ("回访时请联系", "田甲", "，谢谢。"),
+            ("刚才跟同事", "佟小甲", "约好取车。"),
+            ("这次是我朋友", "阿明", "帮忙送修的。"),
+            ("", "李小甲", "说车辆已经到店。"),
+            ("昨天和", "欧阳小甲", "一起做了检查。"),
+            ("我叫", "小余", " 手机已关机。"),
+            ("签收人写的是", "李小丁", "。"),
+            ("客服：请问", "丁小乙", "女士，方便通电话吗？"),
+            ("请帮忙通知", "小林", "，今晚再来。"),
+            ("签收人名字是", "罗小乙", "，请核对。"),
+            ("我是", "阿鹏", "，我去取车。"),
+            ("您好，这边是", "赵小丁", "工程师。"),
+            ("到店问一下", "张", "师傅，谢谢。"),
+        ):
+            with self.subTest(before=before):
+                self.check(before + name + after, before + "[姓名]" + after, name)
+
+    def test_speaker_labels_and_vehicle_language_are_preserved(self):
+        for body in (
+            "客服：你好。客户：车机黑屏。司机：重启了。",
+            "工程师：收到。维修顾问：请明天再来。",
+            "高压：正常。电池：低温。故障：冷车异响。",
+            "马达：每分钟一千转。方向：正常。方向盘：有异响。",
+            "车辆信息：正常。车架号已核验。",
+            "上汽：售后回访。长安：诊断。小鹏：新车型上市。",
+            "小区：剩余车位不足。小车：暂停通行。明天：暂停营业。",
+            "温度：正常，冷却液：补充完毕。",
+            "时间：周五，地点：维修站。备注：车辆尚未到店。",
+            "速度: 20km/h，CAN: bus off，CPU: idle，USB: OFF。",
+            "操作记录：已通知客户，维修技师已联系同事。",
+            "我的朋友今天去提车，我的同事明天过去。",
+            "请联系售后，和客服一起核查。请联系公司。",
+            "请通知我一下，车机显示蓝屏。",
+            "我和同事一起去充电。小车说的是小型乘用车。",
+            "和小区一起协商增设充电桩。",
+            "跟小鹏一起测试高压控制器。",
+            "请联系上海服务站。",
+            "请联系高德，明早再试。",
+            "行驶途中发现车身抖动。我的朋友们说发动机声音异常。",
+            "高中同学聚会后，车辆无法启动。",
+            "刚才测试包裹已放入后备箱。",
+            "康复的过程比较慢，暂不驾驶。",
+            "常州去南京，沈阳去大连。",
+            "工单已分配给高级工程师。",
+            "配置提示：请联系 admin。",
+            "请问技师，电话会议什么时候开始？",
+            "确认一下这位先生，哪里不方便？",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(dialogue(body), (body, {}))
+
+    def test_generic_service_terms_are_not_participants(self):
+        for term in (
+            "高音",
+            "安全带",
+            "高尔夫",
+            "张紧轮",
+            "顾客",
+            "关门",
+            "安装",
+            "成功",
+            "成员",
+            "单元",
+            "明晚",
+            "高速上",
+            "解锁",
+        ):
+            for message in (f"{term}：我来核实。", f"通知{term}一起处理。", f"请联系{term}。"):
+                with self.subTest(term=term):
+                    self.assertEqual(dialogue(message), (message, {}))
+
+    def test_only_terminal_address_suffixes_can_be_separated(self):
+        for place, ending in (
+            ("模拟市东区示例路56号示范花园8栋2单元202室", " 周末再去提车"),
+            ("模拟市东区示例街56号示范小区8-2-202", "对吧"),
+            ("模拟村１７号", "没错吧"),
+        ):
+            with self.subTest(place=place):
+                self.check("地址是" + place + ending + "？", "地址是[地址]" + ending + "？", place)
+        for remainder in ("对面收发室", " 旁边车库", " 四栋601室", " 周末小区1号"):
+            self.assertEqual(dialogue("地址是示例村１７号" + remainder)[0], "地址是[地址]")
+        self.check("姓名：张小甲先生，已到店。", "姓名：[姓名]先生，已到店。", "张小甲")
+
+    def test_conversation_entities_away_from_labels(self):
+        for before, name, after in (
+            ("请协助", "徐小甲", "先生检查轮胎。"),
+            ("同事", "欧阳小甲", "明天再取车。"),
+            ("与同事", "阿勇", "沟通后再来。"),
+            ("朋友", "王小乙", "刚到门口。"),
+            ("接车人", "John", "已经到了。"),
+            ("请联系", "冀小乙", "。"),
+            ("", "小江", "你把车开到门口吧。"),
+        ):
+            with self.subTest(before=before):
+                self.check(before + name + after, before + "[姓名]" + after, name)
+
     def test_delivery_and_joint_evidence(self):
         for prefix in ("快递寄到", "外卖送到", "地址", "请送至", "收货地址：", "送车点："):
             with self.subTest(prefix=prefix):
@@ -178,6 +284,8 @@ class DialogueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dialogue(text, manual=bad)
         for note in (
+            "客服：你好。车主：车机黑屏。司机：重启了。",
+            "收件人名字是罗小乙，请核对。",
             "请回访车主许小甲先生。",
             "收件人魏乙，住在北村9号。",
             "请送到示例小区3号楼2单元201室。",

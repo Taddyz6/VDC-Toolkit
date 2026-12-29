@@ -516,7 +516,6 @@ class DialogueTests(unittest.TestCase):
 
     def test_split_addresses_do_not_leave_a_road_number_or_postal_code(self):
         for prefix, addr, suffix in (
-            ("联系地址：", "10 号，测试东路，示例区，邮编 000001", "。"),
             ("邮寄地址：", "122号，位于测试街道，示例镇", "。"),
             ("我目前居住于", "12号测试街，示例镇", "，请上门。"),
             ("收件地址为", "711，山河路，示例区", "。"),
@@ -657,6 +656,31 @@ class DialogueTests(unittest.TestCase):
         ):
             with self.subTest(t=t):
                 self.assertEqual(dialogue(t), (t, {}))
+
+    def test_separate_postal_codes_and_keep_composite_field_labels(self):
+        for prefix in ("居住地址为", "常住地址是", "现住地址：", "居住地址：", "暂住地址是"):
+            for gap in ("，邮编：", " 邮编 ", "，邮政编码为"):
+                address = "示例市东区星光路12号"
+                with self.subTest(prefix=prefix, gap=gap):
+                    self.check(
+                        prefix + address + gap + "000001。",
+                        prefix + "[地址]" + gap + "[地址]。",
+                        address,
+                        "000001",
+                    )
+        self.check(
+            "联系地址：10 号，测试东路，示例区，邮编 000001。",
+            "联系地址：[地址]，邮编 [地址]。",
+            "10 号，测试东路，示例区",
+            "000001",
+        )
+        for label in ("申请人姓名为", "投保人姓名：", "经办人姓名是", "受托人名字为"):
+            with self.subTest(label=label):
+                self.check(label + "周乙，工号待确认。", label + "[姓名]，工号待确认。", "周乙")
+        # Don't split arbitrary data following a postal code label.
+        self.assertEqual(
+            dialogue("居住地址为示例市东区星光路12号 邮编 01未知。")[0], "居住地址为[地址]。"
+        )
 
     def test_preposed_postal_code_and_traditional_road_components(self):
         for value in (

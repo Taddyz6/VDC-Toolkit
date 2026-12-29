@@ -58,7 +58,7 @@ _NUMBER = r"[0-9一二三四五六七八九十百千零〇两]{1,6}"
 _HAS_BUILDING = re.compile(r"[号楼栋幢室层座]|单元")
 _HAS_STREET = re.compile(r"[路街道巷弄]")
 _UNIT = r"(?:[A-Za-z0-9一二三四五六七八九十零〇两\-]{1,8}[ \t]{0,2}(?:号楼|单元|楼|栋|幢|室|层|座))"
-_RESIDENT = r"(?:居住于|居住在|现住在?|常住在?|住在|我住|家住|家在|住处|居住地|住址|居住地址)"
+_RESIDENT = r"(?:(?:居住|现住|常住|暂住)地址|居住于|居住在|现住在?|常住在?|住在|我住|家住|家在|住处|居住地(?!址)|住址)"
 _HOUSE = rf"{_NUMBER}[ \t]{{0,2}}号(?:附{_NUMBER}号)?[院楼]?"
 _BUILDING = rf"[ \t]{{0,2}}{_UNIT}"
 _PLACE = (
@@ -108,9 +108,12 @@ _NUMBER_FIRST = re.compile(
     rf"(?:[ \t]{{0,2}}号[ \t,]{{0,3}}|[ \t]{{0,2}},[ \t]{{0,2}})(?:位于)?{_ROAD}(?:{_SECTION})?)"
     rf"{_PLACE_END}"
 )
+_ADDRESS_GAP = r"(?:[ \t]{0,2},[ \t]{0,2}|[ \t]{1,3})"
+_POSTCODE = re.compile(
+    rf"{_ADDRESS_GAP}(?:邮编|邮政编码)[ :=为是]{{0,3}}(?P<code>[0-9]{{6}}){_PLACE_END}"
+)
 _COMPONENT = re.compile(
-    rf"(?:[ \t]{{0,2}},[ \t]{{0,2}}|[ \t]{{1,3}})"
-    rf"(?:门牌号[ :=]{{0,3}}{_NUMBER}号?|{_UNIT}|{_HOUSE}|邮编[ :=]{{0,3}}[0-9]{{6}})"
+    rf"{_ADDRESS_GAP}(?:门牌号[ :=]{{0,3}}{_NUMBER}号?|{_UNIT}|{_HOUSE})"
     rf"(?:{_BUILDING}){{0,4}}{_PLACE_END}"
 )
 _DISTRICT = re.compile(rf",[ \t]{{0,3}}{_HAN}{{1,8}}(?:市|区|县|镇|乡){_PLACE_END}")
@@ -125,7 +128,11 @@ def _address(view, match):
         if not part:
             break
         end = part.end()
-    return i, end, "address", "dialogue.address"
+    yield i, end, "address", "dialogue.address"
+    # Preserve the delimiter and field label. The adjacent postal code
+    # needs its own evidence rather than extending the street address.
+    if code := _POSTCODE.match(view, end):
+        yield *code.span("code"), "address", "dialogue.postcode"
 
 
 # A postal code can precede a street in a residence field. Mask it only
@@ -191,6 +198,9 @@ def _refine_fields(view, tagged, extra, signals):
             ):
                 continue
         if label == "address" and i in addresses and addresses[i] < j:
+            code = _POSTCODE.match(view, addresses[i])
+            if code and code.end() == j and addresses.get(code.start("code")) == j:
+                continue
             match = _AFTER_PLACE.match(view, addresses[i], j)
             if match and (match.end(), j) in contacts:
                 continue
@@ -210,6 +220,22 @@ def _refine_fields(view, tagged, extra, signals):
         yield i, j, label, rule
 
 
+_RESIDENCE_SUFFIX = re.compile(r"(?<=居住地)址[ :=为是]{0,4}")
+
+
+def _residence_hints(view, hints, fields, extra):
+    # The older 居住地 cue can swallow the end of 居住地址为. Prefer
+    # the complete label only with independent proof of the same endpoint.
+    verified = {(a, b) for a, b, k, _ in fields + extra if k == "address"}
+    for span in hints:
+        a, b, _, method = span
+        if method == "context.address":
+            label = _RESIDENCE_SUFFIX.match(view, a)
+            if label and (label.end(), b) in verified:
+                continue
+        yield span
+
+
 def additions(view, signals, tagged, hints):
     """Refine only contextual suggestions after the previous policy has passed."""
     if _HAS_VARIANT.search(view):
@@ -217,6 +243,8 @@ def additions(view, signals, tagged, hints):
     extra = list(matches(view, signals))
     fields = list(_refine_fields(view, tagged, extra, signals)) if tagged else tagged
     filtered = speakers.filter_context(view, hints) if hints else hints
+    if filtered and "居住地址" in view:
+        filtered = list(_residence_hints(view, filtered, fields, extra))
     if extra or fields != tagged or filtered != hints:
         return filtered + fields + extra
     return None
@@ -244,18 +272,18 @@ def matches(view, signals):
 
     if _HAS_BUILDING.search(view):
         for m in _DESTINATION.finditer(view):
-            yield _address(view, m)
+            yield from _address(view, m)
         if contacts:
             for m in _LOCATED.finditer(view):
                 if followed_by_contact(m.end(), direct=True):
-                    yield _address(view, m)
+                    yield from _address(view, m)
                     if _CONTACT_NAME.fullmatch(m["name"]):
                         yield from _person(m)
 
     if _HAS_STREET.search(view):
         for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
             for m in pattern.finditer(view):
-                yield _address(view, m)
+                yield from _address(view, m)
     yield from speakers.matches(view)
     if not contacts:
         return

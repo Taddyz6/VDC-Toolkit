@@ -52,7 +52,24 @@ module.exports = async function run({ applicant, business, compliance, login, us
   for (const w of [1101, 940, 821, 815, 600, 390, 320]) await width(w);
   await width(390);
   await capture("evaluation-mobile");
+  const search = p.getByRole("searchbox", { name: "查找测试集" });
+  await search.fill("路测");
+  await choose("clip");
+  await tab("history");
+  assert.equal(await search.inputValue(), "路测");
+  assert.equal(await find(".ev-set").count(), 2);
+  await search.fill("");
+  const selectedVisible = () =>
+    find(".ev-list").evaluate((list) => {
+      const r = list.querySelector('[aria-pressed="true"]').getBoundingClientRect();
+      const links = list.getBoundingClientRect();
+      return r.left >= links.left - 1 && r.right <= links.right + 1;
+    });
+  assert(await selectedVisible(), "Active set should remain in view after clearing search");
+  await tab("summary");
+  assert(await selectedVisible(), "Active set should remain in view after switching tabs");
   await width(1410);
+  await choose("service");
   console.log("PASS evaluation role menus, repeat runs, comparison, failures, mobile and summary");
   await button("导入").click();
   await find('#modal input[placeholder*="非敏感"]').fill("工单校验");

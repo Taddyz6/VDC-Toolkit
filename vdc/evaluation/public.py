@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from ..files import parse_json, sha
+from ..files import csv_bytes, csv_rows, hashes, parse_json, sha
 from .datasets import FORMAT, check, compact, text_set
 
 PII_SHA = "bcaa54909fd69c6737b8e442c4d740ce1bf5b95b7d4af70b2f2692010e1ff7a5"
@@ -84,6 +84,26 @@ def independent(data, *, forms=False):
     return notes, lines
 
 
+def _vehicles(raw):
+    # Only accept the four-column query in the guide. Never ingest extra keys.
+    def row(pairs):
+        item = dict(pairs)
+        check(
+            len(pairs) == 4
+            and item.keys() == {"make", "model", "model_year", "ev_type"}
+            and all(isinstance(v, str) for v in item.values())
+        )
+        return item
+
+    try:
+        vehicles = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=row)
+    except (ValueError, RecursionError):
+        raise ValueError("仅接受四列车型数据，请检查编码、重复列或额外字段。") from None
+    check(isinstance(vehicles, list) and 2 <= len(vehicles) <= 200)
+    check(all(isinstance(v, dict) for v in vehicles))
+    return vehicles
+
+
 def automotive(source):
     # Optional local extraction dependency deliberately outside the application.
     from pypdf import PdfReader
@@ -101,13 +121,9 @@ def automotive(source):
     catalogue = {
         c["fieldName"]: c for c in parse_json((source / "wa-meta.json").read_bytes())["columns"]
     }
-    wa = json.loads((source / "wa.json").read_bytes())
+    wa = _vehicles((source / "wa.json").read_bytes())
     recall = parse_json((source / "recalls.json").read_bytes())["results"]
-    check(
-        len(wa) == 40
-        and len(recall) == 21
-        and all(row.keys() == {"make", "model", "model_year", "ev_type"} for row in wa)
-    )
+    check(len(wa) == 40 and len(recall) == 21)
     rows = []
 
     def add(table, header, gold, values, comment="", **keys):
@@ -211,6 +227,69 @@ def measures(raw):
     return records
 
 
+def work_orders(source: Path, dest: Path):
+    """Make a workbench exercise from a checked model list, never real records."""
+    from .structured import inputs
+
+    check(source.is_file() and not source.is_symlink())
+    with source.open("rb") as stream:
+        raw = stream.read(512 * 1024 + 1)
+    check(len(raw) <= 512 * 1024)
+    if raw.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"["):
+        original = {"format": FORMAT, "models": [row["model"] for row in _vehicles(raw)]}
+    else:
+        original = parse_json(raw)
+        check(original.keys() == {"format", "models"})
+    body = compact(original)
+    sample = text_set(body)  # restrict both the shape and spreadsheet-safe names
+    models = sample.records["models"]
+    # Keep the evaluated cells intact. Deliberately use the same ambiguous
+    # field name for VIN on orders and for the internal ID on faults.
+    aliases = {
+        "vehicles.csv": {
+            "VIN": "DMS.ChassisNo",
+            "model": "Vehicle.VehicleIdentification.Model",
+        },
+        "orders.csv": {
+            "order_id": "工单流水号",
+            "vin": "vehicle_id",
+            "vehicle_id": "internal_vehicle_id",
+            "version": "IVI_Software_Version",
+            "phone": "c01",
+            "address": "地址",
+            "note": "工单备注",
+        },
+        "faults.csv": {
+            "order_id": "工单号",
+            "fault_id": "故障编号",
+            "fault_code": "OBD.DTC_Code",
+            "elapsed_seconds": "相对秒数",
+        },
+    }
+    files = {"models.json": body}
+    for name, data in inputs(models).items():
+        header, rows = csv_rows(data, name)
+        columns = [aliases[name].get(key, key) for key in header]
+        check(len(columns) == len(set(columns)))
+        files[name] = csv_bytes(columns, [dict(zip(columns, row, strict=True)) for row in rows])
+    files["来源字段注释.csv"] = csv_bytes(
+        ["表", "字段名", "字段注释"], [{"表": "orders", "字段名": "c01", "字段注释": "回访电话"}]
+    )
+    files["manifest.json"] = compact(
+        {
+            "source_sha256": sha(raw),
+            "synthetic_records": True,
+            "model_set_digest": sample.digest,
+            "files": hashes(files),
+        }
+    )
+    dest.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for name, data in files.items():
+        (dest / name).write_bytes(data)
+        (dest / name).chmod(0o600)
+    return len(models)
+
+
 def convert(source, dest):
     fields, models = automotive(source)
     vss, indices = signals((source / "vss.csv").read_bytes(), fields, models)
@@ -274,6 +353,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="仅转换本机已获授权的公开研究样本，不发起下载")
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument(
+        "--work-orders",
+        action="store_true",
+        help="用本机 wa.json 四列快照或评测 models.json 生成模拟三表与字段字典",
+    )
     args = parser.parse_args()
-    for name, summary in convert(args.source, args.destination).items():
-        print(name, summary["count"], summary["digest"][:12])
+    if args.work_orders:
+        count = work_orders(args.source, args.destination)
+        print(f"已生成 {count} 辆模拟车、{count * 2} 张工单及对应故障，仅供隔离演练。")
+    else:
+        for name, summary in convert(args.source, args.destination).items():
+            print(name, summary["count"], summary["digest"][:12])

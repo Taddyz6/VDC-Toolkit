@@ -704,7 +704,8 @@ input[type="checkbox"] {
 .field-check .fold {
   border-top: none;
 }
-.field-check .scroll {
+/* A typical three-table check fits without scrolling inside every table. */
+.field-check .scroll:has(.field-matrix tbody tr:nth-child(11)) {
   max-height: 390px;
 }
 .field-check th {

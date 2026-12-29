@@ -175,6 +175,7 @@ export function evaluationPage(status, home) {
     prior,
     page = "summary",
     archived = false,
+    filter = "",
     watch = 0,
     ticket = 0,
     group = "all",
@@ -185,15 +186,16 @@ export function evaluationPage(status, home) {
   const ready = () => runs().filter((r) => r.status === "done");
   const running = () => data.runs.find(active);
   const visibleSets = () => data.sets.filter((s) => s.archived === archived);
-  function reset(key) {
+  function reset(key, keepFilter = false) {
+    if (!keepFilter) filter = "";
     selected = key;
     current = prior = null;
     page = "summary";
     group = "all";
     strategy = "current";
   }
-  function selectSet(key) {
-    reset(key);
+  function selectSet(key, keepFilter = false) {
+    reset(key, keepFilter);
     draw();
   }
   async function load() {
@@ -320,7 +322,7 @@ export function evaluationPage(status, home) {
   function library() {
     const archivedN = data.sets.filter((s) => s.archived).length;
     const list = el("div", "ev-list");
-    const search = input("搜索测试集", "", "search");
+    const search = input("搜索测试集", filter, "search");
     search.setAttribute("aria-label", "查找测试集");
     function enumerate() {
       list.replaceChildren();
@@ -332,7 +334,7 @@ export function evaluationPage(status, home) {
         if (!matching.length) continue;
         list.append(el("h4", "", builtin ? "内置样例" : "我的测试集"));
         for (const s of matching) {
-          const b = button("", () => selectSet(s.id), "ev-set");
+          const b = button("", () => selectSet(s.id, true), "ev-set");
           b.dataset.set = s.id;
           b.setAttribute("aria-pressed", String(selected === s.id));
           b.append(
@@ -349,7 +351,18 @@ export function evaluationPage(status, home) {
       }
       if (!sets.length) list.append(tip("暂无匹配的测试集。"));
     }
-    search.oninput = enumerate;
+    function revealSelection() {
+      const b = list.querySelector('[aria-pressed="true"]');
+      if (!b) return;
+      if (b.offsetTop + b.offsetHeight > list.clientHeight) list.scrollTop = b.offsetTop - 40;
+      if (b.offsetLeft + b.offsetWidth > list.clientWidth) list.scrollLeft = b.offsetLeft - 8;
+    }
+    search.oninput = () => {
+      filter = search.value;
+      enumerate();
+      list.scrollTop = list.scrollLeft = 0;
+      revealSelection();
+    };
     enumerate();
     rail.replaceChildren(
       el(
@@ -385,8 +398,7 @@ export function evaluationPage(status, home) {
         button("刷新", load, "link", "refresh"),
       ),
     );
-    const b = list.querySelector('[aria-pressed="true"]');
-    if (b && b.offsetTop + b.offsetHeight > list.clientHeight) list.scrollTop = b.offsetTop - 40;
+    revealSelection();
   }
   function open(id) {
     current = id;

@@ -272,3 +272,127 @@ class SpeakerTests(DialogueCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(dialogue(text), (text, {}))
+
+    def test_person_and_payment_labels_are_not_speakers(self):
+        for field in ("付款人姓名", "付款人名字", "结算人姓名", "负责人姓名", "退款人姓名"):
+            with self.subTest(field=field):
+                self.check(field + "：张小甲", field + "：[姓名]", "张小甲")
+        for message in (
+            "付款状态：已完成",
+            "付费金额：暂时未知",
+            "安检结果：制动正常",
+            "方位说明：正北",
+            "车型名称：示例轿车",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(dialogue(message), (message, {}))
+        self.check("付小乙：我来接车。", "[姓名]：我来接车。", "付小乙")
+        self.check("付款人：付小乙，已核对。", "付款人：[姓名]，已核对。", "付小乙")
+
+    def test_lists_of_operators_and_alternate_contacts(self):
+        for prefix, middle, suffix in (
+            ("请联系", "或", "。"),
+            ("请联络", " 或者 ", "都可以。"),
+            ("随车人员：", "、", "，今天到店。"),
+            ("到场人员 ", "和", "。"),
+            ("通知", "及", "到店。"),
+            ("请交给", "或者", "处理。"),
+            ("", "跟", "一组去取车。"),
+            ("", "与", "一起试车。"),
+            ("参会：", "、", "。"),
+        ):
+            with self.subTest(prefix=prefix, mid=middle):
+                self.check(
+                    prefix + "赵小甲" + middle + "周小乙" + suffix,
+                    prefix + "[姓名]" + middle + "[姓名]" + suffix,
+                    "赵小甲",
+                    "周小乙",
+                )
+        self.check("周末回家时跟李小甲一起取车。", "周末回家时跟[姓名]一起取车。", "李小甲")
+        self.check(
+            "随车人员：陈小甲、李小乙和欧阳丁，已经到店。",
+            "随车人员：[姓名]、[姓名]和[姓名]，已经到店。",
+            "陈小甲",
+            "李小乙",
+            "欧阳丁",
+        )
+
+    def test_service_assignments_and_independent_conversation_cues(self):
+        for before, after in (
+            ("刚刚", "打电话说路上堵车。"),
+            ("谢谢", "帮忙取件。"),
+            ("收到，是", "签收的。"),
+            ("负责开车的是", "。"),
+            ("刚交接给", "了，麻烦核对。"),
+            ("早班", "，我值晚班。"),
+            ("", "你明天能来吗？"),
+            ("请把钥匙转交给", "。"),
+            ("", "你现在到店了吗？"),
+            ("记录人：", "，仅做回访。"),
+        ):
+            with self.subTest(before=before, after=after):
+                self.check(before + "许小甲" + after, before + "[姓名]" + after, "许小甲")
+        self.check(
+            "记录人：李小甲　主持：陈小乙。", "记录人：[姓名]　主持：[姓名]。", "李小甲", "陈小乙"
+        )
+
+    def test_service_action_and_team_names_are_not_an_attendee_list(self):
+        for blocked in ("通知车主和乘客。", "通知驾驶员和乘客。", "登记人：许小甲，仅做回访。"):
+            with self.assertRaises(ValueError):
+                dialogue(blocked)
+        for text in (
+            "请联系门店或客服。",
+            "通知客户和乘客。",
+            "随车人员：司机、客户、同事。",
+            "请不要再给其他人了。",
+            "不能把钥匙给陌生人了。",
+            "周末回家时跟同事一起取车。",
+            "周末回家时跟朋友一起开车。",
+            "这是夏天跟冬天一起统计的结果。",
+            "早班高峰，车辆行驶缓慢。",
+            "早班正常，晚班待定。",
+            "开车的是车辆使用人。",
+            "请把钥匙交接给维修站了。",
+            "刚才客服打电话说保修已过期。",
+            "麻烦转交给同事处理。",
+            "请联系平台和门店。",
+            "空调与方向盘一起检修。",
+            "高温跟异响一组排查。",
+            "长安和吉利一起测试。",
+            "记录人：暂未确认。",
+            "时间和地点另行通知。",
+            "上门维修，谢谢师傅帮忙。",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(dialogue(text), (text, {}))
+
+    def test_traditional_role_cues_and_weak_labels_keep_original_offsets(self):
+        self.check(
+            "📞 請聯繫陳小甲或鄭小乙，確認維修時間。",
+            "📞 請聯繫[姓名]或[姓名]，確認維修時間。",
+            "陳小甲",
+            "鄭小乙",
+        )
+        self.check(
+            "隨車人員：吳小甲、紀乙。會議記錄人：羅小丙。",
+            "隨車人員：[姓名]、[姓名]。會議記錄人：[姓名]。",
+            "吳小甲",
+            "紀乙",
+            "羅小丙",
+        )
+        self.check("谢谢周小甲先生。", "谢谢[姓名]先生。", "周小甲")
+        self.check("谢谢胡乙女士。", "谢谢[姓名]女士。", "胡乙")
+        self.check("已处理，感谢陈小乙老师。", "已处理，感谢[姓名]老师。", "陈小乙")
+        self.check("剛剛劉甲打來說會遲到。", "剛剛[姓名]打來說會遲到。", "劉甲")
+        self.check("剛剛劉小乙打電話說車已到店。", "剛剛[姓名]打電話說車已到店。", "劉小乙")
+        self.check("付款人姓名：付小甲。", "付款人姓名：[姓名]。", "付小甲")
+        for msg in (
+            "謝謝您幫忙查詢。",
+            "谢谢您帮忙取车。",
+            "謝謝大家幫忙。",
+            "安檢結果：煞車正常。",
+            "費用狀態：已付。",
+            "聯絡人員當班。",
+        ):
+            with self.subTest(msg=msg):
+                self.assertEqual(dialogue(msg), (msg, {}))

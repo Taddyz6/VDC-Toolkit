@@ -27,6 +27,7 @@ _LATIN = r"(?:[A-Z]?[a-z]{3,10})(?![a-zA-Z0-9_.@\-])"
 # These can look like plausible names even in a speaker position. Keep the
 # distinctions local to weak conversational cues, never to explicit fields.
 _TERMS = """
+    方位 水温 高速公路 雷达 路程 车速 里程 胎压 机油 液温 冷媒 油温
     林肯 金龙 福特 江铃 长安 长城 金杯 阿里 阿里云 阿维塔 车友 车队 门店 工位 车间 地点
     马达 方向 方向灯 马力 车型 空挡 冷却 车载 路况 路口 路面 高速 高速路 高峰 高档 高端 高亮
     高温 高低压 电机 机油 车子 车主 司机 乘客 公司 服务站 平台 程序 接口 技术 班组 客服 售后
@@ -58,34 +59,42 @@ _NOT_NAME = re.compile(
 _TITLE = r"(?:先生|女士|太太|师傅|教授|技师|老师|医生|工程师|律师|经理)"
 _HAS_TITLE = re.compile(_TITLE)
 _TITLED = re.compile(
-    rf"(?:^|[ \t:;。!?,\n、]|这边是|本人是|协助|申请人|送修人|借款人|车主姓名|同乘人|请问|请找|叫|是|给|请|让|由|在|一下|咨询|与|和|向|的|建议|包括|告知|通知|尊敬的|邀请|致|"
+    rf"(?:^|[ \t:;。!?,\n、(]|这边是|本人是|协助|申请人|送修人|借款人|车主姓名|同乘人|请问|请找|叫|是|给|请|让|由|在|一下|咨询|与|和|向|的|建议|包括|告知|通知|尊敬的|邀请|致|"
     rf"客户|用户|车主|驾驶员|接车人|顾问|联系人|来电人|患者|负责人|原告|被告|房东|承租方|出租方|租客|拜访了|签收|请转告|这位)"
     rf"[ :=]{{0,3}}(?P<name>{CONTACT_NAME}|{_ALIAS}|{_FAMILY})(?={_TITLE})"
 )
+# English dashboard keys like "Battery: 正常" look like names. A Latin
+# turn label needs evidence of conversation in the message as well.
 _SPEAKER = re.compile(
-    rf"(?:^|[ \t;。!?,\n、])(?P<name>{CONTACT_NAME}|{_ALIAS}|{_LATIN})[ \t]{{0,2}}:[ \t]{{0,3}}(?={_HAN})"
+    rf"(?:^|[ \t;。!?,\n、])(?P<name>{CONTACT_NAME}|{_ALIAS}|[A-Za-z][a-z]{{2,9}})"
+    rf"[ \t]{{0,2}}:[ \t]{{0,3}}(?={_HAN})"
+)
+_SPOKEN_REPLY = re.compile(
+    r"(?:[我你您他她咱好啊嗯哦喂欸嗨哈哎]|谢谢|麻烦|请问|不好意思|对了|是的|行了|"
+    r"没事|没问题|放心|同意|收到|等等|明白|记得|大家|辛苦|抱歉|师傅|同学|同事|老师|早安|晚安|"
+    rf"{_HAN}{{0,3}}(?:这个|那个))"
 )
 _ROLE = (
     r"客户|车主|用户|顾客|车友|房东|联络人|司机|乘客|驾驶员|送修人|接车人|售后顾问|维修顾问|技师|"
     r"同事|同学|同桌|朋友|同伴|邻居|室友|舍友|同乘人|同车人|同乡|同僚|老友|发小|同组|店长|组长|主管|志愿者|前辈|学姐|学长|"
-    r"助理|顾问|经办人|实习生|负责人|接单人|经理|快递员|收货人|收件人|签收人|患者|对接人|申请人|签字人|登记人|报修人|驾驶人|送件人|"
-    r"家属|爱人|丈夫|妻子|配偶|搭档|搭子|表哥|表姐|表弟|表妹|侄子|外甥|弟弟|妹妹|我爸|我妈|哥哥|姐姐|叔叔|阿姨|堂[兄弟姐妹]|同学代表"
+    r"助理|顾问|经办人|实习生|负责人|接单人|经理|快递员|收货人|收件人|签收人|取件人|患者|对接人|申请人|签字人|登记人|报修人|驾驶人|送件人|"
+    r"家属|爱人|丈夫|妻子|老婆|老公|配偶|搭档|搭子|表哥|表姐|表弟|表妹|侄子|外甥|弟弟|妹妹|我爸|我妈|哥哥|姐姐|叔叔|阿姨|堂[兄弟姐妹]|同学代表"
 )
 _LINK = (
     rf"(?:{_ROLE})(?:的名字|名字|写的|叫|姓名)?(?:是|为)?|"
     r"我叫|我是|他叫|她叫|本人是|名字叫|名字是|姓名为|叫他|叫她|写着|登记为|刻着|人是|收款人显示|好像叫|叫做|"
-    r"请联系|联系了|联系(?!方式)|签字人|请通知|请致电|转告|转给|请找|来电人|来电者|帮忙通知|麻烦联系|转交给"
+    r"请联系|联系了|联系行政|联系(?!方式)|签字人|请通知|请致电|转告|转给|请找|来电人|来电者|帮忙通知|麻烦联系|转交给"
 )
 _END = r"(?:$|[ \t;:。!?,\n、(]|(?<![A-Za-z])[0-9])"
 _VERB = (
     r"说|问|帮|非要|已经|来|去|会|要|和|跟|今天|明天|昨天|刚|最近|上周|前几天|"
     r"一起|通知|到店|约|拼|打电话|表示|介绍|打算|给我|发来|电话|手机|联系|的|也|"
     r"反馈|正在|需要|在|你|我们|沟通|互相|上次|去年|每次|前段时间|当年|那天|负责|看[我了这]|"
-    r"结婚|下单|有事|提到|看到|经常|前天|视频|找[我你他她了]|发[了给消微来]|提车|开车|送车|取车|还车|预约|准备|希望|打来|确认"
+    r"结婚|下单|有事|提到|看到|经常|前天|视频|找[我你他她了]|发[了给消微来]|提车|开车|送车|取车|还车|预约|准备|希望|打来|确认|告知|处理|推荐|签收|回电|拿车|取件|看完|统计好|回去"
 )
 _MENTION = re.compile(rf"(?:{_LINK})[ :=]{{0,3}}(?P<name>{_NAMED}|{_LATIN})(?={_END}|{_VERB})")
 _ACCOMPANIED = re.compile(
-    rf"(?:跟|陪|带|送给|转交|我和|和|邀请|看到|遇到|问了|找|收到|通知|转发给)"
+    rf"(?:跟|陪|带|给|转交|我和|和|邀请|看到|遇到|问了|找|收到|通知|转发给|同部门的|合租的|多亏|由)"
     rf"(?P<name>{NAME_PATTERN}?|{_ALIAS})(?={_VERB}|过去|交流|谈|商量|为我|配合)"
 )
 _SPEECH = re.compile(
@@ -111,6 +120,18 @@ _ENGLISH = re.compile(
     rf"[ :=\t]{{1,4}}(?P<name>{_SPACED})(?=$|[ \t,;:。!?、(\r\n.'])",
     re.IGNORECASE | re.ASCII,
 )
+# Pair a human role with a concrete service action. A mere occurrence
+# of 车 or an unqualified reference to a street is not enough.
+_HANDOFF = re.compile(
+    rf"(?:^|[ \t:;。!?,\n、(]|这是|请问|交给|安排|由|客户|朋友|同事|司机|家属|联系人)"
+    rf"(?P<name>{_NAMED})"
+    rf"(?=住在|居住于|签收|代收|负责接车|代为取车|的车(?:辆|钥匙|牌|架号|子|{_END}))"
+)
+_INTRODUCED = re.compile(
+    rf"(?:叫|名字|刻着名字|写着名字)[ :=]{{0,2}}(?P<name>{_NAMED})"
+    rf"(?=[ \t,]{{1,3}}(?:他|她|微信|电话|手机|联系|已经|刚才))"
+)
+_GREETING = re.compile(rf"(?:亲爱的|尊敬的)[ \t]{{0,2}}(?P<name>{_NAMED})(?=[,!:、。 \t])")
 _SUBJECT = re.compile(
     rf"(?:^|[ \t:;。!?,\n、])(?P<name>{_NAMED})"
     r"(?=你[把有在先看那要帮叫记好]|你的|负责|会提前|说|问[我他她您你]|来电|帮忙|表示|反馈|打来|转达|给我|告诉|通知我|发来|发了|昨天来|开车|要我|提醒|微信号|搬家|搬了|来接|这周|要去)"
@@ -138,13 +159,29 @@ def filter_context(view, hints):
     ]
 
 
+def _turns(view):
+    # The same speaker may post a short status as well as a spoken reply.
+    # Carry evidence only to identical turn labels within this one message.
+    turns = list(_SPEAKER.finditer(view))
+    confirmed = {
+        m["name"] for m in turns if m["name"].isascii() and _SPOKEN_REPLY.match(view, m.end())
+    }
+    for m in turns:
+        if (not m["name"].isascii() or m["name"] in confirmed) and possible(m["name"]):
+            yield *m.span("name"), "owner_name", "dialogue.speaker"
+
+
 def matches(view):
+    if ":" in view:
+        yield from _turns(view)
     for pattern in (
         _TITLED,
-        _SPEAKER,
         _MENTION,
         _ACCOMPANIED,
         _SUBJECT,
+        _HANDOFF,
+        _GREETING,
+        _INTRODUCED,
         _RECORD,
         _SPEECH,
         _SALUTATION,
@@ -152,11 +189,15 @@ def matches(view):
     ):
         if pattern in (_SALUTATION, _ENGLISH) and " " not in view and "\t" not in view:
             continue
+        if pattern is _INTRODUCED and "叫" not in view and "名字" not in view:
+            continue
+        if pattern is _GREETING and "亲爱的" not in view and "尊敬的" not in view:
+            continue
+        if pattern is _HANDOFF and not any(cue in view for cue in ("住", "收", "车")):
+            continue
         if pattern is _RECORD and not ("," in view or ";" in view or "、" in view):
             continue
         if pattern is _TITLED and not _HAS_TITLE.search(view):
-            continue
-        if pattern is _SPEAKER and ":" not in view:
             continue
         for match in pattern.finditer(view):
             if possible(match["name"]):

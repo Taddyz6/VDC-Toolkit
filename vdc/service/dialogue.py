@@ -16,12 +16,12 @@ _VARIANTS = str.maketrans(
     "喬請車駛電話機聯絡郵遞發轉來達顧負責問簽師經維員戶說給寫這個與領"
     "內後無號樓棟區鎮縣鄉單層處鄰園門點東廣場項氣遲統計購約務廠幫見為"
     "時稱雲確認應還準備過續險業關塊訂棗蔣劍藝錢萬陸韓龔華溫優寧聞魯齊"
-    "湯積",
+    "湯積學",
     "陈张刘黄赵吴孙杨郑邓谢冯苏许马叶简卢罗萧钟赖颜庄边邝蓝谭贾龙吕贺"
     "乔请车驶电话机联络邮递发转来达顾负责问签师经维员户说给写这个与领"
     "内后无号楼栋区镇县乡单层处邻园门点东广场项气迟统计购约务厂帮见为"
     "时称云确认应还准备过续险业关块订枣蒋剑艺钱万陆韩龚华温优宁闻鲁齐"
-    "汤积",
+    "汤积学",
 )
 _HAS_VARIANT = re.compile("[" + "".join(chr(cp) for cp in _VARIANTS) + "]")
 
@@ -55,14 +55,17 @@ _OWNED_BY = re.compile(
 # Explicit delivery/location wording + a numbered destination. Don't consume
 # a stop number, lane, version or a later field. Keep all unit suffixes.
 _NUMBER = r"[0-9一二三四五六七八九十百千零〇两]{1,6}"
-_UNIT = r"(?:[A-Za-z0-9一二三四五六七八九十零〇两\-]{1,8}(?:号楼|单元|楼|栋|幢|室|层|座))"
+_UNIT = r"(?:[A-Za-z0-9一二三四五六七八九十零〇两\-]{1,8}[ \t]{0,2}(?:号楼|单元|楼|栋|幢|室|层|座))"
+_RESIDENT = r"(?:居住于|居住在|现住在?|常住在?|住在|我住|家住|家在|住处|居住地|住址|居住地址)"
+_HOUSE = rf"{_NUMBER}[ \t]{{0,2}}号(?:附{_NUMBER}号)?[院楼]?"
+_BUILDING = rf"[ \t]{{0,2}}{_UNIT}"
 _PLACE = (
     rf"(?P<place>{_HAN}{{1,24}}(?:村|屯|庄|小区|社区|花园|新村|苑)"
-    rf"(?:{_NUMBER}(?:组|队))?(?:{_NUMBER}号(?:附{_NUMBER}号)?(?:楼)?(?:{_UNIT}){{0,4}}|(?:{_UNIT}){{1,4}}))"
+    rf"(?:(?:{_NUMBER}|[东南西北中])(?:组|队))?(?:[ \t]{{0,2}}{_HOUSE}(?:{_BUILDING}){{0,5}}|(?:{_BUILDING}){{1,5}}))"
     r"(?=$|[ \t,;。!?\r\n、~…]|收件|电话|联系|手机)"
 )
 _DESTINATION = re.compile(
-    rf"(?:地址|交车点|取车点|送车点|取车地点|送车地点|住址|我在|约在|住在|停在|家住|住处|家在|寄到|寄至|送到|送至|发往|发到|投递至|上门地点)"
+    rf"(?:地址|交车点|取车点|送车点|取车地点|送车地点|{_RESIDENT}|我在|约在|停在|寄到|寄至|寄往|送到|送至|发往|发到|投递至|上门地点)"
     rf"[ \t:=是为在]{{0,4}}{_PLACE}"
 )
 _LOCATED = re.compile(
@@ -88,12 +91,41 @@ _CIVIC = re.compile(
 # A road name without a number is also an ordinary traffic reference.
 # Require explicit personal or delivery context for those short phrases.
 _SPECIFIC = re.compile(
-    rf"(?:居住地|居住地址|住址|家住|住处|住在|投递至|寄到|寄至|寄往|送到|送至|取车地点|"
-    rf"送车地点|收车地点|交车点|上门地点|收货地址|联系地址|家庭地址|房屋地址|住宅位于)"
+    rf"(?:{_RESIDENT}|投递至|寄到|寄至|寄往|送到|送至|取车地点|送车地点|收车地点|交车点|"
+    rf"上门地点|收货地址|联系地址|家庭地址|房屋地址|住宅位于)"
     rf"[ \t:=]{{0,3}}(?:均为|位于|是|为|在)?{_SPACE}"
-    rf"(?P<place>(?!高速公路|道路|电路|线路){_ROAD}(?:[A-Za-z]座{_TOWER})?)"
+    rf"(?P<place>(?!高速公路|道路|电路|线路|{_HAN}{{1,12}}(?:上路|赶路|绕路|修路|回路|短路))"
+    rf"(?:{_HAN}{{1,8}}街道[ \t]{{1,3}})?{_ROAD}(?:{_SECTION})?(?:{_SPACE}{_HOUSE}(?:{_BUILDING}){{0,5}}|[A-Za-z]座{_TOWER})?)"
     rf"{_PLACE_END}"
 )
+# Some forms put the house number first, or separate each unit with a
+# comma. Extend only a recognized destination, never any text after a comma.
+_POSTAL_CUE = rf"(?:{_RESIDENT}|地址|寄到|寄至|寄往|送到|送至|收货地|取车地点|上门地点)"
+_NUMBER_FIRST = re.compile(
+    rf"{_POSTAL_CUE}[ \t:=是为在]{{0,4}}(?P<place>{_NUMBER}"
+    rf"(?:[ \t]{{0,2}}号[ \t,]{{0,3}}|[ \t]{{0,2}},[ \t]{{0,2}})(?:位于)?{_ROAD}(?:{_SECTION})?)"
+    rf"{_PLACE_END}"
+)
+_COMPONENT = re.compile(
+    rf"(?:[ \t]{{0,2}},[ \t]{{0,2}}|[ \t]{{1,3}})"
+    rf"(?:门牌号[ :=]{{0,3}}{_NUMBER}号?|{_UNIT}|{_HOUSE}|邮编[ :=]{{0,3}}[0-9]{{6}})"
+    rf"(?:{_BUILDING}){{0,4}}{_PLACE_END}"
+)
+_DISTRICT = re.compile(rf",[ \t]{{0,3}}{_HAN}{{1,8}}(?:市|区|县|镇|乡){_PLACE_END}")
+
+
+def _address(view, match):
+    i, end = match.span("place")
+    for _ in range(5):
+        part = _COMPONENT.match(view, end)
+        if not part and match.re is _NUMBER_FIRST:
+            part = _DISTRICT.match(view, end)
+        if not part:
+            break
+        end = part.end()
+    return i, end, "address", "dialogue.address"
+
+
 _CONTACT_NAME = re.compile(speakers.CONTACT_NAME)
 _DIRECT = re.compile(_SEPARATOR)
 _AFTER_PLACE = re.compile(r"[ \t]{1,4}(?:手机|电话|联系电话|邮箱)")
@@ -116,7 +148,10 @@ def _refine_fields(view, tagged, extra, signals):
     The field scanner otherwise absorbs the contact label. No known value,
     unresolved tail or manual addition can be trimmed by this refinement.
     """
-    addresses = {i: j for i, j, kind, _ in extra if kind == "address"}
+    addresses = {}
+    for i, j, kind, _ in extra:
+        if kind == "address":
+            addresses[i] = max(j, addresses.get(i, 0))
     contacts = {(i, j) for i, j, kind, _ in signals if kind in {"phone", "email"}}
     for i, j, label, rule in tagged:
         # The base field scanner reads the first 是 as the separator.
@@ -177,18 +212,18 @@ def matches(view, signals):
 
     if "号" in view or "室" in view or "栋" in view or "楼" in view:
         for m in _DESTINATION.finditer(view):
-            yield *m.span("place"), "address", "dialogue.address"
+            yield _address(view, m)
         if contacts:
             for m in _LOCATED.finditer(view):
                 if followed_by_contact(m.end(), direct=True):
-                    yield *m.span("place"), "address", "dialogue.address"
+                    yield _address(view, m)
                     if _CONTACT_NAME.fullmatch(m["name"]):
                         yield from _person(m)
 
     if any(ch in view for ch in ("路", "街", "道", "巷", "弄")):
-        for pattern in (_CIVIC, _SPECIFIC):
+        for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST):
             for m in pattern.finditer(view):
-                yield *m.span("place"), "address", "dialogue.address"
+                yield _address(view, m)
     yield from speakers.matches(view)
     if not contacts:
         return

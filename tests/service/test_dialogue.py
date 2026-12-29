@@ -452,6 +452,164 @@ class DialogueTests(unittest.TestCase):
                 dialogue(text)
         self.assertEqual(dialogue("张小甲在测试区一车道。")[1], {})
 
+    def test_service_names_with_delivery_and_car_possession(self):
+        for before, name, after in (
+            ("这是", "陈小甲", "的车，麻烦取一下。"),
+            ("", "李小乙", "的车钥匙在前台。"),
+            ("", "王小丙", "住在测试西路。"),
+            ("亲爱的", "刘小丁", "，请确认取车时间。"),
+            ("尊敬的 ", "郭 小乙", "，您好。"),
+            ("签收人（", "张小乙", "先生）已到店。"),
+            ("请致电", "赵小乙", "告知维修进度。"),
+            ("麻烦联系", "李小丁", "处理这个订单。"),
+            ("保单上的名字是", "陈小甲", "，请核对。"),
+            ("请安排送修，由", "王小甲", "签收。"),
+            ("我朋友", "欧阳甲", "推荐的这家店。"),
+            ("我同事", "黄乙", "会过来拿钥匙。"),
+            ("登记的取件人是", "冯小甲", "。"),
+            ("负责人的名字叫", "郑小甲", "。"),
+            ("请问", "曹甲", "的车辆修好了吗？"),
+        ):
+            with self.subTest(before=before, after=after):
+                tail = "住在[地址]。" if after.startswith("住在") else after
+                terms = (name, "测试西路") if after.startswith("住在") else (name,)
+                self.check(before + name + after, before + "[姓名]" + tail, *terms)
+
+    def test_home_and_delivery_destinations_with_sections_and_courtyards(self):
+        for prefix, address in (
+            ("我家在", "示例村五组12号院"),
+            ("来信寄至", "示例村16号院2号楼3单元502室"),
+            ("目前居住于", "样本镇星河大道"),
+            ("我家在", "示例市东区模拟路"),
+            ("现住", "样例村三组8号"),
+            ("取车地点在", "示例西路一段13号"),
+            ("我住在", "测试路三段 １２号五楼"),
+            ("快件请寄往", "示例街二段３５号院"),
+            ("暂住在", "星河街北段21号3栋201室"),
+            ("家庭住址为", "示例路东段"),
+            ("住在", "示例新村 9 号院 1 栋 202 室"),
+        ):
+            with self.subTest(prefix=prefix, address=address):
+                self.check(prefix + address + "，谢谢。", prefix + "[地址]，谢谢。", address)
+
+    def test_road_references_and_vehicle_owner_terms_are_not_people_or_homes(self):
+        for text in (
+            "故障发生在示例东路，靠近隧道入口。",
+            "车辆经过示例街北段，车机重启。",
+            "我在示例大道，准备回店。",
+            "电路接触不良，送到维修站再上路。",
+            "系统提示前方道路，等待接管。",
+            "这是长安的车，马达需要检修。",
+            "请联系售后处理，麻烦联系服务顾问告知结果。",
+            "请问公司的车辆是否已检修？",
+            "亲爱的客户，您的车已修复。",
+            "尊敬的用户，明天见。",
+            "高温的车辆需要降温。高压的车载设备待检修。",
+            "请安排送修，由门店签收。",
+            "我家在附近，车门的线路出现问题。",
+            "本次的车机重启发生在示例大道三段。",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(dialogue(text), (text, {}))
+
+    def test_split_addresses_do_not_leave_a_road_number_or_postal_code(self):
+        for prefix, addr, suffix in (
+            ("联系地址：", "10 号，测试东路，示例区，邮编 000001", "。"),
+            ("邮寄地址：", "122号，位于测试街道，示例镇", "。"),
+            ("我目前居住于", "12号测试街，示例镇", "，请上门。"),
+            ("收件地址为", "711，山河路，示例区", "。"),
+            ("请寄到", "示例街，门牌号7", "。"),
+            ("收货地址是", "复兴路，门牌号12号", "。"),
+            ("取车地点在", "示例路东段 301室", "，待核实。"),
+            ("我住在", "星河街道 测试路三段12号", "。"),
+            ("快递请寄至", "示例村3号，2号楼，3单元，401室", "，谢谢。"),
+            ("请寄到", "示例乡测试村东组9号", "，到后请通知。"),
+            ("请寄到", "示例街，12号楼 2单元 308室", "，到了给我电话。"),
+        ):
+            with self.subTest(prefix=prefix, addr=addr):
+                self.check(prefix + addr + suffix, prefix + "[地址]" + suffix, addr)
+        for suffix in (
+            "，2号车道正在维修。",
+            "，2号上午取车。",
+            "，工单状态未更新。",
+            "，2号线停运。",
+            "，2次未启动。",
+            "，充电线路故障。",
+        ):
+            with self.subTest(suffix=suffix):
+                self.check("请寄到示例村17号" + suffix, "请寄到[地址]" + suffix, "示例村17号")
+
+    def test_person_role_and_follow_up_verbs_are_independent_cues(self):
+        for before, name, after in (
+            ("请给", "陈小甲", "打电话，让他带上钥匙。"),
+            ("师傅说多亏", "杨小丁", "帮忙。"),
+            ("接车的是我老婆", "唐小甲", "，我还没到。"),
+            ("接车人叫", "姜小甲", "，请安排到店。"),
+            ("刚才跟同部门的", "谢小丙", "一起出去了。"),
+            ("我同事", "唐甲", "刚联系我了。"),
+            ("我有个朋友，叫", "赵小乙", " 她会签收。"),
+            ("由", "吴小甲", "统计好之后转交。"),
+            ("我朋友", "李小乙", "看完视频后表示没问题。"),
+            ("联系行政", "杨乙", "，让他确认。"),
+            ("取件人是", "王小丁", "，绑定手机待核实。"),
+            ("尊敬的先生 ", "样例 赵", "，请确认。"),
+        ):
+            with self.subTest(before=before, name=name):
+                self.check(before + name + after, before + "[姓名]" + after, name)
+
+    def test_diagnostic_keys_are_not_speakers(self):
+        for key in (
+            "temperature",
+            "Voltage",
+            "pressure",
+            "Battery",
+            "Status",
+            "location",
+            "Action",
+            "Model",
+            "Brake",
+            "Drive",
+            "Vin",
+            "motor",
+            "DTC",
+            "回路",
+            "水温",
+            "方位",
+            "高速公路",
+            "工况",
+            "雷达",
+            "里程",
+            "油温",
+            "车速",
+            "空调",
+            "气压",
+        ):
+            for status in ("正常。", "检测到异常，请检修。", "当前需要保养。"):
+                with self.subTest(key=key, status=status):
+                    note = key + "：" + status
+                    self.assertEqual(dialogue(note), (note, {}))
+        self.check(
+            "Alice：我去接车。Bob: 好的，一会见。",
+            "[姓名]：我去接车。[姓名]: 好的，一会见。",
+            "Alice",
+            "Bob",
+        )
+        self.check("Alice：你好。请联系James。", "[姓名]：你好。请联系[姓名]。", "Alice", "James")
+        self.check("李小甲：正常。", "[姓名]：正常。", "李小甲")
+        # An all-letter value can still be a VIN, even next to a status word.
+        self.check("ABCDEFXABCDEFGHJK：正常。", "[VIN]：正常。", "ABCDEFXABCDEFGHJK")
+
+    def test_repeated_latin_speaker_needs_evidence_in_the_same_note(self):
+        self.check(
+            "Alice：门店尚未确认。\nBob：师傅说可以。\nAlice：我马上到。",
+            "[姓名]：门店尚未确认。\n[姓名]：师傅说可以。\n[姓名]：我马上到。",
+            "Alice",
+            "Bob",
+            "Alice",
+        )
+        for note in ("Alice：门店尚未确认。", "Current：异常。\nCurrent：过流。"):
+            self.assertEqual(dialogue(note), (note, {}))
+
     def test_old_tasks_priority_manual_edits_and_holds(self):
         text = "cc一下陈小甲 邮箱是" + EMAIL
         self.assertIn("陈小甲", redact(text, {}, profile="cn_context")[0])
@@ -471,6 +629,8 @@ class DialogueTests(unittest.TestCase):
             "请回访车主许小甲先生。",
             "收件人魏乙，住在北村9号。",
             "请送到示例小区3号楼2单元201室。",
+            "快件请寄往示例街二段３５巷８弄１１号。",
+            "驾驶员是王小丁，绑定手机待核实。",
             "居住地示例省新城市中区测试路15号3栋2室",
             "我叫示例甲，故障已复现。",
             "送修人待核人，" + PHONE,

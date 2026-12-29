@@ -332,6 +332,35 @@ class DialogueTests(unittest.TestCase):
         ):
             self.assertEqual(dialogue(text)[0], text)
 
+    def test_spaced_names_in_bilingual_service_messages(self):
+        self.check(
+            "Customer: 张 甲\nFrom: 小乙 陈 (Driver)\nTo: 吴 小丁\n预约到店。",
+            "Customer: [姓名]\nFrom: [姓名] (Driver)\nTo: [姓名]\n预约到店。",
+            "张 甲",
+            "小乙 陈",
+            "吴 小丁",
+        )
+        self.check(
+            "你好，please call 吴 小乙 at " + PHONE,
+            "你好，please call [姓名] at [电话]",
+            "吴 小乙",
+            PHONE,
+        )
+        self.check("你好，Mr. 甲 王，今天可以上门。", "你好，Mr. [姓名]，今天可以上门。", "甲 王")
+        for text in (
+            "From: 北京 To: 上海",
+            "Customer: 已到店。",
+            "Name: 用户 车机",
+            "To: 高压 组",
+            "Driver: 安全 带",
+            "Owner: 李",
+            "Email: 已回复",
+            "Agent: 正在处理",
+            "Name: John Doe",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(dialogue(text)[0], text)
+
     def test_delivery_and_joint_evidence(self):
         for prefix in ("快递寄到", "外卖送到", "地址", "请送至", "收货地址：", "送车点："):
             with self.subTest(prefix=prefix):

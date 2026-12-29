@@ -22,7 +22,7 @@ CONTACT_NAME = (
 )
 _ALIAS = rf"(?:[阿小老]{_HAN}|(?P<repeat>{_HAN})(?P=repeat))"
 _NAMED = rf"(?:{NAME_PATTERN}?|[{_RARE}]{_HAN}{{1,2}}?|{_ALIAS})"
-_SPACED = rf"(?:{_HAN}{{1,2}}[ \t]{{1,2}}{_FAMILY}|{_FAMILY}[ \t]{{1,2}}{_HAN}{{1,2}})"
+_SPACED = rf"(?:{_HAN}{{1,2}}[ \t]{{1,2}}{_STRONG}|{_STRONG}[ \t]{{1,2}}{_HAN}{{1,2}})"
 _LATIN = r"(?:[A-Z]?[a-z]{3,10})(?![a-zA-Z0-9_.@\-])"
 # These can look like plausible names even in a speaker position. Keep the
 # distinctions local to weak conversational cues, never to explicit fields.
@@ -34,6 +34,8 @@ _TERMS = """
     同事 同学 朋友 大家 本人 自己 我们 你们 弟弟 妹妹 哥哥 姐姐 叔叔 爸爸 妈妈 好好 先生
     高级 高中 明年 刚刚 看看 等等 明明 包裹 康复 方便 名字 周转 常规 偶尔 突然 通知 正常
     经常 周边 长途 白色 蓝色 城市 今天 每天 上海 北京 广州 常州 沈阳 宋代 宋朝
+    customer agent driver passenger technician operator receiver sender recipient from dealer advisor
+    department date employees employee cc bcc attn message subject target system source engine progress
     admin info note email phone mobile order service time error code version vin app wifi usb
     can cpu log debug status test user owner help support contact date ticket link team name url
     高音 安全带 安全锤 高尔夫 张紧轮 张紧器 陈旧 顾客 关门 关窗 安装 成功 成员 单元 项目 房东 爷爷 奶奶 阿姨 外婆 外公 姥姥 姥爷 媳妇 父母 老人 家人
@@ -50,7 +52,7 @@ _NOT_NAME = re.compile(
     r"先生|女士|师傅|经理|工程师|老师|同学|主管|高级|技师|顾问|专员|客服|"
     r"公司|门店|中心|集团|服务|经销商|部门|车队|银行|工作室|联系人|地址|"
     r"安全|气囊|金属|异响|高架|高压|高温|车辆|电池|机械|控制|安装|时间|高速路|小程序|"
-    r"房东|房屋|老友|司机|申请|麻烦|迟到|小区|同事|统计|项目|管理员|顾客|车主|管理|权限|麦克风|曲轴|张紧|"
+    r"房东|房屋|老友|司机|申请|用户|麻烦|迟到|小区|同事|统计|项目|管理员|顾客|车主|管理|权限|麦克风|曲轴|张紧|"
     r"还没|已经|暂时|开始|确认|交接|收到|提供|要求|通知|需要|提醒|联系|一个"
 )
 _TITLE = r"(?:先生|女士|太太|师傅|教授|技师|老师|医生|工程师|律师|经理)"
@@ -101,6 +103,14 @@ _SALUTATION = re.compile(
     rf"(?:尊敬的|亲爱的|收件人|申请人|开发者|负责人|先生|女士|小姐|联系人)"
     rf"[ :=是为]{{0,3}}(?P<name>{_SPACED})(?={_END}|先生|女士)"
 )
+# Mixed-language service forms often use either order with a space between
+# the two parts. Don't infer a name from a lone surname or two arbitrary words.
+_ENGLISH = re.compile(
+    rf"(?<![a-z0-9_])(?:customer|owner|driver|passenger|technician|recipient|sender|"
+    rf"contact|name|from|to|cc|bcc|attn|employee|agent|call|reach|notify|hello|dear|mr\.?|mrs\.?|ms\.?|dr\.?)"
+    rf"[ :=\t]{{1,4}}(?P<name>{_SPACED})(?=$|[ \t,;:。!?、(\r\n.'])",
+    re.IGNORECASE | re.ASCII,
+)
 _SUBJECT = re.compile(
     rf"(?:^|[ \t:;。!?,\n、])(?P<name>{_NAMED})"
     r"(?=你[把有在先看那要帮叫记好]|你的|负责|会提前|说|问[我他她您你]|来电|帮忙|表示|反馈|打来|转达|给我|告诉|通知我|发来|发了|昨天来|开车|要我|提醒|微信号|搬家|搬了|来接|这周|要去)"
@@ -108,6 +118,7 @@ _SUBJECT = re.compile(
 
 
 def possible(name):
+    name = name.replace(" ", "").replace("\t", "")
     return (
         name.lower() not in _WORDS
         and not _MODIFIER.fullmatch(name)
@@ -137,8 +148,9 @@ def matches(view):
         _RECORD,
         _SPEECH,
         _SALUTATION,
+        _ENGLISH,
     ):
-        if pattern is _SALUTATION and " " not in view and "\t" not in view:
+        if pattern in (_SALUTATION, _ENGLISH) and " " not in view and "\t" not in view:
             continue
         if pattern is _RECORD and not ("," in view or ";" in view or "、" in view):
             continue

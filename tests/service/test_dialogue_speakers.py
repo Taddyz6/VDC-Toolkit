@@ -409,3 +409,27 @@ class SpeakerTests(DialogueCase):
         self.check("周報：聯繫周小甲或關小乙。", "周報：聯繫[姓名]或[姓名]。", "周小甲", "關小乙")
         self.check("周小甲：我在店里。", "[姓名]：我在店里。", "周小甲")
         self.check("关小乙：您好。", "[姓名]：您好。", "关小乙")
+
+    def test_polite_request_starts_after_the_full_addressee(self):
+        for before, name, action in (
+            ("", "张甲", "给我回电"),
+            ("", "刘小乙", "给我发邮件"),
+            ("", "小王", "帮忙取车"),
+            ("", "赵小明", "说一下车机故障"),
+            ("", "周小乙", "帮忙联系维修站"),
+            ("技师", "付甲", "帮忙看看"),
+            ("", "欧阳小甲", "告诉我取车时间"),
+        ):
+            with self.subTest(name=name):
+                self.check(
+                    before + name + "请" + action + "。", before + "[姓名]请" + action + "。", name
+                )
+        self.check("技師陳乙請幫忙查詢。", "技師[姓名]請幫忙查詢。", "陳乙")
+        for msg in (
+            "请给我发邮件。",
+            "谢谢您请帮忙看一下。",
+            "门店请假人员登记。",
+            "系统请给我回电。",
+        ):
+            with self.subTest(msg=msg):
+                self.assertEqual(dialogue(msg), (msg, {}))

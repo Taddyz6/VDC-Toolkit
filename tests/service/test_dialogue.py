@@ -822,6 +822,154 @@ class DialogueTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(dialogue(text), (text, {}))
 
+    def test_road_and_lettered_tower_with_delivery_or_arrival(self):
+        for before, address, after in (
+            ("家庭住址", "示例街A座B座", "，请核对。"),
+            ("户籍地址是", "模拟街D座", "，请确认。"),
+            ("登记地址是", "晴空小区A栋", "。"),
+            ("收件人住在", "晴空街A座607号", "。"),
+            ("交车地点", "模拟街A栋6号201室", "，我等你。"),
+            ("接车点在", "示例街B座3-216", "。"),
+            ("把文件送至", "星河街B座1502室", "。"),
+            ("登记地为", "模拟市星河街A座", "，上门前请联系。"),
+            ("现住地", "晨晖花园A栋13层", "，请别弄错。"),
+            ("小区住址为", "演示路C座001234", "，电话" + PHONE),
+            ("安排师傅去", "晴空街B座", "送材料。"),
+            ("收货地址为", "演示路B座", "，快递已送达。"),
+            ("客户要去", "示例路A座", "取车。"),
+            ("收货地址", "示例路B 座3单元506室", "。"),
+            ("师傅到了", "模拟市西区示例街 D座", "楼下。"),
+            ("交车点在", "示例大厦Ｅ座", "门口。"),
+            ("寄到", "演示园区星光街C栋2单元502室", "。"),
+            ("请送往", "欢欣路D座2301", "，谢谢。"),
+            ("约在", "云朵街B座", "附近等我。"),
+            ("居住地址为", "示例巷A座", "，上门前联系。"),
+            ("联系地址", "星光路k座", "已登记。"),
+            ("我住在", "示例市星光路D座7楼", "，电话" + PHONE),
+            ("送到", "青云路B座", "，取件码已发。"),
+        ):
+            with self.subTest(address=address):
+                suffix = after.replace(PHONE, "[电话]")
+                self.check(
+                    before + address + after,
+                    before + "[地址]" + suffix,
+                    address,
+                    *((PHONE,) if PHONE in after else ()),
+                )
+        self.check(
+            "先到示例路A座，再去星光街B座。", "先到[地址]，再去[地址]。", "示例路A座", "星光街B座"
+        )
+        self.check(
+            "寄到星光路A座，邮编：000001。", "寄到[地址]，邮编：[地址]。", "星光路A座", "000001"
+        )
+
+    def test_tower_and_phone_share_a_boundary_but_not_a_digit(self):
+        for contact, label in (
+            ("199 0000 0001", "[电话]"),
+            ("199.0000.0001", "[电话]"),
+            ("199-0000-0001", "[电话]"),
+            ("010-12345678", "[电话]"),
+            ("+86 " + PHONE, "[电话]"),
+            (EMAIL, "[邮箱]"),
+        ):
+            with self.subTest(contact=contact):
+                self.check(
+                    f"寄到星光路A座{contact}。",
+                    f"寄到[地址]{label}。",
+                    "星光路A座",
+                    contact,
+                )
+        for sep in ("", " ", "，", " 电话"):
+            with self.subTest(sep=sep):
+                self.check(
+                    f"寄到星光路A座{sep}{PHONE}。",
+                    f"寄到[地址]{sep}[电话]。",
+                    "星光路A座",
+                    PHONE,
+                )
+
+    def test_tower_cues_do_not_capture_vehicle_parts_or_road_mentions(self):
+        for sentence in (
+            "返修后电路A座连接正常。",
+            "去检查电路B座，排除接触不良。",
+            "停在应急通道A座椅发生异响。",
+            "送往高架路A座椅测试点。",
+            "请到维修站检查线路B座。",
+            "乘员反馈路测时A座椅没有加热。",
+            "请去道路A段做碰撞预警复现。",
+            "到了高速公路A区，车机再次黑屏。",
+            "交车点在服务区，A座椅异响。",
+            "我在排查回路A座，插件没有问题。",
+            "停在示例路，A座椅不加热。",
+            "我在星光路试车，B座椅需要更换。",
+            "设备地址总线B座，未接传感器。",
+            "安排师傅上门维修。",
+            "请安排技师过来。",
+            "安排工程师排查。",
+            "我到达测试道路B座椅后，发现靠背异响。",
+            "转到显示屏排线插座B座。",
+            "开车去示例路A座舱体验中心。",
+            "故障发生在星光路附近。",
+            "送到维修站，检查一号线路A座。",
+            "返回时经过示例路A座公交站。",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(dialogue(sentence), (sentence, {}))
+
+    def test_handoff_roles_with_a_second_personal_field_do_not_need_a_common_surname(self):
+        for role, field, token, final in (
+            ("收车人", "，电话", PHONE, "[电话]"),
+            ("代办人", "，预留手机号", PHONE, "[电话]"),
+            ("咨询人", "，联系方式是", PHONE, "[电话]"),
+            ("取货人", "，绑定手机号", PHONE, "[电话]"),
+            ("客户：", "，电子邮箱", EMAIL, "[邮箱]"),
+            ("驾驶人", "，车架号", "ZZZ99999999999999", "[VIN]"),
+        ):
+            with self.subTest(role=role):
+                self.check(
+                    role + "禾小乙" + field + token + "。",
+                    role + "[姓名]" + field + final + "。",
+                    "禾小乙",
+                    token,
+                )
+        # The existing unresolved reporter form still needs manual review.
+        for profile in ("cn_context", "cn_dialogue"):
+            with self.assertRaises(ValueError):
+                redact("报修人：禾小乙，工作邮箱" + EMAIL, {}, profile=profile)
+        self.check(
+            "委托人禾小乙的身份证复印件已收到。", "委托人[姓名]的身份证复印件已收到。", "禾小乙"
+        )
+        self.check(
+            "发货人禾小丁的联系方式是" + PHONE, "发货人[姓名]的联系方式是[电话]", "禾小丁", PHONE
+        )
+        self.check(
+            "驾驶人禾甲，登记地址为示例路A座。",
+            "驾驶人[姓名]，登记地址为[地址]。",
+            "禾甲",
+            "示例路A座",
+        )
+        for profile in ("cn_context", "cn_dialogue"):
+            with self.assertRaises(ValueError):
+                redact("驾驶员禾甲，登记地址为示例路A座。", {}, profile=profile)
+
+    def test_contact_actions_and_status_are_not_people(self):
+        for note in (
+            "客户投诉，手机无法连接蓝牙。",
+            "客户：抱怨较多，手机卡顿。",
+            "咨询人不在，电话一直占线。",
+            "驾驶人培训，联系方式见通知。",
+            "取货人变更，电话不变。",
+            "交车人已到店，电话不用打了。",
+            "代办人信息，电话和地址另附。",
+            "用户反馈，电子邮箱经常无法登录。",
+            "用户：已联系，电子邮箱进行同步。",
+            "收车人待定，车牌暂缺。",
+            "交车人明天到，电子邮箱另给。",
+            "维修人员到店，联系方式不变。",
+        ):
+            with self.subTest(note=note):
+                self.assertEqual(dialogue(note), (note, {}))
+
     def test_old_tasks_priority_manual_edits_and_holds(self):
         text = "cc一下陈小甲 邮箱是" + EMAIL
         self.assertIn("陈小甲", redact(text, {}, profile="cn_context")[0])

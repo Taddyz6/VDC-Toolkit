@@ -27,7 +27,7 @@ _LATIN = r"(?:[A-Z]?[a-z]{3,10})(?![a-zA-Z0-9_.@\-])"
 # These can look like plausible names even in a speaker position. Keep the
 # distinctions local to weak conversational cues, never to explicit fields.
 _TERMS = """
-    方位 水温 高速公路 雷达 特斯拉 迈凯伦 凯迪拉克 别克 奥迪 奥拓 斯柯达 后台 路程 车速 里程 胎压 机油 液温 冷媒 油温
+    安排 方位 水温 高速公路 雷达 特斯拉 迈凯伦 凯迪拉克 别克 奥迪 奥拓 斯柯达 后台 路程 车速 里程 胎压 机油 液温 冷媒 油温
     林肯 金龙 福特 江铃 长安 长城 金杯 阿里 阿里云 阿维塔 车友 车队 门店 工位 车间 地点
     马达 方向 方向灯 马力 车型 空挡 冷却 车载 路况 路口 路面 高速 高速路 高峰 高档 高端 高亮
     高温 高低压 电机 机油 车子 车主 司机 乘客 公司 服务站 平台 程序 接口 技术 班组 客服 售后
@@ -113,16 +113,21 @@ _PERSON_FIELD = re.compile(
     rf"经办人|接车人|报修人|送修人|(?:^|[ \t:;。!?,\n、|]|客户|本人|我的)名字)"
     rf"(?:[ \t:=]{{1,4}}|是|为)(?P<name>{CONTACT_NAME})(?=$|[ \t:;。!?,\n、|])"
 )
-# A third syllable after a weekday can be part of a real name. Only
-# consider it between two form fields, never in an appointment sentence.
+# A service role plus a second personal attribute can identify names with
+# uncommon surnames. Require two fields, exclude actions and status notes,
+# and keep weekday-like names away from appointment sentences.
 _WEEKDAY_NAME = re.compile(r"周[一二三四五六日][\u3400-\u9fff]")
 _SCHEDULE = frozenset("来去到回见早晚前后上下取送约还改开交办提领报收接走出")
 _RECORD = re.compile(
     rf"(?:签收人|签字人|收货人|户主|持卡人|报案人|联系人|联络人|参保人|投保人|申请人|驾驶员|经办人|授权人|"
-    rf"负责人|患者|对接人|收件人|寄件人|委托人|受托人|激活人|取车人|接车人|送修人)"
+    rf"负责人|患者|对接人|收件人|寄件人|委托人|受托人|激活人|取车人|接车人|送修人|"
+    rf"驾驶人|交车人|收车人|发货人|取货人|咨询人|代办人|代理人|还车人|被保险人|索赔人|承租人|(?:客户|用户)[:=])"
     rf"(?:的?(?:姓名|名字))?[ :=是为]{{0,3}}(?P<name>(?!姓名|名字){_HAN}{{2,5}}|{_SPACED})"
-    r"(?=[ \t]{0,3}[,;、][ \t]{0,3}(?:预留|个人|工作|紧急)?(?:联系)?"
-    r"(?:手机|电话|邮箱|住址|身份证|证件|性别|年龄|出生日期|出生年月|编号|员工号|员工工号|工单号|工号|住院号|授权|车牌|车架号))"
+    r"(?=[ \t]{0,3}(?:[,;、][ \t]{0,3}|的)(?:预留|个人|工作|紧急|绑定)?(?:联系)?"
+    r"(?:手机|电话|电子邮箱|邮箱|住址|身份证|证件|性别|年龄|出生日期|出生年月|编号|员工号|员工工号|工单号|工号|住院号|授权|车牌|车架号|联系方式|登记地址))"
+)
+_RECORD_STATUS = re.compile(
+    r"变更|更换|培训|反馈|投诉|抱怨|到店|不在|改为|信息|到达|签字|签收|通话|填报|到场|拒绝|同意|另附|需要|另行|复印件|离开|确认|出示"
 )
 _SALUTATION = re.compile(
     rf"(?:尊敬的|亲爱的|收件人|申请人|开发者|负责人|先生|女士|小姐|联系人)"
@@ -187,14 +192,17 @@ def possible(name):
     )
 
 
+_ROLE_PHRASES = ("高中同学", "高级工程师", "安排师傅", "安排技师", "安排工程师")
+
+
 def filter_context(view, hints):
-    """Exclude two modifiers of titles from *weak* legacy name cues only."""
-    if "高中同学" not in view and "高级工程师" not in view:
+    """Exclude common role phrases from weak legacy name cues only."""
+    if not any(term in view for term in _ROLE_PHRASES):
         return hints
     return [
         h
         for h in hints
-        if not (h[3] == "context.owner_name" and view.startswith(("高中同学", "高级工程师"), h[0]))
+        if not (h[3] == "context.owner_name" and view.startswith(_ROLE_PHRASES, h[0]))
     ]
 
 
@@ -211,7 +219,7 @@ def _turns(view):
 
 
 _FORM_CUE = re.compile(r"人|户主|名字")
-_ROLE_CUE = re.compile(r"人|驾驶员|患者|户主")
+_ROLE_CUE = re.compile(r"人|驾驶员|患者|户主|户[:=]")
 _HANDOFF_CUE = re.compile(r"[住收车]")
 _SPACED_CUE = re.compile(rf"{_HAN}[ \t]{{1,2}}{_HAN}")
 _SPEECH_CUE = re.compile(r"说|来电|表示|通知我|发来|转达|告诉")
@@ -236,7 +244,7 @@ def _patterns(view):
         yield _INTRODUCED
     if _FORM_CUE.search(view):
         yield _PERSON_FIELD
-    if ("," in view or ";" in view or "、" in view) and _ROLE_CUE.search(view):
+    if ("," in view or ";" in view or "、" in view or "的" in view) and _ROLE_CUE.search(view):
         yield _RECORD
     if _SPEECH_CUE.search(view):
         yield _SPEECH
@@ -251,6 +259,8 @@ def matches(view):
     for pattern in _patterns(view):
         for match in pattern.finditer(view):
             name = match["name"]
+            if pattern is _RECORD and _RECORD_STATUS.search(name):
+                continue
             if possible(name) or (
                 pattern is _RECORD and _WEEKDAY_NAME.fullmatch(name) and name[-1] not in _SCHEDULE
             ):

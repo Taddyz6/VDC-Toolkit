@@ -60,7 +60,7 @@ _COMMUNITY = r"(?:村|屯|庄|小区|社区|花园|新村|苑)"
 _HAS_COMMUNITY = re.compile(_COMMUNITY)
 _HAS_STREET = re.compile(r"[路街道巷弄]")
 _UNIT = r"(?:[A-Za-z0-9一二三四五六七八九十零〇两\-]{1,8}[ \t]{0,2}(?:号楼|单元|楼|栋|幢|室|层|座))"
-_RESIDENT = r"(?:(?:居住|现住|常住|暂住)地址|居住于|居住在|现住在?|常住在?|住在|我住|家住|家在|住处|居住地(?!址)|住址)"
+_RESIDENT = r"(?:(?:居住|现住|常住|暂住)地址|(?:现住|常住|暂住)地(?!址)|居住于|居住在|现住在?|常住在?|住在|我住|家住|家在|住处|居住地(?!址)|住址)"
 _HOUSE = rf"{_NUMBER}[ \t]{{0,2}}号(?:附{_NUMBER}号)?[院楼]?"
 _BUILDING = rf"[ \t]{{0,2}}{_UNIT}"
 _PLACE = (
@@ -102,9 +102,25 @@ _SPECIFIC = re.compile(
     rf"(?:{_HAN}{{1,8}}街道[ \t]{{1,3}})?{_ROAD}(?:{_SECTION})?(?:{_SPACE}{_HOUSE}(?:{_BUILDING}){{0,5}}|[A-Za-z]座{_TOWER})?)"
     rf"{_PLACE_END}"
 )
-# Some forms put the house number first, or separate each unit with a
-# comma. Extend only a recognized destination, never any text after a comma.
-_POSTAL_CUE = rf"(?:{_RESIDENT}|地址|寄到|寄至|寄往|送到|送至|收货地|取车地点|上门地点)"
+_POSTAL_CUE = rf"(?:{_RESIDENT}|地址|寄到|寄至|寄往|送到|送至|收货地(?!址)|取车地点|上门地点)"
+
+# A lettered block can identify a destination without a street number.
+# Require both a place cue and a road or building name. Keep room/door
+# components with the block, but don't turn a seat or circuit into a place.
+_HAS_BLOCK = re.compile(r"[A-Za-z][ \t]{0,2}[座栋幢]")
+_LANDMARK = r"(?:街道|大道|大街|路|街|巷|弄|大厦|公寓|花园|广场|小区|园区|苑)"
+_BLOCK = re.compile(
+    rf"(?:{_POSTAL_CUE}|交车点|交车地点|接车点|取车点|送车点|签收地点|(?:登记|户籍|所在|参保)地(?!址)|住所|"
+    r"送往|搬到|我在|停在|约在|到了|抵达|前往|到|去)"
+    rf"[ \t:=]{{0,3}}(?:均为|位于|是|为|在)?{_SPACE}"
+    rf"(?P<place>(?!{_HAN}{{0,16}}(?:电路|回路|线路|道路|公路|通道|检查|检修|排查|路测|测试|座椅|住址|地址))"
+    rf"{_HAN}{{1,16}}{_LANDMARK}[ \t]{{0,2}}[A-Za-z][ \t]{{0,2}}(?:座(?!椅|舱|位|垫|套|架|圈)|栋|幢)"
+    rf"(?:{_BUILDING}){{0,4}}(?:{_HOUSE}(?:{_BUILDING}){{0,3}}|[0-9]{{3,6}}|[0-9]{{1,2}}-[0-9]{{2,5}})?)"
+    rf"(?={_PLACE_END}|楼下|楼上|取车|还车|取件|签收|交车|见面|上门|送货|送件|送材料|已登记|已确认|已附)"
+)
+
+# Some forms put the house number first or separate each unit with a comma.
+# Extend only a recognized destination, never arbitrary text after a comma.
 _NUMBER_FIRST = re.compile(
     rf"{_POSTAL_CUE}[ \t:=是为在]{{0,4}}(?P<place>{_NUMBER}"
     rf"(?:[ \t]{{0,2}}号[ \t,]{{0,3}}|[ \t]{{0,2}},[ \t]{{0,2}})(?:位于)?{_ROAD}(?:{_SECTION})?)"
@@ -119,6 +135,18 @@ _COMPONENT = re.compile(
     rf"(?:{_BUILDING}){{0,4}}{_PLACE_END}"
 )
 _DISTRICT = re.compile(rf",[ \t]{{0,3}}{_HAN}{{1,8}}(?:市|区|县|镇|乡){_PLACE_END}")
+
+
+def _blocks(view, contacts):
+    # The end of the search slice is also an address boundary. A formatted
+    # phone (including its initial group of three digits) or email belongs
+    # entirely to its own recognizer, even without a separator.
+    start = 0
+    for i, j in contacts:
+        if start < i:
+            yield from _BLOCK.finditer(view, start, i)
+        start = max(start, j)
+    yield from _BLOCK.finditer(view, start)
 
 
 def _address(view, match):
@@ -282,6 +310,9 @@ def matches(view, signals):
                     if _CONTACT_NAME.fullmatch(m["name"]):
                         yield from _person(m)
 
+    if ("座" in view or "栋" in view or "幢" in view) and _HAS_BLOCK.search(view):
+        for m in _blocks(view, contacts):
+            yield from _address(view, m)
     if _HAS_STREET.search(view):
         for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
             if (pattern is _CIVIC or pattern is _POSTCODE_FIRST) and "号" not in view:

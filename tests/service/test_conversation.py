@@ -629,6 +629,78 @@ class ConversationTests(unittest.TestCase):
             with self.subTest(head=head):
                 self.check(head + place + tail, head + "[地址]" + tail, place)
 
+    def test_a_declared_surname_is_separate_from_a_subsequent_full_name(self):
+        for head, name, tail in (
+            ("我姓", "陈", "，请回电。"),
+            ("她姓", "劉", "。"),
+            ("客户姓", "司马", "，稍后到。"),
+            ("本人姓", "周", "，周末到。"),
+            ("他姓", "程", "，程总。"),
+            ("我姓", "钱", "，钱不够。"),
+        ):
+            with self.subTest(name=name):
+                self.check(head + name + tail, head + "[姓名]" + tail, name)
+        self.check("我姓秦，秦青。", "我姓[姓名]，[姓名]。", "秦", "秦青")
+        self.check(
+            "客服：請問怎麼稱呼？\n客戶：我姓許，張小秦。",
+            "客服：請問怎麼稱呼？\n客戶：我姓[姓名]，[姓名]。",
+            "許",
+            "張小秦",
+        )
+        for text in ("请问他姓什么？", "请问您贵姓？", "她姓氏不详。", "我姓王吗？"):
+            self.check(text, text)
+        self.assertEqual(redact("我姓陈。", {}, profile="cn_dialogue")[0], "我姓陈。")
+
+    def test_residential_emphasis_and_detached_apartment_in_source_coordinates(self):
+        for head, site, bridge, room, tail in (
+            ("我们住在**", "演示区云杉路附近的紫竹小区", "，具体是", "3号楼2单元402室", "**。"),
+            ("住在__", "松林小区", "__，楼号是", "三号楼", "。"),
+            ("收貨地址已為您登記：**", "東城區青石路松林小區", "**，具體是**", "B棟305室", "**。"),
+        ):
+            with self.subTest(site=site):
+                self.check(
+                    head + site + bridge + room + tail,
+                    head + "[地址]" + bridge + "[地址]" + tail,
+                    site,
+                    room,
+                )
+        for head, site, tail in (
+            ("住在__", "松柏区静安路19弄", "__。"),
+            ("收货地址已登记：**", "松林小区A栋103室", "**。"),
+            ("地址已为您登记：**", "云影区青石路27弄（紫竹小区）3号楼201室", "**。"),
+            ("上门地址已登记为", "松柏路清泉小区", "北门，请提前电话联系。"),
+        ):
+            with self.subTest(head=head):
+                self.check(head + site + tail, head + "[地址]" + tail, site)
+        for text in (
+            "我住在这个小区。",
+            "住在**小区门口**。",
+            "住在**设备区音乐小区**。",
+            "收货地址已登记，具体是开机后黑屏。",
+            "路过松林小区，请开启车灯。",
+        ):
+            self.check(text, text)
+        self.check(
+            "我住在**南城区清泉路桂花小区**，电话13800000000。",
+            "我住在**[地址]**，电话[电话]。",
+            "南城区清泉路桂花小区",
+            "13800000000",
+        )
+
+    def test_two_empty_questions_must_not_release_an_actual_value(self):
+        for text in (
+            "这家店地址是和电话是？",
+            "取车点地址是什么呢》附近还有哪些充电站？",
+            "地址是在哪里」周边有没有停车场？",
+        ):
+            self.check(text, text)
+        self.check("地址是和田路8号。", "地址是[地址]。", "和田路8号")
+        self.check(
+            "地址是什么呢》附近有青松路99号吗？",
+            "地址是[地址]？",
+            "什么呢》附近有青松路99号吗",
+        )
+
     def test_an_address_question_is_not_itself_a_destination(self):
         for text in (
             "请问维修点的地址是哪里？",
@@ -691,6 +763,7 @@ class ConversationTests(unittest.TestCase):
             "这个新 feature branch 需要复查。",
             "请核对最新 commit hash 后再检修。",
             "請把最新 commit rebase 到主分支。",
+            "那先把那个更新 revert 掉。",
         ):
             with self.subTest(text=text):
                 self.check(text, text)

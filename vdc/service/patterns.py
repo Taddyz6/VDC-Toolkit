@@ -40,13 +40,19 @@ _PLATE = re.compile(
 # “新” is also a province abbreviation. Only disambiguate a lowercase,
 # space-separated engineering phrase with a matching word on its left.
 # The same view is used to check the note again after replacement.
+_PROVINCE_CUE = re.compile(_PROVINCE)
 _PLATE_CONTEXT = re.compile(PLATE_LABEL + r"|车号|車牌|車號|號牌|牌號")
 _SOFTWARE_TERM = re.compile(
-    r"(?<=更)新(?=[ \t]{1,3}schema(?![a-zA-Z0-9_-]))|"
+    r"(?<=更)新(?=[ \t]{1,3}(?:schema(?![a-zA-Z0-9_-])|revert[ \t]{1,3}(?:掉|回去|一下)))|"
     r"(?:(?<=最)|(?<=[一这這那][个個]))新"
     r"(?=[ \t]{1,3}(?:feature[ \t]{1,3}(?:flag|branch|toggle|request)"
     r"|commit[ \t]{1,3}(?:message|hash|rebase|diff|log|id))(?![a-zA-Z0-9_-]))"
 )
+
+
+def possible_plate(view: str) -> bool:
+    # A labelled partial value can lack a provincial abbreviation.
+    return "牌" in view or _PROVINCE_CUE.search(view) is not None
 
 
 def plate_view(view: str, profile: str) -> str:

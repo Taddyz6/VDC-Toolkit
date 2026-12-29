@@ -3,7 +3,7 @@
 import unittest
 
 from vdc.service import context, patterns, speakers
-from vdc.service.redact import redact, residuals
+from vdc.service.redact import _review_labels, folded_view, redact, residuals
 
 
 class ScanTests(unittest.TestCase):
@@ -45,6 +45,29 @@ class ScanTests(unittest.TestCase):
                 self.assertTrue(context.outside_scope(value))
         for unit in "号栋幢楼室":
             self.assertIn("address", residuals("青石街88" + unit, {}))
+
+    def test_residual_filters_do_not_drop_unresolved_numbers_or_plates(self):
+        for value in (
+            "服务热线：四零零一二三四五",
+            "联系方式为测试，联系方式 400-001",
+            "联系电话：一三九一二三四",
+            "手机号码：八八七七六六零",
+            "座机: 800-132",
+            "＋４９ １２３４５６７",
+            "车牌号 ABC",
+            "号牌：X123",
+            "牌照：沪A",
+            "更换后新 a12345",
+            "重新安装 皖 A· 12345",
+        ):
+            view = folded_view(value)
+            expected = {k for k, p in patterns.SIGNALS.items() if p.search(view)}
+            with self.subTest(value=value):
+                self.assertTrue(expected)
+                self.assertEqual(set(_review_labels(view, "cn_dialogue_v2")), expected)
+        for label in ("座机", "手机", "联系电话", "联系方式", "回访电话"):
+            with self.subTest(label=label):
+                self.assertIn("phone", residuals(label + "：42", {}))
 
     def test_all_declared_formats_still_reach_their_scanners(self):
         probes = (

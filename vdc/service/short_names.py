@@ -82,19 +82,19 @@ def _in_context(left, right):
         return True
     if _CONTACT.search(left):
         return not right or right[0] in ",;。!?" or _SHARED.match(right) or _REFERENCE.match(right)
-    if _PARTNER.search(left) and _SHARED.match(right):
+    if _SHARED.match(right) and _PARTNER.search(left):
         return True
-    if _CLAIM.search(left) and _TASK.match(right):
+    if _TASK.match(right) and _CLAIM.search(left):
         return True
-    if _REQUEST.search(left) and _REFERENCE.match(right):
+    if _REFERENCE.match(right) and _REQUEST.search(left):
         return True
     if not left or left[-1] in ",;:。!?\n-":
         return _IN_PROGRESS.match(right)
-    if _HANDLED.search(left) and _PERSONAL.match(right):
+    if _PERSONAL.match(right) and _HANDLED.search(left):
         return True
-    if _WORK_ITEM.search(left) and right.startswith(("追", "处理", "跟进", "核实")):
+    if right.startswith(("追", "处理", "跟进", "核实")) and _WORK_ITEM.search(left):
         return True
-    if _ASSIGN.search(left) and (not right or right[0] in ",;。!?"):
+    if (not right or right[0] in ",;。!?") and _ASSIGN.search(left):
         return True
     if left.endswith("里") and right.startswith(("已经在跟进", "说他", "说她")):
         return True
@@ -133,9 +133,9 @@ def _latin_context(left, right):
         return True
     if left.endswith(("嗨", "欸")) and right.startswith((",你", ",您", ",上次你")):
         return True
-    if _PERSON_REQUEST.search(left) and _PERSON_TASK.match(right):
+    if _PERSON_TASK.match(right) and _PERSON_REQUEST.search(left):
         return True
-    if _PARTNER.search(left) and right.startswith(("讨论", "沟通", "商量", "开会", "核对")):
+    if right.startswith(("讨论", "沟通", "商量", "开会", "核对")) and _PARTNER.search(left):
         return True
     if left.endswith(("问一下", "确认一下")) and right.startswith(("那个", "那边", "昨天", "之前")):
         return True

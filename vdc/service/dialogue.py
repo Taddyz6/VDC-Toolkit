@@ -166,6 +166,41 @@ _DETAIL_DESTINATION = re.compile(
 )
 
 
+# A delivery confirmation may contain emphasis, a numbered lane with a
+# parenthesized estate or a separately dictated apartment. Keep both the
+# formatting and the connective outside the matched place. Never strip
+# markup globally: doing so would invalidate the stored offsets.
+_ESTATE = rf"{_HAN}{{1,10}}(?:小区|社区|公寓|家园|花园|大厦|苑)"
+_PREMISES = (
+    rf"{_HAN}{{1,22}}(?:[市区县镇]|{_STREET})(?:附近的?)?{_ESTATE}"
+    rf"|{_ROAD}{_NUMBER}(?:号院?|弄)(?:\({_ESTATE}\)|{_ESTATE})?"
+)
+_HOME_END = rf"(?={_PLACE_END}|\*\*|__|[东南西北正]门|旁边|楼下)"
+_HOME = re.compile(
+    rf"(?:{_POSTAL_CUE}|交车点|取车点|送车点)"
+    r"(?:已(?:经)?(?:为您|帮您|为你)?(?:登[记記]|确认|记录)(?:为|好)?)?"
+    rf"[ \t:=是为在]{{0,4}}(?:(?:\*\*|__){_SPACE})?"
+    rf"(?P<place>{_NOT_COMPONENT}(?!{_HAN}{{0,18}}(?:内存|数据|系统|设备|网络|虚拟|模块))"
+    rf"(?:{_PREMISES}|(?P<local>{_ESTATE}))(?P<units>(?:{_BUILDING}){{0,4}})){_HOME_END}"
+)
+_SUITE = re.compile(
+    rf"(?:\*\*|__)?[ \t]{{0,2}},[ \t]{{0,2}}(?:具[体體](?:是|为)|楼号是|房号是)"
+    rf"[ \t:]{{0,2}}(?:\*\*|__)?(?P<unit>{_UNIT}(?:{_BUILDING}){{0,3}}){_HOME_END}"
+)
+
+
+def _residential(view):
+    for match in _HOME.finditer(view):
+        suite = _SUITE.match(view, match.end())
+        # Without a district or a road, require a unit to corroborate a
+        # community name. “我住在这个小区” supplies no actual location.
+        if match["local"] and not match["units"] and not suite:
+            continue
+        yield *match.span("place"), "address", "dialogue.address"
+        if suite:
+            yield *suite.span("unit"), "address", "dialogue.address"
+
+
 # Some forms put the house number first or separate each unit with a comma.
 # Extend only a recognized destination, never arbitrary text after a comma.
 _NUMBER_FIRST = re.compile(
@@ -380,9 +415,13 @@ def matches(view, signals, *, extended=False, known=None):
                 if spoken and spoken.span("place") == (m.start("place") + 1, m.end("place")):
                     continue
             yield from _address(view, m)
-    if extended and ("号" in view or community) and _DESTINATION_CUE.search(view):
-        for m in _DETAIL_DESTINATION.finditer(view):
-            yield from _address(view, m)
+    if extended:
+        residential = community or "弄" in view or "公寓" in view or "大厦" in view
+        if (residential or "号" in view) and _DESTINATION_CUE.search(view):
+            for m in _DETAIL_DESTINATION.finditer(view):
+                yield from _address(view, m)
+            if residential or "**" in view or "__" in view or "登记" in view:
+                yield from _residential(view)
     if _HAS_STREET.search(view):
         for pattern in (_CIVIC, _SPECIFIC, _NUMBER_FIRST, _POSTCODE_FIRST):
             if (pattern is _CIVIC or pattern is _POSTCODE_FIRST) and "号" not in view:

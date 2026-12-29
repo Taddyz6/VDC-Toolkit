@@ -112,6 +112,21 @@ _RECORD_CUE = re.compile(r"[人号医者儿妇客工员主士师户]")
 # These rarer family names are scoped to the paired cues below. Do not
 # promote them into the detector for bare sentence-initial speaker names.
 _FAMILY = re.compile(speakers.STRONG_SURNAME + "|[阚闵邢禚荀鄞覃解公冉眭应谯嵇湛封汲宣甄宓蔺乐佴]")
+# A declared surname can stand alone. Require an explicit person,
+# a recognized surname and an end delimiter, excluding ordinary questions.
+_DECLARED = re.compile(
+    rf"(?:本人|我|他|她|车主|客户|联系人|司机|驾驶员|乘客|收件人)姓[ \t]{{0,2}}"
+    rf"(?P<name>欧阳|诸葛|上官|司马|东方|夏侯|{_FAMILY.pattern})"
+    r"(?=$|[ \t]{0,2}[,;。!\r\n、])"
+)
+_GIVEN_AFTER = re.compile(
+    rf"[ \t]{{0,2}},[ \t]{{0,2}}(?P<name>{speakers.CONTACT_NAME})"
+    r"(?=$|[ \t]{0,2}[。!;\r\n])"
+)
+_NOT_INTRODUCTION = re.compile(
+    r"不够|不行|不用|没有|马上|关(?:灯|空调|机)|有事|[总哥姐叔姨吗呢啊]$"
+)
+_ASKED_NAME = re.compile(r"怎么称呼|怎麼称呼|如何称呼|请问.{0,5}姓名|叫什么名字|[贵貴]姓")
 _SALUTATION = re.compile(
     rf"(?:尊敬的?|亲爱的|各位)[\u3400-\u9fff0-9A-Za-z]{{0,23}}?"
     rf"(?:人员|同事|新生生?|学员|会员|车友|客户|乘客|驾驶员|"
@@ -249,6 +264,22 @@ def _addressee(pattern, name):
 
 
 def references(view):
+    if "姓" in view:
+        for m in _DECLARED.finditer(view):
+            yield *m.span("name"), "owner_name", "dialogue.addressee"
+            # Some callers give a second name in response to a question.
+            # Protect both statements without assuming the identities match.
+            full = _GIVEN_AFTER.match(view, m.end())
+            if (
+                full
+                and (
+                    full["name"].startswith(m["name"])
+                    or _ASKED_NAME.search(view, max(0, m.start() - 30), m.start())
+                )
+                and not _NOT_INTRODUCTION.search(full["name"])
+                and _candidate(full["name"])
+            ):
+                yield *full.span("name"), "owner_name", "dialogue.addressee"
     if " " in view or "\t" in view or "嗨" in view or "欸" in view:
         yield from short_names.mentions(view)
     for pattern in _patterns(view):

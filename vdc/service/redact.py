@@ -134,8 +134,15 @@ def _masked_question(text, view, field):
 
 # A complete interrogative supplies no place value. Never exempt a prefix
 # of a place ("哪里路12号") or a literal supplied in an explicit address field.
+# A closing quote sometimes joins two questions. Require a complete
+# generic question on both sides before treating the second one as prose.
+_NEARBY_QUERY = (
+    r"[》」”][ \t]{0,2}(?:附近|周围|周边|旁边)(?:还)?(?:有没有|有什么|有哪些)"
+    r"(?:其[他它]的?|别的)?(?:停车场|充电站|加油站|维修点|服务站|餐厅|酒店|景点|车站)[呢吗]?\?"
+)
 _PLACE_QUERY = re.compile(
-    r"(?:在?哪(?:里|裡|儿|兒)?|什么|什麼|啥|多少)[呀啊吗嗎呢]?[ \t]{0,3}(?=$|[?,。!;\n\r])"
+    rf"(?:在?哪(?:里|裡|儿|兒)?|什么|什麼|啥|多少)[呀啊吗嗎呢]?[ \t]{{0,3}}(?=$|[?,。!;\n\r]|{_NEARBY_QUERY})"
+    r"|(?:和|及)(?:联系|聯繫)?(?:电话|電話|手机|手機)是[ \t]{0,2}(?=\?)"
 )
 
 
@@ -216,11 +223,21 @@ def residuals(text: str, known: dict[str, str], *, profile: str = "standard") ->
     return hits
 
 
+def _has_contact_label(view):
+    # Necessary substrings for both _CONTACT and SIGNALS["phone"]. The
+    # standalone international form has its own plus sign check below.
+    return "机" in view or "电" in view or "热线" in view or "联系方式" in view
+
+
 def _review_labels(view, profile):
     for label, pattern in _REVIEW_HINTS.items():
         if label == "email" and "@" not in view and "邮" not in view:
             continue
         if label == "id_card" and "19" not in view and "20" not in view and "证" not in view:
+            continue
+        if label == "phone" and "+" not in view and not _has_contact_label(view):
+            continue
+        if label == "plate" and not patterns.possible_plate(view):
             continue
         if pattern.search(patterns.plate_view(view, profile) if label == "plate" else view):
             yield label
@@ -229,7 +246,7 @@ def _review_labels(view, profile):
 def _format_residuals(text, view, hits, profile):
     # Wider separators than the writer, including numbers broken across lines.
     if (
-        _TEL_HINT.search(view)
+        (_has_contact_label(view) and _TEL_HINT.search(view))
         or ("[电话]" in text and patterns.PARTIAL_PHONE.search(text))
         or (("0" in view or "1" in view) and any(_phone_matches(_PHONE_GAPS.sub("", view))))
     ):

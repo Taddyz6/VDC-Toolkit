@@ -53,6 +53,31 @@ _DESTINATION = re.compile(
 _LOCATED = re.compile(
     rf"{_BOUNDARY}(?P<name>{NAME_PATTERN}){_SPACE}(?:在|住在|家在){_SPACE}{_PLACE}"
 )
+# 路三段12号 / 街北段8号. A section plus civic number and a
+# district/street are jointly required outside a labelled address.
+_STREET = r"(?:大道|大街|街道|路|街|巷|弄)"
+_ROAD = rf"{_HAN}{{1,14}}{_STREET}"
+_SECTION = rf"(?:[东南西北中上下]|{_NUMBER})段"
+_COURT = rf"(?:{_HAN}{{1,10}}(?:小区|花园|家园|公寓|大厦|园|苑|广场))?"
+_TOWER = rf"(?:[甲乙丙丁]?{_UNIT}){{0,5}}(?:[东西南北中]户)?"
+_PLACE_END = r"(?=$|[ \t,;。!?\r\n、~…]|收件|电话|联系|手机|门口|附近|对面|等你|对吧)"
+_LOCATION_LINK = (
+    r"(?:住在|家住|地址在|地址是|在|送到|送至|寄到|寄至|发到|位于|前往|到达|走到|刚到|去往)"
+)
+_CIVIC = re.compile(
+    rf"(?:{_LOCATION_LINK}|{_BOUNDARY}(?!{_HAN}{{0,10}}{_LOCATION_LINK}))"
+    rf"(?P<place>{_HAN}{{1,12}}(?:区|县|市|镇){_ROAD}{_SECTION}{_NUMBER}号(?:院)?"
+    rf"{_COURT}{_TOWER}){_PLACE_END}"
+)
+# A road name without a number is also an ordinary traffic reference.
+# Require explicit personal or delivery context for those short phrases.
+_SPECIFIC = re.compile(
+    rf"(?:居住地|居住地址|住址|家住|住处|住在|投递至|寄到|寄至|寄往|送到|送至|取车地点|"
+    rf"送车地点|收车地点|交车点|上门地点|收货地址|联系地址|家庭地址|房屋地址|住宅位于)"
+    rf"[ \t:=]{{0,3}}(?:均为|位于|是|为|在)?{_SPACE}"
+    rf"(?P<place>(?!高速公路|道路|电路|线路){_ROAD}(?:[A-Za-z]座{_TOWER})?)"
+    rf"{_PLACE_END}"
+)
 _DIRECT = re.compile(_SEPARATOR)
 _AFTER_PLACE = re.compile(r"[ \t]{1,4}(?:手机|电话|联系电话|邮箱)")
 
@@ -133,6 +158,10 @@ def matches(view, signals):
                     yield *m.span("place"), "address", "dialogue.address"
                     yield from _person(m)
 
+    if any(ch in view for ch in ("路", "街", "道", "巷", "弄")):
+        for pattern in (_CIVIC, _SPECIFIC):
+            for m in pattern.finditer(view):
+                yield *m.span("place"), "address", "dialogue.address"
     yield from speakers.matches(view)
     if not contacts:
         return

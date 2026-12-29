@@ -27,7 +27,7 @@ _TERMS = """
     经常 周边 长途 白色 蓝色 城市 今天 每天 上海 北京 广州 常州 沈阳 宋代 宋朝
     admin info note email phone mobile order service time error code version vin app wifi usb
     can cpu log debug status test user owner help support contact date ticket link team name url
-    高音 安全带 安全锤 高尔夫 张紧轮 张紧器 陈旧 顾客 关门 关窗 安装 成功 成员 单元
+    高音 安全带 安全锤 高尔夫 张紧轮 张紧器 陈旧 顾客 关门 关窗 安装 成功 成员 单元 项目 房东 爷爷 奶奶 阿姨 外婆 外公 姥姥 姥爷 媳妇 父母 老人 家人
     马力表 怠速 马自达 小客车 空调风 许可 传感器 小灯 常亮 明日 明晚 明早 高速上 高速挡
     关锁 高速档 安防 安全阀 时间表 变速箱 故障灯 高速跑 解锁 朝向 暂停 操作 客户端 方向盘
 
@@ -37,6 +37,7 @@ _MODIFIER = re.compile(
     r"(?:明天|高压|方便|张贴|周[一二三四五六日末]).?|小[区组车型心时朋友孩哥姐店程路马雨灯计结号费票窗幅]|老[板师客户]"
 )
 _TITLE = r"(?:先生|女士|师傅|教授|技师|老师|医生|工程师|律师|经理)"
+_HAS_TITLE = re.compile(_TITLE)
 _TITLED = re.compile(
     rf"(?:^|[ \t:;。!?,\n、]|这边是|本人是|协助|申请人|送修人|借款人|车主姓名|同乘人|请问|请找|叫|是|给|请|让|由|在|一下|咨询|"
     rf"客户|用户|车主|驾驶员|接车人|顾问|联系人|来电人|患者|负责人|原告|被告|房东|承租方|出租方|租客|拜访了|签收|请转告|这位)"
@@ -91,6 +92,8 @@ def filter_context(view, hints):
 
 def matches(view):
     for pattern in (_TITLED, _SPEAKER, _MENTION, _ACCOMPANIED, _SUBJECT):
+        if pattern is _TITLED and not _HAS_TITLE.search(view):
+            continue
         if pattern is _SPEAKER and ":" not in view:
             continue
         for match in pattern.finditer(view):

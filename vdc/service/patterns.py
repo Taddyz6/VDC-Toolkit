@@ -102,11 +102,24 @@ def whole_value(view: str) -> set[str]:
     }
 
 
+_LETTER = re.compile("[a-zA-Z]")
+
+
 def matches(view: str, profile: str) -> Iterator[tuple[int, int, str, str]]:
     if profile not in PROFILES:
         raise ValueError("未知备注处理规则。")
+    # Each supported phone starts with/includes 0 or 1, as do the century
+    # markers 19 and 20 in ID cards. Plates and email suffixes require a letter.
+    phone_or_id = "0" in view or "1" in view
+    letters = _LETTER.search(view)
+    if not phone_or_id and not letters and len(view) < 17:
+        return
     for rule, label, pattern in BASIC + (EXTENDED if profile != "standard" else ()):
-        if pattern is _EMAIL and "@" not in view:
+        if (label in ("phone", "id_card") and not phone_or_id) or (
+            label == "vin" and len(view) < 17
+        ):
+            continue
+        if (label in ("email", "plate") and not letters) or (pattern is _EMAIL and "@" not in view):
             continue
         for match in pattern.finditer(view):
             if label in ("vin", "phone") and VERSION.search(

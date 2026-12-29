@@ -27,6 +27,7 @@ _NO_NAME = re.compile(
 _TITLE = r"(?:先生|女士|师傅|老师|经理|工程师|技师|同学)"
 _CONTACT_CUE = r"(?:手机|电话|号码?|邮箱|邮件|车牌|身份证|证件|住址|姓名|微信|联系方式|联系号码)"
 _ACTION = r"(?:联系人|请联系|联系(?!方式)|找|回访|致电|打给|寄给|发给|转交给|交给|给|询问|问了|问一下|确认一下|核实一下|帮|通知|转告|接听人|回访人|收件人|收货人|来电人|驾驶员|车主|司机|叫|名字|姓名|技师|顾问|微信加|加微信)"
+_HAS_TITLE = re.compile(_TITLE)
 _HUMAN = re.compile(
     rf"(?:{_BOUNDARY}|尊敬的|您好|请问|{_ACTION})[ :=]{{0,2}}(?P<value>{_NAME})(?={_TITLE})"
 )
@@ -55,7 +56,7 @@ def plausible_name(value):
 
 
 def _spoken(view, found):
-    for pattern in (_HUMAN, _INTRO):
+    for pattern in (_HUMAN, _INTRO) if _HAS_TITLE.search(view) else (_INTRO,):
         for m in pattern.finditer(view):
             if plausible_name(m["value"]):
                 yield *m.span("value"), "owner_name", "context.owner_name"
@@ -111,7 +112,7 @@ def needs_review(view):
 
 def matches(view, anchors):
     """Require another independently recognized entity near a candidate name."""
-    locations = [m.span("value") for m in _LOCATION.finditer(view)]
+    locations = [m.span("value") for m in _LOCATION.finditer(view)] if "号" in view else []
     for start, end in locations:
         yield start, end, "address", "context.address"
     found = [(i, j) for i, j, k, _ in anchors if k in {"plate", "phone", "id_card", "email", "vin"}]
@@ -151,7 +152,12 @@ _PAYMENT = re.compile(
 )
 
 
+_ACCOUNT_CHAR = re.compile("[0-9a-zA-Z]")
+
+
 def outside_scope(view):
+    if not _ACCOUNT_CHAR.search(view):
+        return set()
     return {
         kind
         for kind, pattern in (("other_document", _DOCUMENT), ("payment_account", _PAYMENT))

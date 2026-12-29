@@ -198,6 +198,35 @@ class DialogueTests(unittest.TestCase):
             with self.subTest(before=before):
                 self.check(before + name + after, before + "[姓名]" + after, name)
 
+    def test_segmented_city_locations_and_building_endings(self):
+        for before, place, after in (
+            ("我在", "示例市临江区星光路三段１２号", "门口。"),
+            ("技师：", "虚构城区南新路北段18号甲2号楼2单元3楼东户", " 上楼请回电。"),
+            ("快递寄到", "示例区平安街西段8号春晓苑A座7层702室", "，周六送。"),
+            ("收件处：", "示范区青松街东段16号院12号楼2单元7楼西户", "。"),
+            ("家庭住址均为", "模拟路C座", "，邮编暂缺。"),
+            ("收车地点：", "示例市东区模拟大道", "。"),
+            ("送到", "松林街A座2单元3室", "，谢谢。"),
+            ("居住地为", "演示区东湖路", "附近。"),
+        ):
+            with self.subTest(before=before, after=after):
+                self.check(before + place + after, before + "[地址]" + after, place)
+        for text in (
+            "车辆在环城路三段5号线入口。",
+            "近日测试了北区星光路三段5号车道。",
+            "收到反馈，行驶到南区环城路口。",
+            "需要重启电路A座连接器。",
+            "项目：电路自检。",
+            "房东说暂时不需要移车。",
+            "陪奶奶去充电。",
+            "诊断记录：检查控制线路、继电器及灯光。",
+            "目的地：高速公路。",
+            "我住在附近，周一再过来。",
+            "导航提示前方是星光路，继续直行。",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(dialogue(text), (text, {}))
+
     def test_delivery_and_joint_evidence(self):
         for prefix in ("快递寄到", "外卖送到", "地址", "请送至", "收货地址：", "送车点："):
             with self.subTest(prefix=prefix):
@@ -270,6 +299,20 @@ class DialogueTests(unittest.TestCase):
             "cc一下张小甲，车辆测试结束。下一通电话" + PHONE,
         ):
             self.assertEqual(dialogue(text)[0], text.replace(PHONE, "[电话]"))
+
+    def test_format_fast_paths_retain_numeric_vins_and_unusual_separators(self):
+        self.check("VIN：" + "2" * 17, "VIN：[VIN]", "2" * 17)
+        self.check("ＶＩＮ：" + "Ｘ" * 17, "ＶＩＮ：[VIN]", "Ｘ" * 17)
+        self.check(
+            "请致电张小甲，电话＋８６ １３９ ００００ ０００１",
+            "请致电[姓名]，电话[电话]",
+            "张小甲",
+            "＋８６ １３９ ００００ ０００１",
+        )
+        for text in ("手机一三八零零零零零零零零", "电话：+43 123456789", "电话：+"):
+            with self.assertRaises(ValueError):
+                dialogue(text)
+        self.assertEqual(dialogue("张小甲在测试区一车道。")[1], {})
 
     def test_old_tasks_priority_manual_edits_and_holds(self):
         text = "cc一下陈小甲 邮箱是" + EMAIL

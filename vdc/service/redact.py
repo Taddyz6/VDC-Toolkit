@@ -46,6 +46,7 @@ _CONTACT = r"(?:回访电话|联系电话|联系方式|手机号码?|电话号�
 _ATTRIBUTES = f"{_CONTACT}|{_ADDRESS}|{patterns.EMAIL_LABEL}|{patterns.PLATE_LABEL}|{patterns.ID_LABEL}|{patterns.VIN_LABEL}"
 _NAME = rf"{_NAME}(?!的?[ \t]*(?:{_ATTRIBUTES}))"
 _SEP = r"(?:[ \t]*[:=][ \t]*|[ \t]+|[为是][ \t]*)"
+_OWNER = re.compile(_NAME)
 _FIELDS = re.compile(rf"(?P<address>{_ADDRESS}){_SEP}|(?P<owner_name>{_NAME}){_SEP}")
 _BREAK = re.compile(rf"[,。;!?、\r\n]|(?:{_NAME}|{_CONTACT}|{_ADDRESS}){_SEP}")
 _NARRATIVE = re.compile(r"车机|重启|故障|升级|回访|复查|断电|导航|反馈|黑屏|报错|版本")
@@ -168,12 +169,12 @@ def residuals(text: str, known: dict[str, str]) -> set[str]:
 
 
 def _residuals(text, view, known):
-    hits = {label for _, _, label in _known_spans(view, known)}
+    hits = {label for _, _, label in _known_spans(view, known)} if known else set()
     # Wider separators than the writer, including numbers broken across lines.
     if (
         _TEL_HINT.search(view)
-        or patterns.PARTIAL_PHONE.search(text)
-        or any(_phone_matches(_PHONE_GAPS.sub("", view)))
+        or ("[电话]" in text and patterns.PARTIAL_PHONE.search(text))
+        or (("0" in view or "1" in view) and any(_phone_matches(_PHONE_GAPS.sub("", view))))
     ):
         hits.add("phone")
     if _VIN_HINT.search(view) or any(
@@ -184,7 +185,7 @@ def _residuals(text, view, known):
         hits.add("address")
     if any(
         re.match(r"[\u3400-\u9fff]", view[m.end() :]) and not re.match(_SEP, view[m.end() :])
-        for m in re.finditer(_NAME, view)
+        for m in _OWNER.finditer(view)
     ):
         hits.add("owner_name")
     for m in _FIELDS.finditer(view):
@@ -280,7 +281,9 @@ def redact(
     # Recognize each format once. Reuse these offsets across successive
     # policies, but preserve all earlier refusal and manual-correction checks.
     signals = list(patterns.matches(view, profile))
-    direct = [(*span, "known") for span in _known_spans(view, known)] + signals
+    direct = (
+        [(*span, "known") for span in _known_spans(view, known)] + signals if known else signals
+    )
     tagged = list(_tagged(view))
     hints = list(chinese_context.matches(view, signals)) if contextual else []
     candidates = direct + hints + tagged

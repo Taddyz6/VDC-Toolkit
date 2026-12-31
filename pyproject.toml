@@ -14,7 +14,7 @@ dependencies = []
 vdc = "vdc.cli:main"
 
 [project.optional-dependencies]
-web = ["Werkzeug>=3.1.9,<4"]
+web = ["Werkzeug>=3.1.9,<4", "openpyxl>=3.1.5,<4", "defusedxml>=0.7.1,<1"]
 media = [
     "numpy>=1.26,<3",
     "opencv-python-headless==4.11.0.86",
@@ -30,6 +30,7 @@ vdc = ["policy.rego"]
 "vdc.appearance" = ["*.html", "*.css"]
 "vdc.grading" = ["criteria.json"]
 "vdc.workbench" = ["static/*.html", "static/*.css", "static/*.js"]
+"vdc.flow" = ["static/*.html", "static/*.css", "static/*.js"]
 "vdc.review" = ["*.html", "*.css", "*.js"]
 
 [tool.ruff]

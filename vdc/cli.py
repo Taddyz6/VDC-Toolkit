@@ -21,7 +21,8 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--version", action="version", version=__version__)
     commands = cmd.add_subparsers(dest="command", required=True)
 
-    local = commands.add_parser("local", help="启动仅限本机访问的内部复核工作台")
+    local = commands.add_parser("local", help="在本机提交数据、扫描、打标签和脱敏")
+    local.add_argument("--review", action="store_true", help="单独启动旧版复核与评测工作台")
     local.add_argument("--port", type=int, default=8765)
     local.add_argument("--open", action="store_true", help="启动成功后打开本机浏览器")
     local.add_argument("--root", type=Path, default=Path("work/workbench"))
@@ -248,7 +249,12 @@ def main(argv=None) -> int:
     try:
         if args.command == "local":
             try:
-                from .workbench.server import serve
+                if args.review:
+                    from .workbench.server import serve
+                else:
+                    if args.roster:
+                        raise ValueError("账号名册属于原工作台，请使用 local --review --roster。")
+                    from .flow.server import serve
             except ImportError:
                 print("本地工作台需要 vdc-toolkit[web] 可选组件。", file=sys.stderr)
                 return 2

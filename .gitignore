@@ -35,6 +35,13 @@ build/
 /.tools/
 
 *.png
+!docs/images/flow-home.png
+!docs/images/flow-scanned.png
+!docs/images/flow-tags.png
+!docs/images/flow-strategy.png
+!docs/images/flow-result.png
+!docs/images/flow-home-mobile.png
+!docs/images/flow-result-mobile.png
 *.jpeg
 *.jpg
 *.avi

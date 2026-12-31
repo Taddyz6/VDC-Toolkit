@@ -1,5 +1,7 @@
 # 本机数据处理与复核工作台
 
+此页介绍通过 `local --review` 单独启动的复核工作台。默认入口请参阅[四步操作说明](flow.md)。
+
 工作台把文件申请、实际处理、人工复核和内部归档放在同一任务下。工单用于复现车机重启，前视影像用于核对变道过程。它调用本机 VDC 引擎并回读结果。当前用途限于受控测试与内部复核。
 
 ## 启动
@@ -7,7 +9,7 @@
 已准备好环境时，在仓库根目录运行以下命令。省略 `--open` 可只启动服务。
 
 ```sh
-.venv/bin/python -m vdc local --open
+.venv/bin/python -m vdc local --review --open
 ```
 
 `--open` 会打开当前工作目录中的 **本机角色入口.html**。默认位置为 `work/workbench/本机角色入口.html`，也可按终端提示打开。测试管理员可以分别点击申请人、业务复核人、合规复核人的入口，三个标签页可同时操作。直接访问 [本机地址](http://127.0.0.1:8765/) 需输入当前账号的登录码。
@@ -22,7 +24,7 @@
 python3 -m venv .venv
 .venv/bin/python -m pip install '.[web,media]'
 .venv/bin/python -m vdc models
-.venv/bin/python -m vdc local --opa .tools/opa --open
+.venv/bin/python -m vdc local --review --opa .tools/opa --open
 ```
 
 - 影像使用已有的 [YuNet 人脸与车牌权重](media-notices.md)，默认读取 `.tools/models/`。缺少组件或权重校验不通过时，工单仍可独立使用。图片和视频合成样例需要 [验证记录](validation.md) 中的两份本机素材，缺失时仍可上传获授权的测试影像。
@@ -66,7 +68,7 @@ python3 -m venv .venv
 ```
 
 ```sh
-.venv/bin/python -m vdc local --roster work/roster.json --open
+.venv/bin/python -m vdc local --review --roster work/roster.json --open
 ```
 
 一类有多人时，申请人须明确指定其中一位。同角色的其他账号看不到该任务。任务内的人员指派固定，退回后如要更换复核人，可关联新申请并重新指定人员。旧任务保留历史并退出待办。重启时请使用相同名册，不要把同一账号分给不同的人。若历史任务没有人员指派或指派与名册不符，启动窗口会提示数量，系统不会自动改派。换回原名册后，仍按原指派继续办理。
@@ -125,7 +127,7 @@ sheet,c01,回访电话
 一个本机工作目录使用一份名册。名册包含 `enterprise` 时，任务可按**企业、授权范围和采集场景**跨申请人、跨部门汇总。没有此项时仍按个人范围核算。建议分别使用独立目录，个人历史不会自动纳入企业统计。
 
 ```sh
-.venv/bin/python -m vdc local --root work/enterprise-demo --roster docs/enterprise-roster.example.json --port 8766 --open
+.venv/bin/python -m vdc local --review --root work/enterprise-demo --roster docs/enterprise-roster.example.json --port 8766 --open
 ```
 
 ### 用两个部门演练
@@ -327,7 +329,7 @@ ZZZ90000000000003,unknown
 | 申请预检 | 确认处理权限与用途，只保留必要字段 | 校验格式、主外键、字段分类和备注规则，记录文件摘要与计划 |
 | 范围确认 | 指定的业务复核人核对拟保留项、逐项依据与处理动作 | 绑定输入、人员、计划和已启用的规则版本。退回时不执行脱敏 |
 | 脱敏处理 | 查看队列和真实处理阶段 | 调用原有引擎，回读文件，按计划检查输出列、行数、关联或影像通道与帧数 |
-| 自动分级（已启用时） | 申请人查看原件和副本的依据，仅补充未知事实。工单演练可使用[示例台账](../README.md#试用数据自动分级) | 按数据项分别判断。命中或缺证时暂停审批，补证后重新确认范围 |
+| 自动分级（已启用时） | 申请人查看原件和副本的依据，仅补充未知事实。工单演练可使用[示例台账](review-guide.md#试用数据自动分级) | 按数据项分别判断。命中或缺证时暂停审批，补证后重新确认范围 |
 | 业务复核 | 打开“脱敏结果”，核对同车代号、版本、故障顺序或变道可辨性 | 记录该账号实际载入的行或画面，未全部载入时不能通过，仍可直接退回 |
 | 合规复核 | 指定的合规复核人检查敏感残留、必要性、未覆盖的风险和内审边界 | 核验当前版本和两份审批记录的一致性，同一角色不能重复签署 |
 | 内部归档 | 原申请人在双人复核通过后确认归档 | 核验摘要后关闭原件和副本预览，保留范围对账、操作记录和汇总数据 |
